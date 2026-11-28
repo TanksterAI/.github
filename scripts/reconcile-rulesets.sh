@@ -64,11 +64,19 @@ want=$(yq -r '.rulesets.review_gate.required_approving_review_count // ""' "${po
 case "${want}" in
   ''|*[!0-9]*) fail_usage "rulesets.review_gate.required_approving_review_count must be a whole number, got '${want}'" ;;
 esac
-# Optional. `select(. != null)` and not `// ""`, because `false // ""` is "".
-want_stale=$(yq -r '.rulesets.review_gate.dismiss_stale_reviews_on_push | select(. != null)' "${policy}")
-case "${want_stale}" in
-  ''|true|false) ;;
-  *) fail_usage "rulesets.review_gate.dismiss_stale_reviews_on_push must be true or false, got '${want_stale}'" ;;
+# Optional, and only an ABSENT key leaves the value unmanaged. A key that is
+# present must be a real YAML boolean: "" and the quoted string "false" would
+# otherwise read as "unmanaged" or as false, and be accepted silently. The type
+# is read from the policy as JSON and checked with jq, so it does not depend on
+# which yq this is (mikefarah's needs -o=json; the Python one is JSON already).
+policy_json=$(yq -o=json . "${policy}" 2>/dev/null || yq . "${policy}") \
+  || fail_usage "${policy} is not valid YAML"
+stale_type=$(printf '%s' "${policy_json}" | jq -r '.rulesets.review_gate // {} | if has("dismiss_stale_reviews_on_push") then (.dismiss_stale_reviews_on_push | type) else "absent" end')
+want_stale=""
+case "${stale_type}" in
+  absent) ;;
+  boolean) want_stale=$(printf '%s' "${policy_json}" | jq -r '.rulesets.review_gate.dismiss_stale_reviews_on_push') ;;
+  *) fail_usage "rulesets.review_gate.dismiss_stale_reviews_on_push must be the YAML boolean true or false, got a ${stale_type}" ;;
 esac
 
 summary="${GITHUB_STEP_SUMMARY:-/dev/stdout}"
@@ -185,10 +193,13 @@ while IFS= read -r repo <&3; do
   after_stale=$(read_stale "${work}/after.json")
   stale_after_ok=true
   if [ -n "${want_stale}" ] && [ "${after_stale}" != "${want_stale}" ]; then stale_after_ok=false; fi
-  same_rest=$(jq -n --slurpfile a "${work}/rs.json" --slurpfile b "${work}/after.json" '
+  # The stale-dismissal value is left out of the comparison only when the policy
+  # manages it (checked above); unmanaged, a change there is a real difference.
+  same_rest=$(jq -n --slurpfile a "${work}/rs.json" --slurpfile b "${work}/after.json" --arg stale "${want_stale}" '
       def norm: {enforcement, bypass_actors, conditions,
                  rules: [.rules[] | if .type == "pull_request"
-                                    then del(.parameters.required_approving_review_count, .parameters.dismiss_stale_reviews_on_push)
+                                    then (del(.parameters.required_approving_review_count)
+                                          | if $stale != "" then del(.parameters.dismiss_stale_reviews_on_push) else . end)
                                     else . end] | sort_by(.type)};
       ($a[0] | norm) == ($b[0] | norm)')
   if [ "${after}" = "${want}" ] && [ "${stale_after_ok}" = true ] && [ "${same_rest}" = true ]; then
