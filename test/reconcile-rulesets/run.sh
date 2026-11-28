@@ -57,6 +57,7 @@ check "apply PUTs exactly one and two" "[ \"\$(sort \"$FAKE_DIR/puts.log\" | tr 
 check "approvals now 0" "[ \"\$(jq '.rules[] | select(.type==\"pull_request\") | .parameters.required_approving_review_count' \"$FAKE_DIR/one.rs.json\")\" = 0 ]"
 check "CodeRabbit check, thread resolution, bypass untouched" "[ \"\$(jq -S '.rules | map(if .type==\"pull_request\" then del(.parameters.required_approving_review_count) else . end)' \"$FAKE_DIR/one.rs.json\")\" = \"\$(echo \"\$before\" | jq -S 'map(if .type==\"pull_request\" then del(.parameters.required_approving_review_count) else . end)')\" ] && jq -e '.bypass_actors[0].actor_id==2740' \"$FAKE_DIR/one.rs.json\" >/dev/null"
 check "PUT body has only writable fields" "[ \"\$(jq -c 'keys' \"$FAKE_DIR/one.lastbody.json\")\" = '[\"bypass_actors\",\"conditions\",\"enforcement\",\"name\",\"rules\",\"target\"]' ]"
+check "stale dismissal left alone when the policy does not set it" "[ \"\$(jq '.rules[] | select(.type==\"pull_request\") | .parameters.dismiss_stale_reviews_on_push' \"$FAKE_DIR/one.rs.json\")\" = true ]"
 
 # 3. second apply is a no-op
 rm -f "$FAKE_DIR/puts.log"
@@ -82,5 +83,43 @@ check "bad mode exits 2" "[ $rc = 2 ]"
 printf 'rulesets:\n  review_gate:\n    required_approving_review_count: one\n' > "$FAKE_DIR/settings.yml"
 if bash "$root/scripts/reconcile-rulesets.sh" --org acme --policy "$FAKE_DIR/settings.yml" > /dev/null 2>&1; then rc=0; else rc=$?; fi
 check "non-numeric policy exits 2" "[ $rc = 2 ]"
+
+# 7. stale-review dismissal: managed only when the policy sets it
+setup
+printf 'rulesets:\n  review_gate:\n    name: review-gate\n    required_approving_review_count: 0\n    dismiss_stale_reviews_on_push: false\n' > "$FAKE_DIR/settings.yml"
+out=$(bash "$root/scripts/reconcile-rulesets.sh" --org acme --mode dry-run --policy "$FAKE_DIR/settings.yml")
+check "dry run: settled repo still has stale dismissal on, so it would change" "echo \"\$out\" | grep -q 'would set acme/settled ruleset 10: approvals 0 -> 0, stale dismissal true -> false'"
+check "dry run: one reports both changes" "echo \"\$out\" | grep -q 'would set acme/one ruleset 10: approvals 1 -> 0, stale dismissal true -> false'"
+check "dry run still makes no PUT" "[ ! -f \"$FAKE_DIR/puts.log\" ]"
+before=$(jq -S '.rules' "$FAKE_DIR/one.rs.json")
+if bash "$root/scripts/reconcile-rulesets.sh" --org acme --mode apply --policy "$FAKE_DIR/settings.yml" > "$FAKE_DIR/apply.out" 2>&1; then rc=0; else rc=$?; fi
+check "apply exits 0" "[ $rc = 0 ]"
+check "apply PUTs one, two and settled" "[ \"\$(sort \"$FAKE_DIR/puts.log\" | tr '\n' ' ')\" = 'one settled two ' ]"
+check "stale dismissal now false" "[ \"\$(jq '.rules[] | select(.type==\"pull_request\") | .parameters.dismiss_stale_reviews_on_push' \"$FAKE_DIR/one.rs.json\")\" = false ]"
+check "approvals now 0" "[ \"\$(jq '.rules[] | select(.type==\"pull_request\") | .parameters.required_approving_review_count' \"$FAKE_DIR/one.rs.json\")\" = 0 ]"
+check "no other rule or parameter moved" "[ \"\$(jq -S '.rules | map(if .type==\"pull_request\" then del(.parameters.required_approving_review_count, .parameters.dismiss_stale_reviews_on_push) else . end)' \"$FAKE_DIR/one.rs.json\")\" = \"\$(echo \"\$before\" | jq -S 'map(if .type==\"pull_request\" then del(.parameters.required_approving_review_count, .parameters.dismiss_stale_reviews_on_push) else . end)')\" ]"
+rm -f "$FAKE_DIR/puts.log"
+bash "$root/scripts/reconcile-rulesets.sh" --org acme --mode apply --policy "$FAKE_DIR/settings.yml" > /dev/null
+check "idempotent: no PUT on rerun" "[ ! -f \"$FAKE_DIR/puts.log\" ]"
+
+# 8. a stale-dismissal value that does not move is a failure
+setup
+printf 'rulesets:\n  review_gate:\n    name: review-gate\n    required_approving_review_count: 0\n    dismiss_stale_reviews_on_push: false\n' > "$FAKE_DIR/settings.yml"
+# settled already has 0 approvals, so only the stale-dismissal check can fail.
+touch "$FAKE_DIR/settled.ignorewrite"
+if bash "$root/scripts/reconcile-rulesets.sh" --org acme --mode apply --policy "$FAKE_DIR/settings.yml" > "$FAKE_DIR/o" 2>&1; then rc=0; else rc=$?; fi
+check "ignored stale write exits 1" "[ $rc = 1 ] && grep -q 'stale dismissal=true' \"$FAKE_DIR/o\""
+
+# 9. the value must be true or false
+setup
+printf 'rulesets:\n  review_gate:\n    required_approving_review_count: 0\n    dismiss_stale_reviews_on_push: maybe\n' > "$FAKE_DIR/settings.yml"
+if bash "$root/scripts/reconcile-rulesets.sh" --org acme --policy "$FAKE_DIR/settings.yml" > /dev/null 2>&1; then rc=0; else rc=$?; fi
+check "non-boolean stale policy exits 2" "[ $rc = 2 ]"
+printf 'rulesets:\n  review_gate:\n    required_approving_review_count: 0\n    dismiss_stale_reviews_on_push: ""\n' > "$FAKE_DIR/settings.yml"
+if bash "$root/scripts/reconcile-rulesets.sh" --org acme --policy "$FAKE_DIR/settings.yml" > /dev/null 2>&1; then rc=0; else rc=$?; fi
+check "empty stale policy is a usage error, not unmanaged" "[ $rc = 2 ]"
+printf 'rulesets:\n  review_gate:\n    required_approving_review_count: 0\n    dismiss_stale_reviews_on_push: "false"\n' > "$FAKE_DIR/settings.yml"
+if bash "$root/scripts/reconcile-rulesets.sh" --org acme --policy "$FAKE_DIR/settings.yml" > /dev/null 2>&1; then rc=0; else rc=$?; fi
+check "quoted-string stale policy exits 2" "[ $rc = 2 ]"
 
 echo; echo "$pass passed, $fail failed"; [ "$fail" -eq 0 ]

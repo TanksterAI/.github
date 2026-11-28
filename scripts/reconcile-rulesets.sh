@@ -9,17 +9,26 @@
 # org-level one), so changing the policy by hand means editing every repo.
 # This makes the policy one line in settings.yml.
 #
-# WHAT IT MANAGES, and only this: the `pull_request` rule's
-# required_approving_review_count inside the ruleset named by
-# rulesets.review_gate.name. Every other rule (the CodeRabbit status check,
-# review-thread resolution, squash-only, no deletion, no force-push), the
-# bypass list, the conditions and the enforcement are copied back unchanged.
+# WHAT IT MANAGES, and only this, inside the `pull_request` rule of the
+# ruleset named by rulesets.review_gate.name:
+#   - required_approving_review_count (always), and
+#   - dismiss_stale_reviews_on_push (only when settings.yml sets it; absent
+#     means "leave each repository as it is").
+# Every other rule (the review status check, review-thread resolution,
+# squash-only, no deletion, no force-push), the bypass list, the conditions
+# and the enforcement are copied back unchanged.
 #
 # required_approving_review_count is 0 because this org has one human, and
 # GitHub never lets the author approve their own pull request. With 1 the
 # gate can never be satisfied and every merge needs a bypass, and a bypass
-# skips ALL rules, the CodeRabbit check and thread resolution included. 0
+# skips ALL rules, the review check and thread resolution included. 0
 # keeps those two as the real gate.
+#
+# dismiss_stale_reviews_on_push is false because the Tankster AI reviewer
+# keeps its own review current, incrementally, the way CodeRabbit does. With
+# GitHub's dismissal on as well, GitHub wipes the reviewer's approval seconds
+# after it is posted ("The merge-base changed after approval"), even when the
+# base branch has not moved, and the two mechanisms fight.
 #
 # A 2xx IS NOT EVIDENCE (see repo-settings-reconcile.yml). Every write is read
 # back, and a value that did not move is a failure.
@@ -39,7 +48,7 @@ while [ $# -gt 0 ]; do
     --org) org="${2:-}"; shift 2 || fail_usage "--org needs a value" ;;
     --mode) mode="${2:-}"; shift 2 || fail_usage "--mode needs a value" ;;
     --policy) policy="${2:-}"; shift 2 || fail_usage "--policy needs a value" ;;
-    -h|--help) sed -n '2,26p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,38p' "$0"; exit 0 ;;
     *) fail_usage "unknown argument '$1'" ;;
   esac
 done
@@ -55,13 +64,35 @@ want=$(yq -r '.rulesets.review_gate.required_approving_review_count // ""' "${po
 case "${want}" in
   ''|*[!0-9]*) fail_usage "rulesets.review_gate.required_approving_review_count must be a whole number, got '${want}'" ;;
 esac
+# Optional, and only an ABSENT key leaves the value unmanaged. A key that is
+# present must be a real YAML boolean: "" and the quoted string "false" would
+# otherwise read as "unmanaged" or as false, and be accepted silently. The type
+# is read from the policy as JSON and checked with jq, so it does not depend on
+# which yq this is (mikefarah's needs -o=json; the Python one is JSON already).
+policy_json=$(yq -o=json . "${policy}" 2>/dev/null || yq . "${policy}") \
+  || fail_usage "${policy} is not valid YAML"
+stale_type=$(printf '%s' "${policy_json}" | jq -r '.rulesets.review_gate // {} | if has("dismiss_stale_reviews_on_push") then (.dismiss_stale_reviews_on_push | type) else "absent" end')
+want_stale=""
+case "${stale_type}" in
+  absent) ;;
+  boolean) want_stale=$(printf '%s' "${policy_json}" | jq -r '.rulesets.review_gate.dismiss_stale_reviews_on_push') ;;
+  *) fail_usage "rulesets.review_gate.dismiss_stale_reviews_on_push must be the YAML boolean true or false, got a ${stale_type}" ;;
+esac
 
 summary="${GITHUB_STEP_SUMMARY:-/dev/stdout}"
-echo "reconcile-rulesets: org ${org}, ruleset '${name}', approvals -> ${want}, mode ${mode}"
+echo "reconcile-rulesets: org ${org}, ruleset '${name}', approvals -> ${want}, stale-review dismissal -> ${want_stale:-unmanaged}, mode ${mode}"
 echo
 
 work=$(mktemp -d)
 trap 'rm -rf "${work}"' EXIT
+
+# The two values, read from a ruleset document. A missing value is "none".
+read_approvals() {
+  jq -r '[.rules[] | select(.type == "pull_request") | .parameters.required_approving_review_count] | first // "none"' "$1"
+}
+read_stale() {
+  jq -r '[.rules[] | select(.type == "pull_request") | .parameters.dismiss_stale_reviews_on_push] | first | if . == null then "none" else tostring end' "$1"
+}
 
 if ! gh api --paginate "orgs/${org}/repos?type=all&per_page=100" \
   --jq '.[] | select(.archived == false) | .full_name' > "${work}/repos"; then
@@ -109,73 +140,87 @@ while IFS= read -r repo <&3; do
     continue
   fi
 
-  have=$(jq -r '[.rules[] | select(.type == "pull_request") | .parameters.required_approving_review_count] | first // "none"' "${work}/rs.json")
+  have=$(read_approvals "${work}/rs.json")
   if [ "${have}" = none ]; then
     echo "::warning title=reconcile-rulesets::${repo}: ruleset ${id} has no pull_request rule; left alone"
     absent=$((absent + 1))
     rows="${rows}| ${repo} | - | ${name} has no pull_request rule |\n"
     continue
   fi
-  if [ "${have}" = "${want}" ]; then
+  have_stale=$(read_stale "${work}/rs.json")
+  stale_ok=true
+  if [ -n "${want_stale}" ] && [ "${have_stale}" != "${want_stale}" ]; then stale_ok=false; fi
+
+  if [ "${have}" = "${want}" ] && [ "${stale_ok}" = true ]; then
     echo "ok        ${repo} (${have})"
     ok=$((ok + 1))
     rows="${rows}| ${repo} | ${have} | ok |\n"
     continue
   fi
 
+  what="approvals ${have} -> ${want}"
+  if [ "${stale_ok}" = false ]; then what="${what}, stale dismissal ${have_stale} -> ${want_stale}"; fi
+
   if [ "${mode}" != apply ]; then
-    echo "would set ${repo} ruleset ${id}: approvals ${have} -> ${want}"
+    echo "would set ${repo} ruleset ${id}: ${what}"
     changed=$((changed + 1))
-    rows="${rows}| ${repo} | ${have} -> ${want} | would change |\n"
+    rows="${rows}| ${repo} | ${what} | would change |\n"
     continue
   fi
 
-  # The PUT body is the ruleset as read, with one number changed. Only the
-  # writable fields are sent; everything else GitHub returns is read-only.
-  jq --argjson want "${want}" '{
+  # The PUT body is the ruleset as read, with the managed values changed. Only
+  # the writable fields are sent; everything else GitHub returns is read-only.
+  jq --argjson want "${want}" --arg stale "${want_stale}" '{
       name, target, enforcement,
       bypass_actors: (.bypass_actors // []),
       conditions: (.conditions // {}),
       rules: [.rules[] | if .type == "pull_request"
-                         then .parameters.required_approving_review_count = $want
+                         then (.parameters.required_approving_review_count = $want
+                               | if $stale != "" then .parameters.dismiss_stale_reviews_on_push = ($stale == "true") else . end)
                          else . end]
     }' "${work}/rs.json" > "${work}/body.json"
 
   if ! gh api -X PUT "repos/${repo}/rulesets/${id}" --input "${work}/body.json" --silent 2> "${work}/err"; then
     echo "::warning title=reconcile-rulesets::${repo}: PUT ruleset ${id} failed: $(head -c 200 "${work}/err" | tr '\n' ' ')"
     failed=$((failed + 1))
-    rows="${rows}| ${repo} | ${have} | write failed |\n"
+    rows="${rows}| ${repo} | ${what} | write failed |\n"
     continue
   fi
 
   # Read back, and check that nothing else moved.
   gh api "repos/${repo}/rulesets/${id}" > "${work}/after.json"
-  after=$(jq -r '[.rules[] | select(.type == "pull_request") | .parameters.required_approving_review_count] | first // "none"' "${work}/after.json")
-  same_rest=$(jq -n --slurpfile a "${work}/rs.json" --slurpfile b "${work}/after.json" '
+  after=$(read_approvals "${work}/after.json")
+  after_stale=$(read_stale "${work}/after.json")
+  stale_after_ok=true
+  if [ -n "${want_stale}" ] && [ "${after_stale}" != "${want_stale}" ]; then stale_after_ok=false; fi
+  # The stale-dismissal value is left out of the comparison only when the policy
+  # manages it (checked above); unmanaged, a change there is a real difference.
+  same_rest=$(jq -n --slurpfile a "${work}/rs.json" --slurpfile b "${work}/after.json" --arg stale "${want_stale}" '
       def norm: {enforcement, bypass_actors, conditions,
                  rules: [.rules[] | if .type == "pull_request"
-                                    then del(.parameters.required_approving_review_count)
+                                    then (del(.parameters.required_approving_review_count)
+                                          | if $stale != "" then del(.parameters.dismiss_stale_reviews_on_push) else . end)
                                     else . end] | sort_by(.type)};
       ($a[0] | norm) == ($b[0] | norm)')
-  if [ "${after}" = "${want}" ] && [ "${same_rest}" = true ]; then
-    echo "applied   ${repo} ruleset ${id}: approvals ${have} -> ${after}"
+  if [ "${after}" = "${want}" ] && [ "${stale_after_ok}" = true ] && [ "${same_rest}" = true ]; then
+    echo "applied   ${repo} ruleset ${id}: approvals ${have} -> ${after}$( [ "${stale_ok}" = false ] && echo ", stale dismissal ${have_stale} -> ${after_stale}" )"
     changed=$((changed + 1))
-    rows="${rows}| ${repo} | ${have} -> ${after} | applied |\n"
+    rows="${rows}| ${repo} | ${what} | applied |\n"
   else
-    echo "::warning title=reconcile-rulesets::${repo}: read back approvals=${after}, other rules unchanged=${same_rest}"
+    echo "::warning title=reconcile-rulesets::${repo}: read back approvals=${after}, stale dismissal=${after_stale}, other rules unchanged=${same_rest}"
     failed=$((failed + 1))
-    rows="${rows}| ${repo} | ${have} -> ${after} | read-back mismatch |\n"
+    rows="${rows}| ${repo} | ${what} | read-back mismatch |\n"
   fi
 done 3< "${work}/repos"
 
 echo
-echo "${total} repositories: ${ok} already ${want}, ${changed} $( [ "${mode}" = apply ] && echo changed || echo 'would change'), ${absent} without the ruleset, ${failed} failed"
+echo "${total} repositories: ${ok} already as wanted, ${changed} $( [ "${mode}" = apply ] && echo changed || echo 'would change'), ${absent} without the ruleset, ${failed} failed"
 {
   echo "### Ruleset reconcile (${mode})"
   echo
-  echo "Ruleset \`${name}\`: required approvals -> **${want}**. Every other rule is left as it is."
+  echo "Ruleset \`${name}\`: required approvals -> **${want}**, stale-review dismissal -> **${want_stale:-unmanaged}**. Every other rule is left as it is."
   echo
-  echo "| Repository | Approvals | Result |"
+  echo "| Repository | Change | Result |"
   echo "|---|---|---|"
   printf '%b' "${rows}"
   echo
