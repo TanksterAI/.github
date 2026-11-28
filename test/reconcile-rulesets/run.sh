@@ -105,7 +105,8 @@ check "idempotent: no PUT on rerun" "[ ! -f \"$FAKE_DIR/puts.log\" ]"
 # 8. a stale-dismissal value that does not move is a failure
 setup
 printf 'rulesets:\n  review_gate:\n    name: review-gate\n    required_approving_review_count: 0\n    dismiss_stale_reviews_on_push: false\n' > "$FAKE_DIR/settings.yml"
-touch "$FAKE_DIR/one.ignorewrite"
+# settled already has 0 approvals, so only the stale-dismissal check can fail.
+touch "$FAKE_DIR/settled.ignorewrite"
 if bash "$root/scripts/reconcile-rulesets.sh" --org acme --mode apply --policy "$FAKE_DIR/settings.yml" > "$FAKE_DIR/o" 2>&1; then rc=0; else rc=$?; fi
 check "ignored stale write exits 1" "[ $rc = 1 ] && grep -q 'stale dismissal=true' \"$FAKE_DIR/o\""
 
@@ -114,5 +115,11 @@ setup
 printf 'rulesets:\n  review_gate:\n    required_approving_review_count: 0\n    dismiss_stale_reviews_on_push: maybe\n' > "$FAKE_DIR/settings.yml"
 if bash "$root/scripts/reconcile-rulesets.sh" --org acme --policy "$FAKE_DIR/settings.yml" > /dev/null 2>&1; then rc=0; else rc=$?; fi
 check "non-boolean stale policy exits 2" "[ $rc = 2 ]"
+printf 'rulesets:\n  review_gate:\n    required_approving_review_count: 0\n    dismiss_stale_reviews_on_push: ""\n' > "$FAKE_DIR/settings.yml"
+if bash "$root/scripts/reconcile-rulesets.sh" --org acme --policy "$FAKE_DIR/settings.yml" > /dev/null 2>&1; then rc=0; else rc=$?; fi
+check "empty stale policy is a usage error, not unmanaged" "[ $rc = 2 ]"
+printf 'rulesets:\n  review_gate:\n    required_approving_review_count: 0\n    dismiss_stale_reviews_on_push: "false"\n' > "$FAKE_DIR/settings.yml"
+if bash "$root/scripts/reconcile-rulesets.sh" --org acme --policy "$FAKE_DIR/settings.yml" > /dev/null 2>&1; then rc=0; else rc=$?; fi
+check "quoted-string stale policy exits 2" "[ $rc = 2 ]"
 
 echo; echo "$pass passed, $fail failed"; [ "$fail" -eq 0 ]
