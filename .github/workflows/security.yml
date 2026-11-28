@@ -5,7 +5,7 @@
 # tool below is free and works identically on public and private repos.
 #
 #   osv-scanner  vulnerable dependencies across npm / PyPI / crates / Go
-#   gitleaks     secrets, CLI form (MIT). The gitleaks *Action* needs a licence
+#   gitleaks     leaked credentials, CLI form (MIT). The gitleaks *Action* needs a licence
 #                key for org-owned repos; the CLI does not.
 #   native audit npm audit / pip-audit / cargo-audit for ecosystem-specific advisories
 #
@@ -150,7 +150,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          # Full history so `gitleaks git` can see secrets that were committed
+          # Full history so `gitleaks git` can see credentials that were committed
           # and later deleted. fetch-depth: 0 is required for that to mean anything.
           # Quoted deliberately: in GitHub expressions 0 is falsy, so an unquoted
           # `x && 0 || 1` always yields 1. The strings are both truthy.
@@ -244,7 +244,7 @@ jobs:
           VERSION: ${{ inputs.gitleaks-version }}
           SHA256: ${{ inputs.gitleaks-sha256 }}
 
-      - name: Secrets (gitleaks)
+      - name: Leaked credentials (gitleaks)
         id: gitleaks
         if: inputs.gitleaks && steps.gitleaks-install.outcome == 'success'
         continue-on-error: true
