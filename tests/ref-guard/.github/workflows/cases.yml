@@ -23,9 +23,11 @@ jobs:
   sha-pinned:
     # expect-flag-next
     uses: TanksterAI/.github/.github/workflows/node-ci.yml@ee68154bd8d6922e414802e09f7bc842a38df077
-  sha-with-comment:
-    # expect-flag-next
+  sha-with-v1-comment:
     uses: TanksterAI/.github/.github/workflows/python-ci.yml@ccf8850f42fb1ae0181816608eae0b4025e24270 # v1
+  sha-with-other-comment:
+    # expect-flag-next
+    uses: TanksterAI/.github/.github/workflows/python-ci.yml@ccf8850f42fb1ae0181816608eae0b4025e24270 # v1.2
   branch:
     # expect-flag-next
     uses: TanksterAI/.github/.github/workflows/runtime-gate.yml@main

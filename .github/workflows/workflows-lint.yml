@@ -157,7 +157,9 @@ jobs:
           POLICY: ${{ inputs.runner-policy }}
 
       # Calls to this repository's shared workflows and actions use @v1, so a
-      # change ships by moving the tag and no caller edits a pin by hand. The
+      # change ships by moving the tag and no caller edits a pin by hand. A
+      # full SHA with a '# v1' comment is also accepted, for repositories that
+      # pin everything to a SHA: Renovate moves it when the tag moves. The
       # one exception is the agent pipeline (auto-merge-gate,
       # claude-address-feedback, conflict-sweep): those jobs hold the Claude
       # credentials and write permissions, so they must stay on a full commit
@@ -218,8 +220,13 @@ jobs:
                 msg="The agent pipeline's ${path} is called at @${ref:-(no ref)}. It holds the Claude credentials, so pin it to the full commit SHA that v1 points at, with a '# v1' comment: Renovate then opens the reviewed pull request that moves it when the tag moves (see 'Changing a workflow' in the TanksterAI/.github README)."
               elif [ "${ref}" = "v1" ]; then
                 continue
+              elif [[ "${ref}" =~ ^[0-9a-f]{40}$ ]] && [ "${comment}" = "v1" ]; then
+                # A repository whose own rules pin everything to a SHA (one
+                # that publishes packages, say) may: Renovate moves this pin
+                # with the tag, so it still needs no hand edit.
+                continue
               else
-                msg="${path} is called at @${ref:-(no ref)}. Call TanksterAI/.github at @v1, so a change ships by moving the tag and no pin needs a hand edit (see 'Changing a workflow' in the TanksterAI/.github README)."
+                msg="${path} is called at @${ref:-(no ref)}. Call TanksterAI/.github at @v1 (or, where this repository pins everything to a SHA, at the full SHA that v1 points at with a '# v1' comment, which Renovate moves), so no pin needs a hand edit (see 'Changing a workflow' in the TanksterAI/.github README)."
               fi
               echo "::${POLICY} file=${file},line=${line},title=Shared workflow not at @v1::${msg}"
               found=$((found + 1))

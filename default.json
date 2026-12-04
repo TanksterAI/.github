@@ -98,7 +98,7 @@
       "enabled": false
     },
     {
-      "description": "The agent pipeline (auto-merge-gate, claude-address-feedback, conflict-sweep) holds the Claude credentials and write permissions, so callers pin it to the commit SHA that v1 points at, with a '# v1' comment, and workflows-lint.yml requires that. When v1 moves, this opens the pull request that moves the SHA, so nobody edits the pin by hand and each repository still reviews the code its credentials will run. It rides in the monthly 'non-major (review)' pull request (no extra CI run) and never automerges. A bare SHA without the '# v1' comment gets no update: Renovate cannot tell which tag it follows.",
+      "description": "The agent pipeline (auto-merge-gate, claude-address-feedback, conflict-sweep) holds the Claude credentials and write permissions, so callers pin it to the commit SHA that v1 points at, with a '# v1' comment, and workflows-lint.yml requires that (a repository that pins everything to a SHA uses the same form for every call). When v1 moves, this opens the pull request that moves the SHA, so nobody edits the pin by hand and each repository still reviews the code its credentials will run. It rides in the monthly 'non-major (review)' pull request (no extra CI run) and never automerges. A bare SHA without the '# v1' comment gets no update: Renovate cannot tell which tag it follows.",
       "matchManagers": ["github-actions"],
       "matchPackageNames": ["/^(tanksterai|rishitank)\\/\\.github$/i"],
       "matchUpdateTypes": ["digest"],

@@ -638,8 +638,11 @@ consuming repo:
   baseline, or `rust-ci.yml`, whose release build is skipped on pull requests
   (unless `release-on-pr`) and so happens on the caller's push run.
 - **Schedules weekly at most** unless the job is the product.
-- **Reference this repository at `@v1`**, never by SHA or branch: a SHA pin
-  turns every change into a pull request in every consuming repository.
+- **Reference this repository at `@v1`**, never by branch or by a bare SHA:
+  a hand-kept SHA pin turns every change into a pull request in every
+  consuming repository. A repository whose own rules pin everything to a SHA
+  (one that publishes packages, say) may use the full SHA that `v1` points
+  at with a `# v1` comment instead: Renovate moves it with the tag.
   `workflows-lint.yml` fails any other reference (`ref-policy`). The one
   exception is the agent pipeline (`auto-merge-gate`,
   `claude-address-feedback`, `conflict-sweep`), which holds the Claude
