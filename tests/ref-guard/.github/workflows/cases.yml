@@ -1,0 +1,60 @@
+# Fixtures for the @v1 guard in workflows-lint.yml. Not a real workflow.
+# A '# expect-flag-next' line marks the line after it as one the guard must
+# report. No other line may be reported. (The marker sits on its own line
+# because a uses: line's own comment is part of what the guard reads.)
+name: ref-guard-cases
+on: workflow_dispatch
+jobs:
+  at-v1:
+    uses: TanksterAI/.github/.github/workflows/node-ci.yml@v1
+  at-v1-quoted:
+    uses: "TanksterAI/.github/.github/workflows/security.yml@v1"
+  at-v1-lower-owner:
+    uses: tanksterai/.github/.github/workflows/workflows-lint.yml@v1 # tag comment is fine
+  agent-sha-with-v1:
+    uses: TanksterAI/.github/.github/workflows/auto-merge-gate.yml@3b6392b3a53b94f56e2fe712575e386fca042dd4 # v1
+  agent-sha-with-v1-tight:
+    uses: TanksterAI/.github/.github/workflows/conflict-sweep.yml@3b6392b3a53b94f56e2fe712575e386fca042dd4 #v1
+  agent-at-v1:
+    # expect-flag-next
+    uses: TanksterAI/.github/.github/workflows/claude-address-feedback.yml@v1
+  other-org:
+    uses: someone-else/.github/.github/workflows/ci.yml@0123456789abcdef0123456789abcdef01234567
+  sha-pinned:
+    # expect-flag-next
+    uses: TanksterAI/.github/.github/workflows/node-ci.yml@ee68154bd8d6922e414802e09f7bc842a38df077
+  sha-with-v1-comment:
+    uses: TanksterAI/.github/.github/workflows/python-ci.yml@ccf8850f42fb1ae0181816608eae0b4025e24270 # v1
+  sha-with-other-comment:
+    # expect-flag-next
+    uses: TanksterAI/.github/.github/workflows/python-ci.yml@ccf8850f42fb1ae0181816608eae0b4025e24270 # v1.2
+  branch:
+    # expect-flag-next
+    uses: TanksterAI/.github/.github/workflows/runtime-gate.yml@main
+  agent-bare-sha:
+    # expect-flag-next
+    uses: TanksterAI/.github/.github/workflows/claude-address-feedback.yml@ee68154bd8d6922e414802e09f7bc842a38df077
+  agent-short-sha:
+    # expect-flag-next
+    uses: TanksterAI/.github/.github/workflows/auto-merge-gate.yml@ee68154 # v1
+  agent-branch:
+    # expect-flag-next
+    uses: TanksterAI/.github/.github/workflows/conflict-sweep.yml@main # v1
+  agent-mixed-case-repo:
+    # expect-flag-next
+    uses: TanksterAI/.GITHUB/.github/workflows/auto-merge-gate.yml@v1
+  other-repo-same-owner:
+    uses: TanksterAI/other/.github/workflows/ci.yml@main
+  action-steps:
+    runs-on: ubuntu-latest
+    steps:
+      - name: A heredoc that mentions a call is not a call
+        run: |
+          cat <<'EOF'
+          uses: TanksterAI/.github/.github/workflows/node-ci.yml@main
+          EOF
+      # expect-flag-next
+      - uses: TanksterAI/.github/.github/actions/node-stable@1753da53be6f4ba937fc95090e8239ed60723108
+      - uses: TanksterAI/.github/.github/actions/node-stable@v1
+      # A commented-out call is not a call:
+      # - uses: TanksterAI/.github/.github/actions/node-stable@main
