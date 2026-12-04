@@ -63,7 +63,7 @@ on:
         type: string
         default: .nvmrc
       node-version:
-        description: Used when node-version-file does not exist. Defaults to the latest Current release.
+        description: Used when node-version-file does not exist. Defaults to the newest stable release (never a pre-release); `current`, `latest` and `node` mean the same.
         type: string
         default: current
       package-manager:
@@ -403,12 +403,22 @@ jobs:
         if: inputs.mode != 'docker' && inputs.build-image == '' && (inputs.setup == 'bun' || inputs.package-manager == 'bun')
         uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
 
+      # setup-node's own `current`, `latest` and `node` aliases take the first
+      # entry of nodejs.org's index, which can be a pre-release: they go
+      # through node-stable instead, the one rule for "current" Node.
+      - name: Newest stable Node
+        id: stable
+        if: >-
+          inputs.mode != 'docker' && inputs.build-image == '' && (inputs.setup == 'node' || inputs.setup == 'bun')
+          && steps.plan.outputs.node-file == '' && contains(fromJSON('["current","latest","node"]'), inputs.node-version)
+        uses: TanksterAI/.github/.github/actions/node-stable@1753da53be6f4ba937fc95090e8239ed60723108
+
       - name: Set up Node
         if: inputs.mode != 'docker' && inputs.build-image == '' && (inputs.setup == 'node' || inputs.setup == 'bun')
         uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
         with:
           node-version-file: ${{ steps.plan.outputs.node-file }}
-          node-version: ${{ steps.plan.outputs.node-file == '' && inputs.node-version || '' }}
+          node-version: ${{ steps.plan.outputs.node-file == '' && (steps.stable.outputs.version || inputs.node-version) || '' }}
 
       - name: Set up Python
         if: inputs.mode != 'docker' && inputs.build-image == '' && inputs.setup == 'python'
@@ -695,9 +705,37 @@ jobs:
       # Node first on PATH for the rest of the job: nothing after it runs Node
       # from the app or the toolkit, so neither sees the switch, and lhci never
       # meets a Node release it has not been tested on.
+      #
+      # First: is there time left for Lighthouse at all? Checked before its
+      # Node is set up, so that setup (up to 3 minutes) cannot itself take the
+      # job past its timeout: the Lighthouse step needs 90 seconds after the 4
+      # minutes kept back, and setup may take 3 more. Deliberately stricter
+      # than before (a job with 330 to 509 seconds left now skips Lighthouse):
+      # a skipped advisory score is better than a red gate. Advisory itself:
+      # it can never fail the job.
+      - name: Time for Lighthouse
+        id: lh-time
+        if: inputs.lighthouse && inputs.lighthouse-pages > 0 && steps.crawl.outcome != 'skipped'
+        continue-on-error: true
+        run: |
+          ok=true
+          if [ -n "${STARTED}" ]; then
+            left=$(( JOB_MINUTES * 60 - ($(date +%s) - STARTED) - 240 - 180 ))
+            if [ "${left}" -lt 90 ]; then ok=false; fi
+          fi
+          echo "ok=${ok}" >> "$GITHUB_OUTPUT"
+          if [ "${ok}" != true ]; then
+            mkdir -p "${RG_REPORT}"
+            printf '### 🔦 Lighthouse (advisory)\n\n_%s_\n' "Not run: too little of the job's ${JOB_MINUTES}-minute timeout was left after the crawl." > "${RG_REPORT}/lighthouse.md"
+            cat "${RG_REPORT}/lighthouse.md" >> "${GITHUB_STEP_SUMMARY}"
+          fi
+        env:
+          STARTED: ${{ steps.plan.outputs.started }}
+          JOB_MINUTES: ${{ inputs.timeout-minutes }}
+
       - name: Node for Lighthouse
         id: lh-node
-        if: inputs.lighthouse && inputs.lighthouse-pages > 0 && steps.crawl.outcome != 'skipped'
+        if: steps.lh-time.outputs.ok == 'true'
         continue-on-error: true
         timeout-minutes: 3
         uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
@@ -879,7 +917,9 @@ jobs:
           HTTP_PASSWORD: ${{ inputs.http-password }}
           STARTED: ${{ steps.plan.outputs.started }}
           JOB_MINUTES: ${{ inputs.timeout-minutes }}
-          LHCI_VERSION: 0.14.x
+          # Exact (0.14.0 is the only 0.14 release). Its own dependencies are
+          # not locked, so this pins lhci itself, not the whole tree.
+          LHCI_VERSION: 0.14.0
 
       - name: Collect logs
         if: always()

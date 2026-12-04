@@ -122,13 +122,10 @@ class NodeCurrent(unittest.TestCase):
         # setup-node's own aliases are what broke CI: "current", "latest" and
         # "node" take the first entry of the index, pre-releases included.
         # Every node-version must come from node-stable, a version file or an
-        # explicit version. The two places that still pass "current" are
-        # listed here until the next change moves them onto node-stable, so
-        # this list can only shrink.
-        known = {
-            (".github/actions/runtime-gate/action.yml", "current"),
-            (".github/workflows/runtime-gate.yml", "current"),
-        }
+        # explicit version. Allowed: only the runtime gate's `node-version` input default, which never
+        # reaches setup-node as it is: the step before it turns the aliases
+        # into node-stable's answer (test_the_runtime_gate_routes_aliases...).
+        known = {(".github/workflows/runtime-gate.yml", "current")}
         found = set()
         for base, _, files in os.walk(os.path.join(ROOT, ".github")):
             for name in files:
@@ -137,6 +134,51 @@ class NodeCurrent(unittest.TestCase):
                     found.update((os.path.relpath(path, ROOT), a) for a in floating(load(path)))
         # Equal, not a subset: a site moved onto node-stable must leave this list.
         self.assertEqual(found, known, "setup-node given a floating alias")
+
+    def test_the_runtime_gate_routes_aliases_through_node_stable(self):
+        # What makes the allow-listed default above safe: the workflow's own
+        # setup-node takes node-stable's version for every alias, and the
+        # action's toolkit setup takes node-stable's version too.
+        for rel_path in (".github/workflows/runtime-gate.yml", ".github/actions/runtime-gate/action.yml"):
+            doc = load(os.path.join(ROOT, rel_path))
+            steps = []
+
+            def walk(node):
+                if isinstance(node, dict):
+                    if isinstance(node.get("steps"), list):
+                        steps.extend(node["steps"])
+                    for v in node.values():
+                        walk(v)
+                elif isinstance(node, list):
+                    for v in node:
+                        walk(v)
+
+            walk(doc)
+            stable = [st for st in steps if str(st.get("uses", "")).startswith("TanksterAI/.github/.github/actions/node-stable@")]
+            self.assertEqual(len(stable), 1, rel_path)
+            self.assertEqual(stable[0].get("id"), "stable", rel_path)
+            setups = [st for st in steps if str(st.get("uses", "")).startswith("actions/setup-node@") and st.get("with", {}).get("node-version") != "lts/*"]
+            self.assertEqual(len(setups), 1, rel_path)
+            setup = setups[0]
+            # The setup step comes straight after the resolver.
+            self.assertIs(steps[steps.index(stable[0]) + 1], setup, rel_path)
+            # Exact strings: a reordered fallback, or an alias added back, is a
+            # different string and fails here.
+            if rel_path.endswith("runtime-gate.yml"):
+                self.assertEqual(
+                    str(setup["with"]["node-version"]).strip(),
+                    "${{ steps.plan.outputs.node-file == '' && (steps.stable.outputs.version || inputs.node-version) || '' }}",
+                )
+                self.assertEqual(
+                    " ".join(str(stable[0]["if"]).split()),
+                    " ".join(str(setup["if"]).split())
+                    + " && steps.plan.outputs.node-file == '' && contains(fromJSON('[\"current\",\"latest\",\"node\"]'), inputs.node-version)",
+                    "the resolver runs exactly when setup-node does and takes an alias",
+                )
+            else:
+                self.assertEqual(str(setup["with"]["node-version"]).strip(), "${{ steps.stable.outputs.version }}")
+                self.assertEqual(stable[0].get("if"), setup.get("if"), "the resolver runs exactly when setup-node does")
+                self.assertEqual(setup.get("if"), "steps.node.outputs.ok != 'true'")
 
     def test_the_guard_sees_every_shape_of_an_alias(self):
         # The guard above is only as good as this finder.
