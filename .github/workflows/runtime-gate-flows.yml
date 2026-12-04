@@ -124,7 +124,7 @@ jobs:
       - name: Merge into the flows file
         id: merge
         if: steps.collect.outputs.files != ''
-        uses: TanksterAI/.github/.github/actions/runtime-gate@087cbb6d99cfdbd2f0a78c47de08adeaea92dbb2
+        uses: TanksterAI/.github/.github/actions/runtime-gate@1549491a02dfcc5b6fdbdb78171bfecb41f14e8f
         with:
           mode: merge-flows
           flows-new: ${{ steps.collect.outputs.files }}
