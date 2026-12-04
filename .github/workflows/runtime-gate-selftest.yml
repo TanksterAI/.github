@@ -9,11 +9,13 @@ on:
   pull_request:
     paths:
       - .github/actions/runtime-gate/**
+      - .github/actions/node-stable/**
       - .github/workflows/runtime-gate*.yml
   push:
     branches: [main]
     paths:
       - .github/actions/runtime-gate/**
+      - .github/actions/node-stable/**
       - .github/workflows/runtime-gate*.yml
   workflow_dispatch:
 
@@ -38,12 +40,14 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      # `current` on purpose: the account's policy is the latest Current
-      # Node, and action.yml installs `current` when a job has no Node >= 22,
-      # so this is the runtime consumers get.
+      # The latest stable Current Node on purpose: it is the account's policy
+      # (node-stable), and the runtime consumers get.
+      - name: Resolve the latest stable Node
+        id: stable
+        uses: ./.github/actions/node-stable
       - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
         with:
-          node-version: current
+          node-version: ${{ steps.stable.outputs.version }}
       - run: npm ci --no-audit --no-fund
       - run: npx --no-install playwright install --with-deps --no-shell chromium
       - run: npm test

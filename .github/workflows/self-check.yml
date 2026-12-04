@@ -147,6 +147,13 @@ jobs:
           test -s "${LIGHT_LANE_LINT}"
           python3 -m unittest discover -s tests/light-lane -v
 
+      # node-stable, the one place that decides which Node "current" means:
+      # the newest stable release (never a pre-release or an LTS patch
+      # published later), failing closed; and no other copy of the rule.
+      - name: Test the latest-stable-Node resolver
+        if: ${{ !cancelled() }}
+        run: python3 -m unittest discover -s tests/node-current -v
+
   # The whole reusable workflow, as consumers get it, over this repository.
   workflows-lint:
     name: workflows-lint
