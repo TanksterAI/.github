@@ -147,10 +147,9 @@ jobs:
           test -s "${LIGHT_LANE_LINT}"
           python3 -m unittest discover -s tests/light-lane -v
 
-      # The "Resolve the latest stable Node" script, inlined in the runtime
-      # gate's action, its reusable workflow and its selftest: the copies are
-      # identical, and the script picks the newest stable release (never a
-      # pre-release or an LTS patch published later) and fails closed.
+      # node-stable, the one place that decides which Node "current" means:
+      # the newest stable release (never a pre-release or an LTS patch
+      # published later), failing closed; and no other copy of the rule.
       - name: Test the latest-stable-Node resolver
         if: ${{ !cancelled() }}
         run: python3 -m unittest discover -s tests/node-current -v

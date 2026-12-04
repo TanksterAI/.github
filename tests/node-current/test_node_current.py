@@ -1,10 +1,9 @@
-"""Tests for the "Resolve the latest stable Node" steps.
+"""Tests for .github/actions/node-stable, the one place that decides which Node
+"current" means: the latest stable Current release.
 
-The same script is inlined in .github/actions/runtime-gate/action.yml,
-.github/workflows/runtime-gate.yml and .github/workflows/runtime-gate-selftest.yml,
-because a reusable workflow cannot run a file from this repository. These tests
-hold the copies identical and run the script against recorded index shapes,
-with a fake curl on PATH (offline):
+They run its script against recorded index shapes with a fake curl on PATH
+(offline), and check that no other file in this repository resolves Node
+versions itself:
 
     python3 -m unittest discover -s tests/node-current -v
 
@@ -26,37 +25,18 @@ except ImportError:  # pragma: no cover - depends on the runner
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(os.path.dirname(HERE))
-STEP = "Resolve the latest stable Node"
-FILES = [
-    ".github/actions/runtime-gate/action.yml",
-    ".github/workflows/runtime-gate.yml",
-    ".github/workflows/runtime-gate-selftest.yml",
-]
+ACTION = ".github/actions/node-stable/action.yml"
 
 
-def steps(doc):
-    if "runs" in doc:
-        yield from doc["runs"]["steps"]
-    for job in (doc.get("jobs") or {}).values():
-        yield from job.get("steps", [])
-
-
-def scripts():
-    out = {}
-    for f in FILES:
-        path = os.path.join(ROOT, f)
-        if yaml is not None:
-            with open(path) as fh:
-                doc = yaml.safe_load(fh)
-        else:
-            # mikefarah yq v4 first; the Python yq (a jq wrapper) prints JSON by default.
-            proc = subprocess.run(["yq", "-o=json", ".", path], capture_output=True, text=True)
-            if proc.returncode != 0:
-                proc = subprocess.run(["yq", ".", path], check=True, capture_output=True, text=True)
-            doc = json.loads(proc.stdout)
-        found = [s["run"] for s in steps(doc) if s.get("name") == STEP]
-        out[f] = found
-    return out
+def load(path):
+    if yaml is not None:
+        with open(path) as fh:
+            return yaml.safe_load(fh)
+    # mikefarah yq v4 first; the Python yq (a jq wrapper) prints JSON by default.
+    proc = subprocess.run(["yq", "-o=json", ".", path], capture_output=True, text=True)
+    if proc.returncode != 0:
+        proc = subprocess.run(["yq", ".", path], check=True, capture_output=True, text=True)
+    return json.loads(proc.stdout)
 
 
 def resolve(index, script):
@@ -83,13 +63,23 @@ def rel(v):
 
 class NodeCurrent(unittest.TestCase):
     def setUp(self):
-        self.found = scripts()
-        self.script = self.found[FILES[0]][0]
+        steps = load(os.path.join(ROOT, ACTION))["runs"]["steps"]
+        runs = [step["run"] for step in steps if "run" in step]
+        self.assertEqual(len(runs), 1)
+        self.script = runs[0]
 
-    def test_every_file_has_exactly_one_identical_copy(self):
-        for f, found in self.found.items():
-            self.assertEqual(len(found), 1, f)
-            self.assertEqual(found[0], self.script, f"{f} has drifted from {FILES[0]}")
+    def test_no_other_file_resolves_node_versions_itself(self):
+        # One copy of the rule: everything else uses node-stable.
+        others = []
+        for base, _, files in os.walk(os.path.join(ROOT, ".github")):
+            for name in files:
+                path = os.path.join(base, name)
+                if not name.endswith((".yml", ".yaml")) or path.endswith(ACTION):
+                    continue
+                with open(path) as fh:
+                    if "nodejs.org/dist/index.json" in fh.read():
+                        others.append(os.path.relpath(path, ROOT))
+        self.assertEqual(others, [])
 
     def test_a_prerelease_at_the_top_is_skipped(self):
         # The shape that broke CI on 4 Dec 2026.

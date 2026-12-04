@@ -191,34 +191,12 @@ runs:
         MODE: ${{ inputs.mode }}
 
     # Only when the job has no recent Node. Runs after the app has started,
-    # so it cannot change the runtime the app was built with. The version is
-    # the latest stable Current release (tests/node-current checks this
-    # script, and that it matches runtime-gate.yml's copy).
-    - name: Resolve the latest stable Node
-      id: stable
-      if: steps.node.outputs.ok != 'true'
-      shell: bash
-      run: |
-        set -euo pipefail
-        # "current" means the newest stable release: the highest version with no
-        # pre-release suffix, never LTS. setup-node's own `current` took
-        # v27.0.0-alpha.0.2.0 on 4 Dec 2026, and an LTS patch can be published
-        # after a Current release, so neither its alias nor the first entry will do.
-        command -v jq >/dev/null || { echo "::error title=Node::jq is needed to pick the latest stable Node"; exit 1; }
-        index="$(curl -fsSL --retry 3 --max-time 60 https://nodejs.org/dist/index.json)"
-        version="$(jq -r '[.[].version | select(test("^v[0-9]+\\.[0-9]+\\.[0-9]+$")) | ltrimstr("v") | split(".") | map(tonumber)] | max // empty | map(tostring) | join(".")' <<< "${index}")"
-        if [ -z "${version}" ]; then
-          echo "::error title=Node::no stable release found in nodejs.org/dist/index.json"
-          exit 1
-        fi
-        echo "Latest stable Node: ${version}"
-        echo "version=${version}" >> "$GITHUB_OUTPUT"
-
+    # so it cannot change the runtime the app was built with.
     - name: Set up Node for the toolkit
       if: steps.node.outputs.ok != 'true'
       uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
       with:
-        node-version: ${{ steps.stable.outputs.version }}
+        node-version: current
 
     - name: Serve static files
       if: inputs.mode == 'serve'
