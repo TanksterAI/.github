@@ -85,10 +85,26 @@
       "automergeType": "pr"
     },
     {
-      "description": "This estate's own reusable workflows are referenced at the moving @v1 tag, so a change ships by moving the tag (move-major-tag.yml) with no pull request anywhere. Renovate pinning them to digests, or chasing main, turned every change into a PR in every consuming repository, each running full CI. Callers still pinned to a SHA must be moved to @v1 once by hand: Renovate no longer touches them.",
+      "description": "This estate's own reusable workflows are referenced at the moving @v1 tag, so a change ships by moving the tag (move-major-tag.yml) with no pull request anywhere. Renovate pinning them to digests, or chasing main, turned every change into a PR in every consuming repository, each running full CI. So Renovate never pins these references and never proposes a new tag; workflows-lint.yml fails any reference that is not at @v1. The one exception is in the next rule.",
       "matchManagers": ["github-actions"],
       "matchPackageNames": ["/^(tanksterai|rishitank)\\/\\.github$/i"],
+      "pinDigests": false
+    },
+    {
+      "description": "Every update to those references except the digest update in the next rule is off.",
+      "matchManagers": ["github-actions"],
+      "matchPackageNames": ["/^(tanksterai|rishitank)\\/\\.github$/i"],
+      "matchUpdateTypes": ["major", "minor", "patch", "pin", "pinDigest", "bump", "rollback", "replacement"],
       "enabled": false
+    },
+    {
+      "description": "The agent pipeline (auto-merge-gate, claude-address-feedback, conflict-sweep) holds the Claude credentials and write permissions, so callers pin it to the commit SHA that v1 points at, with a '# v1' comment, and workflows-lint.yml requires that. When v1 moves, this opens the pull request that moves the SHA, so nobody edits the pin by hand and each repository still reviews the code its credentials will run. It rides in the monthly 'non-major (review)' pull request (no extra CI run) and never automerges. A bare SHA without the '# v1' comment gets no update: Renovate cannot tell which tag it follows.",
+      "matchManagers": ["github-actions"],
+      "matchPackageNames": ["/^(tanksterai|rishitank)\\/\\.github$/i"],
+      "matchUpdateTypes": ["digest"],
+      "groupName": "non-major (review)",
+      "groupSlug": "non-major-review",
+      "automerge": false
     }
   ]
 }

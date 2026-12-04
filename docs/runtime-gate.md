@@ -99,7 +99,7 @@ permissions:
 
 jobs:
   runtime:
-    uses: TanksterAI/.github/.github/workflows/runtime-gate.yml@<sha>
+    uses: TanksterAI/.github/.github/workflows/runtime-gate.yml@v1
     permissions:
       contents: read
       actions: read
