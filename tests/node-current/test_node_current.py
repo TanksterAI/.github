@@ -13,6 +13,7 @@ else converted to JSON with yq v4, as the other tests here do.
 
 import json
 import os
+import re
 import stat
 import subprocess
 import tempfile
@@ -44,10 +45,13 @@ def resolve(index, script):
     with tempfile.TemporaryDirectory() as tmp:
         body = os.path.join(tmp, "index.json")
         with open(body, "w") as fh:
-            fh.write(index if isinstance(index, str) else json.dumps(index))
+            fh.write(index if isinstance(index, str) else json.dumps(index or []))
         curl = os.path.join(tmp, "curl")
         with open(curl, "w") as fh:
-            fh.write(f'#!/usr/bin/env bash\ncat "{body}"\n')
+            if index is None:  # curl -f on an HTTP error: exit 22, no output
+                fh.write("#!/usr/bin/env bash\nexit 22\n")
+            else:
+                fh.write(f'#!/usr/bin/env bash\ncat "{body}"\n')
         os.chmod(curl, stat.S_IRWXU)
         out = os.path.join(tmp, "out")
         open(out, "w").close()
@@ -81,6 +85,34 @@ class NodeCurrent(unittest.TestCase):
                         others.append(os.path.relpath(path, ROOT))
         self.assertEqual(others, [])
 
+    def test_no_setup_node_takes_a_floating_alias(self):
+        # setup-node's own aliases are what broke CI: "current", "latest" and
+        # "node" take the first entry of the index, pre-releases included.
+        # Every node-version must come from node-stable, a version file or an
+        # explicit version. The two places that still pass "current" are
+        # listed here until the next change moves them onto node-stable, so
+        # this list can only shrink.
+        known = {
+            (".github/actions/runtime-gate/action.yml", "current"),
+            (".github/workflows/runtime-gate.yml", "current"),
+        }
+        found = set()
+        # setup-node's node-version, and an input's default of current or
+        # latest ("default: node" is the runtime-gate workflow's `setup` input).
+        pattern = re.compile(
+            r"^\s*(?:node-version:\s*[\"']?(current|latest|node)|default:\s*[\"']?(current|latest))[\"']?\s*$",
+            re.M,
+        )
+        for base, _, files in os.walk(os.path.join(ROOT, ".github")):
+            for name in files:
+                if not name.endswith((".yml", ".yaml")):
+                    continue
+                path = os.path.join(base, name)
+                with open(path) as fh:
+                    for groups in pattern.findall(fh.read()):
+                        found.add((os.path.relpath(path, ROOT), groups[0] or groups[1]))
+        self.assertLessEqual(found, known, "setup-node given a floating alias")
+
     def test_a_prerelease_at_the_top_is_skipped(self):
         # The shape that broke CI on 4 Dec 2026.
         code, out, _ = resolve([rel("v27.0.0-alpha.0.2.0"), rel("v26.3.1"), rel("v24.12.0")], self.script)
@@ -106,6 +138,12 @@ class NodeCurrent(unittest.TestCase):
         self.assertNotEqual(code, 0)
         self.assertEqual(out, "")
         self.assertIn("no stable release", log)
+
+    def test_a_failed_download_fails_closed_with_an_error(self):
+        code, out, log = resolve(None, self.script)
+        self.assertNotEqual(code, 0)
+        self.assertEqual(out, "")
+        self.assertIn("could not read", log)
 
     def test_an_unreadable_index_fails_closed(self):
         code, out, _ = resolve("<html>gateway timeout</html>", self.script)

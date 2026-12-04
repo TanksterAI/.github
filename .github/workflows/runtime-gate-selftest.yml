@@ -9,11 +9,13 @@ on:
   pull_request:
     paths:
       - .github/actions/runtime-gate/**
+      - .github/actions/node-stable/**
       - .github/workflows/runtime-gate*.yml
   push:
     branches: [main]
     paths:
       - .github/actions/runtime-gate/**
+      - .github/actions/node-stable/**
       - .github/workflows/runtime-gate*.yml
   workflow_dispatch:
 
