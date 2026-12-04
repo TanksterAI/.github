@@ -237,7 +237,7 @@ needs re-recording or deleting). Runtime errors during a replay always count.
   flows:
     needs: runtime
     if: ${{ !cancelled() && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') }}
-    uses: TanksterAI/.github/.github/workflows/runtime-gate-flows.yml@<sha>
+    uses: TanksterAI/.github/.github/workflows/runtime-gate-flows.yml@v1
     permissions:
       contents: write        # push the runtime-gate/flows branch
       pull-requests: write   # open or update its PR

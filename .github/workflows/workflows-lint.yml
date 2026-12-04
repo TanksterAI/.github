@@ -179,41 +179,52 @@ jobs:
             echo "TanksterAI/.github publishes these workflows; its own pins are not checked."
             exit 0
           fi
+          if ! yq --header-preprocess=false -n '1' >/dev/null 2>&1; then
+            echo "::error title=ref-policy::needs yq v4 (mikefarah) on the runner"; exit 1
+          fi
           agent='^\.github/workflows/(auto-merge-gate|claude-address-feedback|conflict-sweep)\.ya?ml$'
           found=0
+          # Reads each job's uses: and each step's uses: as YAML, with its line
+          # and its line comment, so text inside a run: script (a heredoc, say)
+          # is never taken for a call.
+          # shellcheck disable=SC2016 # a yq program, not shell
+          query='.jobs // {} | .[] | ((select(has("uses")) | .uses), (.steps // [] | .[] | select(has("uses")) | .uses))
+            | [line, ., (line_comment // "")] | @tsv'
           shopt -s nullglob
-          files=(.github/workflows/*.yml .github/workflows/*.yaml)
-          # -i: GitHub matches the owner and repository in uses: without
-          # regard to case.
-          hits=""
-          if [ "${#files[@]}" -gt 0 ]; then
-            hits=$(grep -HniE "^[[:space:]]*(-[[:space:]]+)?uses:[[:space:]]*[\"']?tanksterai/\.github/" -- "${files[@]}") || true
-          fi
-          while IFS= read -r hit; do
-            [ -n "${hit}" ] || continue
-            file=${hit%%:*}; rest=${hit#*:}; line=${rest%%:*}; text=${rest#*:}
-            value=$(printf '%s' "${text}" | sed -E 's/^[[:space:]]*(-[[:space:]]+)?uses:[[:space:]]*//')
-            comment=""
-            case "${value}" in *"#"*) comment=${value#*#}; value=${value%%#*} ;; esac
-            value=$(printf '%s' "${value}" | tr -d " \t\"'")
-            comment=$(printf '%s' "${comment}" | tr -d " \t")
-            target=${value#*/.github/}
-            path=${target%@*}
-            ref=""
-            case "${target}" in *@*) ref=${target##*@} ;; esac
-            if [[ "${path}" =~ ${agent} ]]; then
-              if [[ "${ref}" =~ ^[0-9a-f]{40}$ ]] && [ "${comment}" = "v1" ]; then
+          for file in .github/workflows/*.yml .github/workflows/*.yaml; do
+            if ! hits=$(yq --header-preprocess=false -r "${query}" "${file}"); then
+              echo "::warning file=${file},title=Unparsed workflow::yq could not read this file; actionlint reports why."
+              continue
+            fi
+            while IFS=$'\t' read -r line value comment; do
+              [ -n "${line}" ] || continue
+              # owner/repo/path@ref. GitHub matches the owner and repository
+              # without regard to case, so they are compared lower-cased and
+              # removed by position, not by spelling.
+              owner=${value%%/*}; rest=${value#*/}; repo=${rest%%/*}
+              [ "${rest}" != "${value}" ] && [ "${repo}" != "${rest}" ] || continue
+              if [ "$(printf '%s/%s' "${owner}" "${repo}" | tr '[:upper:]' '[:lower:]')" != "tanksterai/.github" ]; then
                 continue
               fi
-              msg="The agent pipeline's ${path} is called at @${ref:-(no ref)}. It holds the Claude credentials, so pin it to the full commit SHA that v1 points at, with a '# v1' comment: Renovate then opens the reviewed pull request that moves it when the tag moves (see 'Changing a workflow' in the TanksterAI/.github README)."
-            elif [ "${ref}" = "v1" ]; then
-              continue
-            else
-              msg="${path} is called at @${ref:-(no ref)}. Call TanksterAI/.github at @v1, so a change ships by moving the tag and no pin needs a hand edit (see 'Changing a workflow' in the TanksterAI/.github README)."
-            fi
-            echo "::${POLICY} file=${file},line=${line},title=Shared workflow not at @v1::${msg}"
-            found=$((found + 1))
-          done <<< "${hits}"
+              target=${rest#*/}
+              path=${target%@*}
+              ref=""
+              case "${target}" in *@*) ref=${target##*@} ;; esac
+              comment=$(printf '%s' "${comment}" | sed -E 's/^#//' | tr -d " \t")
+              if [[ "${path}" =~ ${agent} ]]; then
+                if [[ "${ref}" =~ ^[0-9a-f]{40}$ ]] && [ "${comment}" = "v1" ]; then
+                  continue
+                fi
+                msg="The agent pipeline's ${path} is called at @${ref:-(no ref)}. It holds the Claude credentials, so pin it to the full commit SHA that v1 points at, with a '# v1' comment: Renovate then opens the reviewed pull request that moves it when the tag moves (see 'Changing a workflow' in the TanksterAI/.github README)."
+              elif [ "${ref}" = "v1" ]; then
+                continue
+              else
+                msg="${path} is called at @${ref:-(no ref)}. Call TanksterAI/.github at @v1, so a change ships by moving the tag and no pin needs a hand edit (see 'Changing a workflow' in the TanksterAI/.github README)."
+              fi
+              echo "::${POLICY} file=${file},line=${line},title=Shared workflow not at @v1::${msg}"
+              found=$((found + 1))
+            done <<< "${hits}"
+          done
           echo "${found} reference(s) to TanksterAI/.github not at @v1"
           if [ "${found}" -gt 0 ] && [ "${POLICY}" = "error" ]; then
             exit 1

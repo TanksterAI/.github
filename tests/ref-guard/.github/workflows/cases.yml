@@ -38,9 +38,19 @@ jobs:
   agent-branch:
     # expect-flag-next
     uses: TanksterAI/.github/.github/workflows/conflict-sweep.yml@main # v1
+  agent-mixed-case-repo:
+    # expect-flag-next
+    uses: TanksterAI/.GITHUB/.github/workflows/auto-merge-gate.yml@v1
+  other-repo-same-owner:
+    uses: TanksterAI/other/.github/workflows/ci.yml@main
   action-steps:
     runs-on: ubuntu-latest
     steps:
+      - name: A heredoc that mentions a call is not a call
+        run: |
+          cat <<'EOF'
+          uses: TanksterAI/.github/.github/workflows/node-ci.yml@main
+          EOF
       # expect-flag-next
       - uses: TanksterAI/.github/.github/actions/node-stable@1753da53be6f4ba937fc95090e8239ed60723108
       - uses: TanksterAI/.github/.github/actions/node-stable@v1

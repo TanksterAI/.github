@@ -644,7 +644,9 @@ consuming repo:
   exception is the agent pipeline (`auto-merge-gate`,
   `claude-address-feedback`, `conflict-sweep`), which holds the Claude
   credentials and write permissions. A caller pins it to the full SHA that
-  `v1` points at, with a `# v1` comment, and the lint requires exactly that.
+  `v1` points at, with a `# v1` comment. The lint checks that shape (a full
+  40-character SHA and the exact `# v1` comment); it does not resolve `v1`,
+  so the first pin must be copied from `git rev-parse v1^{commit}`.
   When the tag moves, Renovate opens the pull request that moves the SHA, in
   the monthly "non-major (review)" group and never on automerge, so no one
   edits the pin by hand and each repository still reviews the code its
@@ -657,7 +659,10 @@ A change here lands on every consuming repo at once. Treat it accordingly:
 1. Open a PR. `workflows-lint.yml` runs actionlint, the light-lane lint and
    the `@v1` guard over the change, and `self-check.yml` runs their tests.
 2. Test against one consuming repo by pinning it to the branch
-   (`@my-branch` instead of `@v1`) and watching a real run go green.
+   (`@my-branch` instead of `@v1`) and watching a real run go green. The
+   `@v1` guard refuses a branch reference, so on that test branch also pass
+   `ref-policy: warning` to the repo's `workflows-lint` call; put both back
+   before the test branch is merged or deleted.
 3. Merge, then move the `v1` tag: run the `move-major-tag` workflow, or by
    hand `git tag -f v1 && git push -f origin v1`. Callers at `@v1` get the
    change at once; the agent pipeline's callers get it when they merge the
