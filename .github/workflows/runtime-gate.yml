@@ -63,7 +63,9 @@ on:
         type: string
         default: .nvmrc
       node-version:
-        description: Used when node-version-file does not exist. Defaults to the latest Current release.
+        description: >-
+          Used when node-version-file does not exist. `current` (the default)
+          is the latest stable Current release, never a pre-release or LTS.
         type: string
         default: current
       package-manager:
@@ -403,12 +405,34 @@ jobs:
         if: inputs.mode != 'docker' && inputs.build-image == '' && (inputs.setup == 'bun' || inputs.package-manager == 'bun')
         uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
 
+      - name: Resolve the latest stable Node
+        id: stable
+        if: >-
+          inputs.mode != 'docker' && inputs.build-image == ''
+          && (inputs.setup == 'node' || inputs.setup == 'bun')
+          && steps.plan.outputs.node-file == '' && inputs.node-version == 'current'
+        run: |
+          set -euo pipefail
+          # "current" means the newest stable release: the highest version with no
+          # pre-release suffix, never LTS. setup-node's own `current` took
+          # v27.0.0-alpha.0.2.0 on 4 Dec 2026, and an LTS patch can be published
+          # after a Current release, so neither its alias nor the first entry will do.
+          command -v jq >/dev/null || { echo "::error title=Node::jq is needed to pick the latest stable Node"; exit 1; }
+          index="$(curl -fsSL --retry 3 --max-time 60 https://nodejs.org/dist/index.json)"
+          version="$(jq -r '[.[].version | select(test("^v[0-9]+\\.[0-9]+\\.[0-9]+$")) | ltrimstr("v") | split(".") | map(tonumber)] | max // empty | map(tostring) | join(".")' <<< "${index}")"
+          if [ -z "${version}" ]; then
+            echo "::error title=Node::no stable release found in nodejs.org/dist/index.json"
+            exit 1
+          fi
+          echo "Latest stable Node: ${version}"
+          echo "version=${version}" >> "$GITHUB_OUTPUT"
+
       - name: Set up Node
         if: inputs.mode != 'docker' && inputs.build-image == '' && (inputs.setup == 'node' || inputs.setup == 'bun')
         uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
         with:
           node-version-file: ${{ steps.plan.outputs.node-file }}
-          node-version: ${{ steps.plan.outputs.node-file == '' && inputs.node-version || '' }}
+          node-version: ${{ steps.plan.outputs.node-file == '' && (steps.stable.outputs.version || inputs.node-version) || '' }}
 
       - name: Set up Python
         if: inputs.mode != 'docker' && inputs.build-image == '' && inputs.setup == 'python'
