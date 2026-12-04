@@ -125,10 +125,10 @@ class NodeCurrent(unittest.TestCase):
         # explicit version. The two places that still pass "current" are
         # listed here until the next change moves them onto node-stable, so
         # this list can only shrink.
-        known = {
-            (".github/actions/runtime-gate/action.yml", "current"),
-            (".github/workflows/runtime-gate.yml", "current"),
-        }
+        # Only the runtime gate's `node-version` input default, which never
+        # reaches setup-node as it is: the step before it turns the aliases
+        # into node-stable's answer (test_the_runtime_gate_routes_aliases...).
+        known = {(".github/workflows/runtime-gate.yml", "current")}
         found = set()
         for base, _, files in os.walk(os.path.join(ROOT, ".github")):
             for name in files:
@@ -137,6 +137,37 @@ class NodeCurrent(unittest.TestCase):
                     found.update((os.path.relpath(path, ROOT), a) for a in floating(load(path)))
         # Equal, not a subset: a site moved onto node-stable must leave this list.
         self.assertEqual(found, known, "setup-node given a floating alias")
+
+    def test_the_runtime_gate_routes_aliases_through_node_stable(self):
+        # What makes the allow-listed default above safe: the workflow's own
+        # setup-node takes node-stable's version for every alias, and the
+        # action's toolkit setup takes node-stable's version too.
+        for rel_path in (".github/workflows/runtime-gate.yml", ".github/actions/runtime-gate/action.yml"):
+            doc = load(os.path.join(ROOT, rel_path))
+            steps = []
+
+            def walk(node):
+                if isinstance(node, dict):
+                    if isinstance(node.get("steps"), list):
+                        steps.extend(node["steps"])
+                    for v in node.values():
+                        walk(v)
+                elif isinstance(node, list):
+                    for v in node:
+                        walk(v)
+
+            walk(doc)
+            stable = [st for st in steps if str(st.get("uses", "")).startswith("TanksterAI/.github/.github/actions/node-stable@")]
+            self.assertEqual(len(stable), 1, rel_path)
+            self.assertEqual(stable[0].get("id"), "stable", rel_path)
+            setups = [st for st in steps if str(st.get("uses", "")).startswith("actions/setup-node@") and "lts/*" not in str(st.get("with", {}).get("node-version", ""))]
+            self.assertTrue(setups, rel_path)
+            for st in setups:
+                self.assertIn("steps.stable.outputs.version", str(st["with"].get("node-version", "")), rel_path)
+            if rel_path.endswith("runtime-gate.yml"):
+                cond = str(stable[0].get("if", ""))
+                for alias in ("current", "latest", "node"):
+                    self.assertIn(f'"{alias}"', cond, alias)
 
     def test_the_guard_sees_every_shape_of_an_alias(self):
         # The guard above is only as good as this finder.

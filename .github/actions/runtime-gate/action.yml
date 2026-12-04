@@ -192,11 +192,18 @@ runs:
 
     # Only when the job has no recent Node. Runs after the app has started,
     # so it cannot change the runtime the app was built with.
+    # The newest stable release (never a pre-release, which setup-node's own
+    # `current` alias can pick): the one rule, in the node-stable action.
+    - name: Newest stable Node for the toolkit
+      id: stable
+      if: steps.node.outputs.ok != 'true'
+      uses: TanksterAI/.github/.github/actions/node-stable@1753da53be6f4ba937fc95090e8239ed60723108
+
     - name: Set up Node for the toolkit
       if: steps.node.outputs.ok != 'true'
       uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
       with:
-        node-version: current
+        node-version: ${{ steps.stable.outputs.version }}
 
     - name: Serve static files
       if: inputs.mode == 'serve'
