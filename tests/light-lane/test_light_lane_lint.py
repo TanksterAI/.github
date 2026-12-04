@@ -138,7 +138,8 @@ class Recorded(lint.Resolver):
 
 class Summaries(lint.Resolver):
     """The actions the shipped light jobs use, summarised from their action.yml
-    at the pinned ref (read Nov 2026). The composites' run steps were read too
+    at the pinned ref (read Nov 2026; this repository's own composites in
+    Dec 2026, and checked against git by OwnComposites below). The composites' run steps were read too
     and call no container tool; the live check is the workflows-lint run on
     this repository, which reads every one through the API."""
 
@@ -158,13 +159,6 @@ class Summaries(lint.Resolver):
         "oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6": "node24",
     }
     COMPOSITE = {
-        "TanksterAI/.github/.github/actions/runtime-gate@7e22b13255bfa7fadfdec580fc41a359985b0b61": [
-            "actions/setup-node@820762786026740c76f36085b0efc47a31fe5020"
-        ],
-        # #27 changed only the toolkit's scripts; its action.yml is the same.
-        "TanksterAI/.github/.github/actions/runtime-gate@087cbb6d99cfdbd2f0a78c47de08adeaea92dbb2": [
-            "actions/setup-node@820762786026740c76f36085b0efc47a31fe5020"
-        ],
         # The toolkit's Node through node-stable (the newest stable release).
         "TanksterAI/.github/.github/actions/runtime-gate@1549491a02dfcc5b6fdbdb78171bfecb41f14e8f": [
             "TanksterAI/.github/.github/actions/node-stable@1753da53be6f4ba937fc95090e8239ed60723108",
@@ -194,6 +188,32 @@ class Summaries(lint.Resolver):
 def _problems(path, resolver):
     _, found = lint.check_file(path, resolver)
     return found
+
+
+class OwnComposites(unittest.TestCase):
+    """This repository's composites are summarised by hand above; a summary
+    that drops a nested action would hide it from the lint. Each is compared
+    with the uses: lines of its action.yml at the pinned commit, read from
+    git. Skipped for a commit this clone does not have (a shallow checkout)."""
+
+    def test_summaries_match_the_action_at_its_commit(self):
+        prefix = "TanksterAI/.github/"
+        own = {k: v for k, v in Summaries.COMPOSITE.items() if k.startswith(prefix)}
+        self.assertTrue(own)
+        checked = 0
+        for key, summary in own.items():
+            path, sha = key[len(prefix):].split("@")
+            shown = subprocess.run(
+                ["git", "-C", ROOT, "show", f"{sha}:{path}/action.yml"],
+                capture_output=True, text=True,
+            )
+            if shown.returncode != 0:
+                continue
+            uses = re.findall(r"^\s*(?:-\s+)?uses:\s*([^\s#]+)", shown.stdout, re.M)
+            self.assertEqual(uses, summary, key)
+            checked += 1
+        if not checked:
+            self.skipTest("none of the pinned commits is in this clone")
 
 
 class Fixtures(unittest.TestCase):

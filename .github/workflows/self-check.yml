@@ -39,6 +39,11 @@ jobs:
       contents: read
     steps:
       - uses: actions/checkout@v7.0.1
+        with:
+          # Full history, so tests/light-lane can check this repository's own
+          # composite summaries against the commits they pin.
+          fetch-depth: 0
+          persist-credentials: false
 
       - name: Validate preset JSON
         run: |
