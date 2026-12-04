@@ -29,6 +29,17 @@ ROOT = os.path.dirname(os.path.dirname(HERE))
 ACTION = ".github/actions/node-stable/action.yml"
 
 
+
+# setup-node's node-version, or an input's default, set to an alias that
+# setup-node resolves to the first entry of index.json (pre-releases included).
+# "default: node" is the runtime-gate workflow's `setup` input, not a version.
+# Quotes, case and a trailing comment do not hide it.
+FLOATING = re.compile(
+    r"^\s*(?:node-version:\s*[\"']?(current|latest|node)|default:\s*[\"']?(current|latest))"
+    r"[\"']?\s*(?:#.*)?$",
+    re.M | re.I,
+)
+
 def load(path):
     if yaml is not None:
         with open(path) as fh:
@@ -99,10 +110,7 @@ class NodeCurrent(unittest.TestCase):
         found = set()
         # setup-node's node-version, and an input's default of current or
         # latest ("default: node" is the runtime-gate workflow's `setup` input).
-        pattern = re.compile(
-            r"^\s*(?:node-version:\s*[\"']?(current|latest|node)|default:\s*[\"']?(current|latest))[\"']?\s*$",
-            re.M,
-        )
+        pattern = FLOATING
         for base, _, files in os.walk(os.path.join(ROOT, ".github")):
             for name in files:
                 if not name.endswith((".yml", ".yaml")):
@@ -110,8 +118,29 @@ class NodeCurrent(unittest.TestCase):
                 path = os.path.join(base, name)
                 with open(path) as fh:
                     for groups in pattern.findall(fh.read()):
-                        found.add((os.path.relpath(path, ROOT), groups[0] or groups[1]))
+                        found.add((os.path.relpath(path, ROOT), (groups[0] or groups[1]).lower()))
         self.assertLessEqual(found, known, "setup-node given a floating alias")
+
+    def test_the_floating_alias_pattern_matches_every_spelling(self):
+        # The guard above is only as good as this pattern.
+        for line in (
+            "node-version: current",
+            "  node-version: 'latest'",
+            'node-version: "node"',
+            "node-version: current # pinned",
+            "node-version: Current",
+            "default: latest  # floating",
+            "default: 'CURRENT'",
+        ):
+            self.assertTrue(FLOATING.search(line), line)
+        for line in (
+            "node-version: 26.14.0",
+            "node-version: ${{ steps.stable.outputs.version }}",
+            "node-version: currently",
+            "default: node",
+            "# node-version: current",
+        ):
+            self.assertFalse(FLOATING.search(line), line)
 
     def test_a_prerelease_at_the_top_is_skipped(self):
         # The shape that broke CI on 4 Dec 2026.
