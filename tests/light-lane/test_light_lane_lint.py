@@ -165,6 +165,13 @@ class Summaries(lint.Resolver):
         "TanksterAI/.github/.github/actions/runtime-gate@087cbb6d99cfdbd2f0a78c47de08adeaea92dbb2": [
             "actions/setup-node@820762786026740c76f36085b0efc47a31fe5020"
         ],
+        # The toolkit's Node through node-stable (the newest stable release).
+        "TanksterAI/.github/.github/actions/runtime-gate@1549491a02dfcc5b6fdbdb78171bfecb41f14e8f": [
+            "TanksterAI/.github/.github/actions/node-stable@1753da53be6f4ba937fc95090e8239ed60723108",
+            "actions/setup-node@820762786026740c76f36085b0efc47a31fe5020",
+        ],
+        # One bash step (curl and jq), no container tool.
+        "TanksterAI/.github/.github/actions/node-stable@1753da53be6f4ba937fc95090e8239ed60723108": [],
         "anthropics/claude-code-action@2dca132ff0e0c4094ce6048b422c6915a071210b": [
             "oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6"
         ],
