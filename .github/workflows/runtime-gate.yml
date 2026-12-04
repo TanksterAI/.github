@@ -705,13 +705,18 @@ jobs:
       # Node first on PATH for the rest of the job: nothing after it runs Node
       # from the app or the toolkit, so neither sees the switch, and lhci never
       # meets a Node release it has not been tested on.
-      # Is there time left for Lighthouse at all? Checked before its Node is
-      # set up, so that setup (up to 3 minutes) cannot itself take the job
-      # past its timeout: the Lighthouse step needs 90 seconds after the 4
-      # minutes kept back, and setup may take 3 more.
+      #
+      # First: is there time left for Lighthouse at all? Checked before its
+      # Node is set up, so that setup (up to 3 minutes) cannot itself take the
+      # job past its timeout: the Lighthouse step needs 90 seconds after the 4
+      # minutes kept back, and setup may take 3 more. Deliberately stricter
+      # than before (a job with 330 to 509 seconds left now skips Lighthouse):
+      # a skipped advisory score is better than a red gate. Advisory itself:
+      # it can never fail the job.
       - name: Time for Lighthouse
         id: lh-time
         if: inputs.lighthouse && inputs.lighthouse-pages > 0 && steps.crawl.outcome != 'skipped'
+        continue-on-error: true
         run: |
           ok=true
           if [ -n "${STARTED}" ]; then
@@ -720,6 +725,7 @@ jobs:
           fi
           echo "ok=${ok}" >> "$GITHUB_OUTPUT"
           if [ "${ok}" != true ]; then
+            mkdir -p "${RG_REPORT}"
             printf '### 🔦 Lighthouse (advisory)\n\n_%s_\n' "Not run: too little of the job's ${JOB_MINUTES}-minute timeout was left after the crawl." > "${RG_REPORT}/lighthouse.md"
             cat "${RG_REPORT}/lighthouse.md" >> "${GITHUB_STEP_SUMMARY}"
           fi
@@ -911,7 +917,8 @@ jobs:
           HTTP_PASSWORD: ${{ inputs.http-password }}
           STARTED: ${{ steps.plan.outputs.started }}
           JOB_MINUTES: ${{ inputs.timeout-minutes }}
-          # Exact, so a run is reproducible (0.14.0 is the last 0.14 release).
+          # Exact (0.14.0 is the only 0.14 release). Its own dependencies are
+          # not locked, so this pins lhci itself, not the whole tree.
           LHCI_VERSION: 0.14.0
 
       - name: Collect logs

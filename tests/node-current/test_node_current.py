@@ -122,10 +122,7 @@ class NodeCurrent(unittest.TestCase):
         # setup-node's own aliases are what broke CI: "current", "latest" and
         # "node" take the first entry of the index, pre-releases included.
         # Every node-version must come from node-stable, a version file or an
-        # explicit version. The two places that still pass "current" are
-        # listed here until the next change moves them onto node-stable, so
-        # this list can only shrink.
-        # Only the runtime gate's `node-version` input default, which never
+        # explicit version. Allowed: only the runtime gate's `node-version` input default, which never
         # reaches setup-node as it is: the step before it turns the aliases
         # into node-stable's answer (test_the_runtime_gate_routes_aliases...).
         known = {(".github/workflows/runtime-gate.yml", "current")}
@@ -160,14 +157,28 @@ class NodeCurrent(unittest.TestCase):
             stable = [st for st in steps if str(st.get("uses", "")).startswith("TanksterAI/.github/.github/actions/node-stable@")]
             self.assertEqual(len(stable), 1, rel_path)
             self.assertEqual(stable[0].get("id"), "stable", rel_path)
-            setups = [st for st in steps if str(st.get("uses", "")).startswith("actions/setup-node@") and "lts/*" not in str(st.get("with", {}).get("node-version", ""))]
-            self.assertTrue(setups, rel_path)
-            for st in setups:
-                self.assertIn("steps.stable.outputs.version", str(st["with"].get("node-version", "")), rel_path)
+            setups = [st for st in steps if str(st.get("uses", "")).startswith("actions/setup-node@") and st.get("with", {}).get("node-version") != "lts/*"]
+            self.assertEqual(len(setups), 1, rel_path)
+            setup = setups[0]
+            # The setup step comes straight after the resolver.
+            self.assertIs(steps[steps.index(stable[0]) + 1], setup, rel_path)
+            # Exact strings: a reordered fallback, or an alias added back, is a
+            # different string and fails here.
             if rel_path.endswith("runtime-gate.yml"):
-                cond = str(stable[0].get("if", ""))
-                for alias in ("current", "latest", "node"):
-                    self.assertIn(f'"{alias}"', cond, alias)
+                self.assertEqual(
+                    str(setup["with"]["node-version"]).strip(),
+                    "${{ steps.plan.outputs.node-file == '' && (steps.stable.outputs.version || inputs.node-version) || '' }}",
+                )
+                self.assertEqual(
+                    " ".join(str(stable[0]["if"]).split()),
+                    " ".join(str(setup["if"]).split())
+                    + " && steps.plan.outputs.node-file == '' && contains(fromJSON('[\"current\",\"latest\",\"node\"]'), inputs.node-version)",
+                    "the resolver runs exactly when setup-node does and takes an alias",
+                )
+            else:
+                self.assertEqual(str(setup["with"]["node-version"]).strip(), "${{ steps.stable.outputs.version }}")
+                self.assertEqual(stable[0].get("if"), setup.get("if"), "the resolver runs exactly when setup-node does")
+                self.assertEqual(setup.get("if"), "steps.node.outputs.ok != 'true'")
 
     def test_the_guard_sees_every_shape_of_an_alias(self):
         # The guard above is only as good as this finder.
