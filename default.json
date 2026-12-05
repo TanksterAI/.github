@@ -12,6 +12,7 @@
   "updateNotScheduled": false,
   "prConcurrentLimit": 5,
   "prHourlyLimit": 2,
+  "rebaseWhen": "conflicted",
   "labels": ["dependencies"],
   "rangeStrategy": "bump",
   "platformAutomerge": false,
