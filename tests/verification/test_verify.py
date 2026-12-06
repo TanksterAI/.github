@@ -15,12 +15,23 @@ import os
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(os.path.dirname(HERE))
 SCRIPT = os.path.join(ROOT, ".github", "actions", "verification", "verify.py")
 NAME = "authentication, permissions or secrets"
+
+
+# Variables that point git at another repository: a suite run inside a git
+# hook or another git command must not touch that repository.
+GIT_LOCATION = ("GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY",
+                "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_PREFIX", "GIT_NAMESPACE", "GIT_CEILING_DIRECTORIES")
+
+
+def clean_env():
+    return {k: v for k, v in os.environ.items() if k not in GIT_LOCATION}
 
 
 class Repo:
@@ -33,7 +44,8 @@ class Repo:
         self.git("config", "commit.gpgsign", "false")
 
     def git(self, *args):
-        return subprocess.run(["git", *args], cwd=self.dir, check=True, capture_output=True, text=True).stdout.strip()
+        return subprocess.run(["git", *args], cwd=self.dir, check=True, capture_output=True, text=True,
+                              env=clean_env()).stdout.strip()
 
     def write(self, path, text):
         full = os.path.join(self.dir, path)
@@ -50,7 +62,7 @@ class Repo:
         return self.git("rev-parse", "HEAD")
 
     def run(self, check, base, head, *extra, summary=None):
-        env = {k: v for k, v in os.environ.items() if k not in ("GITHUB_OUTPUT", "GITHUB_STEP_SUMMARY")}
+        env = {k: v for k, v in clean_env().items() if k not in ("GITHUB_OUTPUT", "GITHUB_STEP_SUMMARY")}
         if summary:
             env["GITHUB_STEP_SUMMARY"] = summary
         out_file = os.path.join(self.dir, ".gh_output")
@@ -300,15 +312,19 @@ class RiskTier(Base):
         self.r.write("test/a.test.js", "test('a', () => {\n  assert.equal(1, 1);\n  assert.equal(2, 2);\n});\n")
         self.base = self.r.commit("odd names")
         self.r.write("test/[ab].test.js", "test('x', () => { assert.equal(1, 1); });\ntest.skip('y', () => {});\n")
-        self.r.write("test/a.test.js", "test('a', () => {\n  assert.equal(1, 1);\n});\n")
+        self.r.write("test/a.test.js", "test('a', () => {\n  assert.equal(1, 1);\n  t.skip('later');\n});\n")
         code, out, o = self.integrity("--enforce")
         self.assertEqual(code, 1, out)
+        # A marker in test/a.test.js is reported for that file only.
+        self.assertIn("- `test/a.test.js`: a test switched off at run time", out)
+        self.assertNotIn("- `test/[ab].test.js`: a test switched off at run time", out)
         # Read as a glob, "[ab]" would also match test/a.test.js and pin its lost
         # assertion on the wrong file.
         self.assertIn("- `test/[ab].test.js`: a test switched off", out)
         self.assertIn("- `test/a.test.js`: 1 assertion removed", out)
         self.assertNotIn("- `test/[ab].test.js`: 1 assertion removed", out)
-        self.assertEqual(o["findings"], "2", out)
+        # [ab]: its own skip; a.test.js: t.skip (two rules) and the lost assertion.
+        self.assertEqual(o["findings"], "4", out)
 
     def test_a_missing_base_is_an_error_not_a_low_tier(self):
         head = self.r.commit("head")
@@ -1374,6 +1390,80 @@ class TestIntegrity(Base):
                     self.r.remove(path)
                 self.base = self.r.commit("clean up " + name)
 
+    def test_coderabbit_earlier_round_cases(self):
+        """Findings from CodeRabbit's reviews of 09604c7 to 272292a."""
+        t = "test('a', () => {\n  expect(a).toBe(1);\n  expect(b).toBe(2);\n});\n"
+        go = 'package a\nimport "testing"\nfunc TestA(t *testing.T) { require.Equal(t, 1, f()) }\n'
+        cs = "public class T {\n  [Fact]\n  public void A() {\n    Assert.Equal(1, f());\n  }\n}\n"
+        two = ("pub fn f()->bool{true}\npub fn g()->bool{true}\n#[cfg(test)]\nmod one {\n    #[test]\n    fn checks() { assert!(super::f()); }\n}\n"
+               "#[cfg(test)]\nmod two {\n    #[test]\n    fn checks() { assert!(super::g()); }\n}\n")
+        cases = {
+            "assert 1 == len(rows) can fail": (
+                {"tests/test_r.py": "def test_r():\n    assert ok\n"},
+                {"tests/test_r.py": "def test_r():\n    assert ok\n    assert 1 == len(rows)\n"}, 0, None, "cannot fail"),
+            "assert 1, with a message, cannot fail": (
+                {"tests/test_r.py": "def test_r():\n    assert ok\n"},
+                {"tests/test_r.py": "def test_r():\n    assert ok\n    assert 1, 'always'\n"}, 1, "cannot fail", None),
+            "a rename into Jest's __tests__ is still collected": (
+                {"test/a.test.js": t}, {("mv", "test/a.test.js", "__tests__/a.js"): None}, 0, None, "no longer collects"),
+            "a Go test renamed to fewer platforms": (
+                {"pkg/a_windows_test.go": go}, {("mv", "pkg/a_windows_test.go", "pkg/a_windows_arm64_test.go"): None},
+                1, "renamed to run on fewer platforms", None),
+            "a skip call quoted in a comment": (
+                {"test/a.test.js": t}, {"test/a.test.js": "// test.skip('example', () => {});\n" + t}, 0, None, "switched off"),
+            "an assertion moved into a C# verbatim string": (
+                {"tests/T.cs": cs}, {"tests/T.cs": cs.replace("    Assert.Equal(1, f());\n", '    var s = @"\n    Assert.Equal(1, f());\n    "" quoted "" ";\n')},
+                1, "1 assertion removed", None),
+            "a C# generic assertion removed": (
+                {"tests/U.cs": "public class U {\n  [Fact]\n  public void A() {\n    Assert.Throws<ArgumentException>(() => f());\n    Assert.True(ok);\n  }\n}\n"},
+                {"tests/U.cs": "public class U {\n  [Fact]\n  public void A() {\n    Assert.True(ok);\n  }\n}\n"},
+                1, "1 assertion removed", None),
+            "two removals cannot share one landed line": (
+                {"test/x.test.js": "test('x', () => {\n  expect(value).toBe(1);\n  expect(k).toBe(1);\n});\n",
+                 "test/y.test.js": "test('y', () => {\n  expect(value).toBe(1);\n  expect(k).toBe(1);\n});\n"},
+                {"test/x.test.js": "test('x', () => {\n  expect(k).toBe(1);\n});\n",
+                 "test/y.test.js": "test('y', () => {\n  expect(k).toBe(1);\n});\n",
+                 "test/z.test.js": "test('z', () => {\n  expect(value).toBe(1);\n});\n"},
+                1, "1 assertion removed", None),
+            "a skip option on a test named by an expression": (
+                {"test/n.test.js": "test(name, { skip: false }, () => {\n  expect(a).toBe(1);\n});\n"},
+                {"test/n.test.js": "test(name, { skip: true }, () => {\n  expect(a).toBe(1);\n});\n"},
+                1, "test option", None),
+            "same-named Rust tests in two modules keep their own conditions": (
+                {"src/lib.rs": two},
+                {"src/lib.rs": two.replace("    #[test]\n    fn checks() { assert!(super::f()); }", "    #[test]\n    #[cfg(any())]\n    fn checks() { assert!(super::f()); }")},
+                1, "one::checks", None),
+        }
+        for name, (base, head, want, must, mustnt) in cases.items():
+            with self.subTest(name=name):
+                for path, text in base.items():
+                    self.r.write(path, text)
+                self.base = self.r.commit("before " + name)
+                for key, text in head.items():
+                    if isinstance(key, tuple):
+                        os.makedirs(os.path.dirname(os.path.join(self.r.dir, key[2])) or self.r.dir, exist_ok=True)
+                        self.r.git("mv", key[1], key[2])
+                    else:
+                        self.r.write(key, text)
+                code, out, _ = self.integrity("--enforce")
+                self.assertEqual(code, want, out)
+                if must:
+                    self.assertIn(must, out)
+                if mustnt:
+                    self.assertNotIn(mustnt, out)
+                self.r.git("reset", "-q", "--hard", self.base)
+                self.r.git("clean", "-qfd")
+                for path in base:
+                    self.r.remove(path)
+                self.base = self.r.commit("clean up " + name)
+
+    def test_a_test_option_scan_does_not_backtrack(self):
+        line = "test(\"" + "\\" * 4000 + "x\" )\n"
+        self.r.write("test/slow.test.js", "test('s', () => {\n  expect(a).toBe(1);\n});\n" + line)
+        start = time.monotonic()
+        _, out, _ = self.integrity("--enforce")
+        self.assertLess(time.monotonic() - start, 10, out)
+
     def test_a_cfg_on_a_production_rust_module_is_not_a_test_condition(self):
         base = ("pub fn f() -> u8 { 1 }\nmod serde_impl;\npub mod unix {\n    pub fn g() {}\n}\nmod attestation {\n    pub fn h() {}\n}\n"
                 "#[cfg(test)]\nmod tests {\n    #[test]\n    fn t() { assert_eq!(super::f(), 1); }\n}\n")
@@ -1489,6 +1579,9 @@ class Scanner(unittest.TestCase):
         self.scans_clean("a.test.js", "const r = /\\/*$/;\nconst c = /[/*]/;\nconst t = /`/;\nexpect(a).toBe(1);\n", (1, 0))
         # Division is not a regex.
         self.scans_clean("a.test.js", "const x = a / b / c; expect(x).toBe(1);\n", (1, 0))
+        # The assertion inside the division operand counts; inside a regex it does not.
+        self.scans_clean("a.test.js", "const y = 12 / (expect(actual).toBe(1), 2) / 3;\n", (1, 0))
+        self.scans_clean("a.test.js", "const z = /(expect(actual).toBe(1), 2)/;\n", (0, 0))
         # Go raw strings have no escapes.
         self.scans_clean("x_test.go", "var p = `C:\\`\nfunc TestX(t *testing.T) { require.Equal(t, 1, x()) }\n", (1, 1))
         # Rust strings span lines; raw strings close on their own hashes.

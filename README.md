@@ -480,13 +480,24 @@ request's diff, from git alone: no model and no network.
 It runs in shadow mode by default: it reports in the job summary and as
 annotations, and passes. With `enforce: "true"`, test-integrity findings fail
 the step. The risk tier never fails a run; it is there for a person or a
-ruleset to act on. If git cannot read the diff (a shallow clone, a missing
-commit), the step fails with git's message rather than reporting a low tier.
+ruleset to act on. Two errors fail the step even in shadow mode, because
+reporting past them would mislead: git cannot read the diff (a shallow clone,
+a missing commit), or the base commit's `.github/verification.json` is
+invalid. A policy silently ignored would tier every change as if the
+repository had none; fix the file on the base branch (an administrator can
+merge the fix past this check).
 
-A file's loss is excused only for the statements that reappear as new live
+Losses are counted per file, as the change in the file's totals. An
+assertion removed in one place and a different one added in the same file
+therefore net out: rewriting an assertion is the commonest edit to a test,
+and flagging each one would bury real findings. What the net count cannot
+see is the weakened-assertion case under "What it cannot see" below.
+
+A file's net loss is excused only for the statements that reappear as new live
 code (not in a comment or a string) in another test file of the same pull
-request, each statement used once: those are a note, not a finding. New tests
-elsewhere never excuse a loss.
+request. Each landed statement excuses one removal across the whole pull
+request, so two files losing the same line cannot both claim one copy. Those
+are a note, not a finding. New tests elsewhere never excuse a loss.
 
 - **What counts as the same statement.** Two statements match when they are
   the same once whitespace and trailing commas are ignored. String contents
@@ -528,8 +539,14 @@ elsewhere never excuse a loss.
 
 Comments and literals are told apart by a small scanner that knows JS/TS
 regular expressions and template literals, Go raw strings, Rust strings and raw
-strings, and Python triple quotes, so `'/files/*'` or `/\/*$/` is not a comment,
-and an assertion moved into a string is lost. C# `Assert.*` and `[Fact]` count.
+strings, C# verbatim strings (`@"..."`), and Python triple quotes, so
+`'/files/*'` or `/\/*$/` is not a comment, and an assertion moved into a string
+is lost. C# `Assert.*` (including generic calls such as `Assert.Throws<T>(`)
+and `[Fact]` count. Its regex-versus-division decision reads only the text
+before the slash, not a parse: a regex placed where it cannot follow (after
+`if (value)`), a variable named like a keyword (`of / x`), a division that
+starts a new line, and a regex inside a template's `${}` can be misread
+(#45, #52).
 
 What it cannot see: these are pattern rules over text, not a parser or a test
 run. A test weakened by changing what it compares (`toBe(3)` to `toBe(4)`, or

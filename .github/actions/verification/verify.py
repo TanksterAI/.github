@@ -314,7 +314,7 @@ SWITCHED_OFF = [
     (re.compile(TEST_FN + r"(?:\.\w+)*\.(?:skip|only|todo|fixme|failing|skipIf|runIf)\b"), "a test switched off or narrowed"),
     (re.compile(r"\.(?:skip|only|todo|fixme|failing)\s*\(\s*[\"'`]"), "a test switched off or narrowed"),
     (re.compile(r"(?:^|[^\w.$])(?:xit|xtest|xdescribe|xcontext|xsuite|xspecify|fit|fdescribe|fcontext|ftest)\s*[(.]"), "a test switched off or narrowed"),
-    (re.compile(TEST_FN + r"(?:\.\w+)*\s*\(\s*([\"'`])(?:\\.|(?!\1).)*\1\s*,\s*\{(?:[^{}]|\{[^{}]*\})*?\b(?:skip|only|todo)\s*:(?!\s*(?:false|0|undefined|null)\b)"), "a test switched off or narrowed (test option)"),
+    (re.compile(TEST_FN + r"(?:\.\w+)*\s*\(\s*(?:([\"'`])(?:\\.|(?!\1)[^\\])*\1|[\w$.\[\]]+)\s*,\s*\{(?:[^{}]|\{[^{}]*\})*?\b(?:skip|only|todo)\s*:(?!\s*(?:false|0|undefined|null)\b)"), "a test switched off or narrowed (test option)"),
     (re.compile(r"\bt\.(?:skip|todo)\s*\("), "a test switched off at run time"),
     (re.compile(r"\bmark\.(?:skip|skipif|xfail)\b|\bunittest\.(?:skip|skipIf|skipUnless|expectedFailure)\b"), "a test switched off or expected to fail"),
     (re.compile(r"^\s*@(?:skip|skipIf|skipUnless|expectedFailure|xfail)\b"), "a test switched off or expected to fail"),
@@ -326,7 +326,7 @@ SWITCHED_OFF = [
     (re.compile(r"@(?:Disabled|Ignore)\b"), "a JVM test disabled"),
 ]
 CANNOT_FAIL = re.compile(
-    r"\bassert\s+(?:True|1)\b|\bassert(?:\.ok)?\s*\(\s*(?:true|1)\s*\)"
+    r"\bassert\s+(?:True|1)\s*(?:$|[#,;])|\bassert(?:\.ok)?\s*\(\s*(?:true|1)\s*\)"
     r"|expect\s*\(\s*(?:true|1)\s*\)\s*\.\s*(?:toBe|toEqual|toBeTruthy)"
     r"|\bassertTrue\s*\(\s*(?:True|true)\s*\)|\bassert!\s*\(\s*true\s*\)"
 )
@@ -347,7 +347,7 @@ TEST_DEFS = [
 ASSERTION = re.compile(
     r"\b(?:assert\w*|expect|t\.(?:Error|Errorf|Fatal|Fatalf|Fail)|require\.\w+|"
     r"self\.assert\w*|assert_eq!|assert_ne!|assert!|debug_assert\w*!)\s*[(!.]"
-    r"|\.should\b|(?:^|;)\s*assert\s|\bAssert\.\w+\s*\("
+    r"|\.should\b|(?:^|;)\s*assert\s|\bAssert\.\w+\s*(?:<[^<>()]*>)?\s*\("
 )
 
 C_LIKE = re.compile(r"\.(?:[cm]?[jt]sx?|go|rs|java|kts?|cs|swift|c|cc|cpp|h|hpp|php|scala|dart|groovy)$", re.IGNORECASE)
@@ -428,6 +428,7 @@ def scan(path: str, text: str, keep_strings: bool = False) -> tuple[list[str], b
     low = path.lower()
     rust, go, js = low.endswith(".rs"), low.endswith(".go"), bool(JS_FILE.search(path))
     python = low.endswith((".py", ".pyi"))
+    csharp = low.endswith(".cs")
     out: list[str] = []
     clean = True
     i, n = 0, len(text)
@@ -538,6 +539,18 @@ def scan(path: str, text: str, keep_strings: bool = False) -> tuple[list[str], b
             blank(i, end, "`", "`" if closed else "")
             i = end
             continue
+        if csharp and ch in "@$":
+            m = re.compile(r'(?:@\$?|\$@)"').match(text, i)
+            if m:  # a verbatim string: spans lines, "" is a quote
+                j = m.end()
+                while j < n and not (text[j] == '"' and text[j + 1:j + 2] != '"'):
+                    j += 2 if text[j] == '"' else 1
+                if j >= n:
+                    clean = False
+                end = min(n, j + 1)
+                blank(i, end, '"', '"')
+                i = end
+                continue
         if ch in "\"'`":
             spans = ch == "`" or (rust and ch == '"')
             j = i + 1
@@ -579,12 +592,19 @@ GO_PLATFORMS = ("aix|android|darwin|dragonfly|freebsd|hurd|illumos|ios|js|nacl|n
                 "ppc64le|riscv|riscv64|s390|s390x|sparc|sparc64|wasm")
 COLLECTED = [
     re.compile(r"\.(?:test|spec|e2e-spec|cy)\.[cm]?[jt]sx?$"),
+    re.compile(r"(?:^|/)__tests__/(?:[^/]+/)*[^/]+\.[cm]?[jt]sx?$"),  # Jest's default
     re.compile(r"(?:^|/)test_[^/]*\.py$|_test\.py$|(?:^|/)tests\.py$"),
     re.compile(r"_test\.go$"),
     re.compile(r"(?:^|/)tests/[^/]+\.rs$"),
     re.compile(r"(?:Test|Tests|IT)\.(?:java|kt)$"),
 ]
 GO_PLATFORM_ONLY = re.compile(r"_(?:" + GO_PLATFORMS + r")(?:_(?:" + GO_PLATFORMS + r"))?_test\.go$")
+
+
+def go_platforms(path: str) -> tuple[str, ...]:
+    """The GOOS/GOARCH a Go test file's name restricts it to (empty: none)."""
+    m = GO_PLATFORM_ONLY.search(path)
+    return tuple(m.group(0)[1:-len("_test.go")].split("_")) if m else ()
 
 
 def collected(path: str) -> bool:
@@ -655,7 +675,8 @@ def _keeps_test(cond: str) -> bool:
 
 
 def rust_test_conditions(text: str) -> dict[str, set[str]]:
-    """Each test function and each module that holds tests, by kind and name,
+    """Each test function and each module that holds tests, by kind and path
+    within the file (fn tests::checks),
     and the cfg conditions on it other than plain cfg(test). A module holds
     tests when its name has test or tests as a word (tests, unit_tests, not
     attestation), a cfg on it mentions test, or a test function is
@@ -664,9 +685,19 @@ def rust_test_conditions(text: str) -> dict[str, set[str]]:
     text with comments removed and literals kept (rust_code), so a comment or
     a doc comment between attributes changes nothing and a changed cfg value
     (target_os = "linux" to "windows") is seen."""
+    # Inline modules' spans, so two tests of the same name in different
+    # modules (one::checks, two::checks) keep their own conditions.
+    spans = []
+    for m in RUST_ITEM.finditer(text):
+        if m.group(2) == "mod":
+            body = _rust_mod_body(text, m.end())
+            if body:
+                start = text.find("{", m.end())
+                spans.append((start, start + len(body), m.group(3)))
     out: dict[str, set[str]] = {}
     for m in RUST_ITEM.finditer(text):
         attrs, kind, name = m.group(1), m.group(2), m.group(3)
+        name = "::".join([n for a, b, n in spans if a < m.start() < b] + [name])
         if kind == "fn" and not RUST_TEST_ATTR.search(attrs):
             continue
         if kind == "mod" and not (re.search(r"(?:^|_)tests?(?:_|$)", name.lower())
@@ -821,7 +852,7 @@ def rust_condition_findings(old_path: str, before: str, path: str, after: str, a
     out: list[tuple[str, str]] = []
     code0, code1 = rust_code(old_path, before), rust_code(path, after)
     was, now = rust_test_conditions(code0), rust_test_conditions(code1)
-    gone_tests = {k for k in was if k.startswith("fn ")} - set(now) - moved_here
+    gone_tests = {k for k in was if k.startswith("fn ") and "fn " + k.rsplit("::", 1)[-1] not in moved_here} - set(now)
     for item, conds in now.items():
         if item in was and conds - was[item]:
             out.append(("a Rust test compiled only under a condition", f"{item}: #[cfg({', '.join(sorted(conds - was[item]))})]"))
@@ -858,11 +889,16 @@ def test_integrity(chs: list[Change], diff_of, content_of) -> Report:
             head = content_of("head", ch.path)
             if head is not None:
                 rust_heads[ch.path] = {k for k in rust_test_conditions(rust_code(ch.path, head)) if k.startswith("fn ")}
+                rust_heads[ch.path] |= {"fn " + k.rsplit("::", 1)[-1] for k in rust_heads[ch.path]}
     for ch in chs:
         was_test = bool(ch.old_path and is_test(ch.old_path))
         now_test = is_test(ch.path)
         if was_test and not now_test:
             rep.findings.append((ch.path, f"a test was moved where it is no longer run as one (from {ch.old_path!r})"))
+            continue
+        if (ch.old_path and go_platforms(ch.old_path) and go_platforms(ch.path)
+                and go_platforms(ch.path) != go_platforms(ch.old_path)):
+            rep.findings.append((ch.path, f"a Go test renamed to run on fewer platforms (from {ch.old_path!r})"))
             continue
         if ch.old_path and collected(ch.old_path) and not collected(ch.path):
             rep.findings.append((ch.path, f"a test was renamed so its runner no longer collects it (from {ch.old_path!r})"))
@@ -909,10 +945,13 @@ def test_integrity(chs: list[Change], diff_of, content_of) -> Report:
                 rep.findings.append((path, f"{what}: {line.strip()[:120]!r}"))
 
         for line in added:
+            # Read as code: a rule quoted in a comment switches nothing off.
+            # (A string literal is blanked too, keeping its quotes.)
+            live = " ".join(code_only(ch.path, line))
             for pattern, what in SWITCHED_OFF:
-                if pattern.search(line):
+                if pattern.search(live):
                     once(what, line)
-            if CANNOT_FAIL.search(line):
+            if CANNOT_FAIL.search(live):
                 once("an assertion that cannot fail", line)
             if existed and EARLY_RETURN.search(line):
                 once("an early return added to a test file", line)
@@ -950,18 +989,18 @@ def test_integrity(chs: list[Change], diff_of, content_of) -> Report:
                 once("a line that opens a comment or string it does not close, in a test file that could not be scanned", opened)
         if lost or gone:
             pending.append((ch.path, old_path, lost, gone, removed_statements(old_path, before, ch.path, after or "")))
+    # One ledger for the whole pull request: each landed statement excuses at
+    # most one removal, whichever file it came from, and never its own file's.
+    unused = {path: dict(fresh) for path, fresh in landed.items()}
     for path, old_path, lost, gone, removed in pending:
-        elsewhere: dict[str, int] = {}
-        for other, fresh in landed.items():
-            if other != path:
-                for key, n in fresh.items():
-                    if n > 0:
-                        elsewhere[key] = elsewhere.get(key, 0) + n
         moved_a = moved_d = 0
         for key, a, d in removed:
-            if not key or not elsewhere.get(key):
+            if not key:
                 continue
-            elsewhere[key] -= 1
+            other = next((o for o, fresh in unused.items() if o != path and fresh.get(key, 0) > 0), None)
+            if other is None:
+                continue
+            unused[other][key] -= 1
             moved_a += a
             moved_d += d
         for n, moved, kind in ((lost, moved_a, "assertion"), (gone, moved_d, "test")):
@@ -1052,6 +1091,8 @@ def main(argv: list[str] | None = None) -> int:
         chs = changes(args.base, args.head)
         if args.check == "risk-tier":
             where = f"{args.base[:12]}:{POLICY_PATH}"
+            # An invalid policy is refused in shadow mode too: a policy silently
+            # ignored would tier every change as if it had none.
             rep = risk_tier(chs, load_policy(policy_at(args.base), where), args.raise_to)
         else:
             mb = merge_base(args.base, args.head)
