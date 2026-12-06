@@ -634,6 +634,26 @@ def _rust_mod_body(text: str, start: int) -> str:
     return text[k:]
 
 
+def _keeps_test(cond: str) -> bool:
+    """Whether a cfg predicate still compiles the item whenever tests are
+    built: test itself, or any(...) with test as one of its alternatives
+    (cfg(any(test, feature = "test-utils")) widens, it does not narrow)."""
+    if cond == "test":
+        return True
+    if not (cond.startswith("any(") and cond.endswith(")")):
+        return False
+    depth, arg, args = 0, "", []
+    for c in cond[4:-1]:
+        if c == "," and depth == 0:
+            args.append(arg)
+            arg = ""
+            continue
+        depth += {"(": 1, ")": -1}.get(c, 0)
+        arg += c
+    args.append(arg)
+    return "test" in args
+
+
 def rust_test_conditions(text: str) -> dict[str, set[str]]:
     """Each test function and each module that holds tests, by kind and name,
     and the cfg conditions on it other than plain cfg(test). A module holds
@@ -653,7 +673,7 @@ def rust_test_conditions(text: str) -> dict[str, set[str]]:
                                   or any(re.search(r"\btest\b", c) for c in RUST_CFG.findall(attrs))
                                   or RUST_TEST_ATTR.search(_rust_mod_body(text, m.end()))):
             continue
-        conds = {re.sub(r"\s+", "", c) for c in RUST_CFG.findall(attrs)} - {"test"}
+        conds = {c for c in (re.sub(r"\s+", "", c) for c in RUST_CFG.findall(attrs)) if not _keeps_test(c)}
         out[f"{kind} {name}"] = conds
     return out
 
@@ -675,27 +695,47 @@ def _depth(code: str) -> int:
     return sum(code.count(c) for c in "([{") - sum(code.count(c) for c in ")]}")
 
 
+LITERAL = re.compile(r'"(?:\\.|[^"\\\n])*"|\'(?:\\.|[^\'\\\n])*\'|`(?:\\.|[^`\\])*`')
+
+
 def _statement_key(text: str) -> str:
-    """A statement's text with all whitespace and any comma before a closing
-    bracket or at the end removed, so a formatter re-wrapping the same
-    assertion at a new indentation gives the same key."""
-    key = re.sub(r"\s+", "", text)
-    key = re.sub(r",(?=[)\]}])", "", key)
-    return key.rstrip(";,")
+    """A statement's text with whitespace, and any comma before a closing
+    bracket or at the end, removed outside its string literals: a formatter
+    re-wrapping the same assertion at a new indentation gives the same key,
+    while 'a b' and 'ab' stay different."""
+    literals: list[str] = []
+
+    def hold(m: re.Match) -> str:
+        literals.append(m.group(0))
+        return f"\0{len(literals) - 1}\0"
+
+    key = re.sub(r"\s+", "", LITERAL.sub(hold, text))
+    key = re.sub(r",(?=[)\]}])", "", key).rstrip(";,")
+    return re.sub(r"\0(\d+)\0", lambda m: literals[int(m.group(1))], key)
 
 
 RUST_TEST_MODULE = re.compile(r"#\[\s*cfg\s*\(\s*test\s*\)\s*\]\s*(?:#\[[^\]]*\]\s*)*(?:pub(?:\([^)]*\))?\s+)?mod\s+\w+\s*\{")
 ATTRIBUTE_ONLY = re.compile(r"^\s*(?:#\[.*\]|@[\w.]+(?:\(.*\))?|\[\w+(?:\(.*\))?\])\s*$")
 
 
-def rust_test_module_lines(text: str) -> set[int]:
-    """The lines (0-based) inside #[cfg(test)] module bodies of a Rust
-    source file, from code_only text."""
+def rust_test_fn_lines(text: str) -> set[int]:
+    """The lines (0-based) of the test functions inside #[cfg(test)]
+    modules of a Rust source file, from their attributes to the end of their
+    bodies, from code_only text: only these run as tests, not the helpers
+    beside them."""
     lines: set[int] = set()
-    for m in RUST_TEST_MODULE.finditer(text):
-        body = _rust_mod_body(text, m.end() - 1)
-        first = text.count("\n", 0, m.start())
-        lines.update(range(first, first + body.count("\n") + 2))
+    for mod in RUST_TEST_MODULE.finditer(text):
+        start = mod.end() - 1
+        body = _rust_mod_body(text, start)
+        for m in RUST_ITEM.finditer(body):
+            if m.group(2) != "fn" or not RUST_TEST_ATTR.search(m.group(1)):
+                continue
+            brace = body.find("{", m.end())
+            if brace < 0:
+                continue
+            fn_body = _rust_mod_body(body, brace)
+            first = text.count("\n", 0, start + m.start())
+            lines.update(range(first, first + text.count("\n", start + m.start(), start + brace) + fn_body.count("\n") + 1))
     return lines
 
 
@@ -727,7 +767,8 @@ def live_statements(path: str, text: str, only: set[int] | None = None) -> list[
         j = i
         if d:
             # An attribute alone on its line: take the declaration it marks.
-            while ATTRIBUTE_ONLY.match(code[j]) and j + 1 < len(code) and j - i < 10:
+            # Blank lines and comments (empty once scanned) may sit between.
+            while (ATTRIBUTE_ONLY.match(code[j]) or not code[j].strip()) and j + 1 < len(code) and j - i < 10:
                 j += 1
         else:
             depth = _depth(code[i])
@@ -851,8 +892,8 @@ def test_integrity(chs: list[Change], diff_of, content_of) -> Report:
         if after is not None and runs_tests(ch.path, after):
             # In a Rust source file only its #[cfg(test)] modules run as tests,
             # so only statements inside them can receive a moved test.
-            only1 = rust_test_module_lines("\n".join(code_only(ch.path, after))) if inline else None
-            only0 = rust_test_module_lines("\n".join(code_only(old_path, before))) if inline and before is not None else None
+            only1 = rust_test_fn_lines("\n".join(code_only(ch.path, after))) if inline else None
+            only0 = rust_test_fn_lines("\n".join(code_only(old_path, before))) if inline and before is not None else None
             fresh = live_test_lines(ch.path, after, only1)
             for key, k in (live_test_lines(old_path, before, only0) if before is not None else {}).items():
                 if fresh.get(key):

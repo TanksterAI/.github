@@ -1316,6 +1316,34 @@ class TestIntegrity(Base):
                 {"tests/o.rs": '#[test]\n#[cfg(target_os = "linux")] // flaky elsewhere\nfn o() {\n    assert!(f());\n}\n'},
                 {"tests/o.rs": '#[test]\n#[cfg(target_os = "linux")] // flaky on macOS, see the issue\nfn o() {\n    assert!(f());\n}\n'},
                 0, None, "condition"),
+            "matchers that differ only in a string's spaces": (
+                {"test/sp.test.js": "test('s', () => {\n  expect(result)\n    .toBe('a b');\n  expect(k).toBe(1);\n});\n"},
+                {"test/sp.test.js": "test('s', () => {\n  expect(k).toBe(1);\n});\n",
+                 "test/sp2.test.js": "test('t', () => {\n  expect(result)\n    .toBe('ab');\n});\n"},
+                1, "- `test/sp.test.js`: 1 assertion removed", "moved to another test file"),
+            "a blank line or comment between #[test] and the function": (
+                {"tests/bl.rs": "#[test]\n\n// guests are refused\nfn denies_guest() {\n    check_denied(guest());\n}\n#[test]\nfn keeps() {\n    assert!(ok());\n}\n"},
+                {"tests/bl.rs": "#[test]\nfn keeps() {\n    assert!(ok());\n}\n",
+                 "tests/bl2.rs": "#[test]\n\n// formats output\nfn formats_output() {\n    check_format(out());\n}\n"},
+                1, "- `tests/bl.rs`: 1 test removed", "moved to another test file"),
+            "an assertion moved into an unused helper inside the test module": (
+                {"tests/a.rs": rs_a, "src/lib.rs": lib},
+                {"tests/a.rs": rs_a.replace("    assert_eq!(\n        check(guest()),\n        false\n    );\n", ""),
+                 "src/lib.rs": lib.replace("mod tests {\n", "mod tests {\n    fn unused() {\n        assert_eq!(\n            check(guest()),\n            false\n        );\n    }\n")},
+                1, "- `tests/a.rs`: 1 assertion removed", "moved to another test file"),
+            "an assertion moved into a test inside the test module": (
+                {"tests/a.rs": rs_a, "src/lib.rs": lib},
+                {"tests/a.rs": rs_a.replace("    assert_eq!(\n        check(guest()),\n        false\n    );\n", ""),
+                 "src/lib.rs": lib.replace("    fn t() { assert!(super::f()); }\n", "    fn t() { assert!(super::f()); }\n    #[test]\n    fn deny() {\n        assert_eq!(\n            check(guest()),\n            false\n        );\n    }\n")},
+                0, "1 assertion moved", "removed"),
+            "a test-only module widened to a feature": (
+                {"src/lib.rs": "pub fn f() {}\n#[cfg(test)]\npub mod test_utils;\n"},
+                {"src/lib.rs": 'pub fn f() {}\n#[cfg(any(test, feature = "test-utils"))]\npub mod test_utils;\n'},
+                0, None, "condition"),
+            "a test-only module narrowed inside any()": (
+                {"src/lib.rs": "pub fn f() {}\n#[cfg(test)]\npub mod test_utils;\n"},
+                {"src/lib.rs": "pub fn f() {}\n#[cfg(any(all(test, unix), doc))]\npub mod test_utils;\n"},
+                1, "compiled only under a condition", None),
             "a test moved to another file beside a new conditional test": (
                 {"tests/a2.rs": "#[test]\nfn old_case() {\n    assert!(f());\n}\n#[test]\nfn stays() {\n    assert!(g());\n}\n"},
                 {"tests/a2.rs": "#[test]\nfn stays() {\n    assert!(g());\n}\n#[test]\n#[cfg(unix)]\nfn unix_only() {\n    assert!(h());\n}\n",
