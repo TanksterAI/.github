@@ -1145,6 +1145,121 @@ class TestIntegrity(Base):
                 self.r.remove(path)
                 self.base = self.r.commit("clean up")
 
+    def test_a_wrapped_assertion_is_matched_whole_not_by_its_first_line(self):
+        # Formatters wrap long assertions, so their first lines are the same everywhere.
+        cases = {
+            "js": ("test/w.test.js", "test/w2.test.js",
+                   "test('w', () => {\n  expect(\n    login(user, 'pw'),\n  ).toBe(true);\n  expect(\n    logout(user),\n  ).toBe(true);\n});\n",
+                   "test('w', () => {\n  expect(\n    logout(user),\n  ).toBe(true);\n});\n",
+                   "test('n', () => {\n  expect(\n    other(),\n  ).toBe(1);\n});\n"),
+            "python": ("tests/test_w.py", "tests/test_w2.py",
+                       "def test_w(self):\n    self.assertEqual(\n        login(user), True\n    )\n    self.assertEqual(\n        logout(user), True\n    )\n",
+                       "def test_w(self):\n    self.assertEqual(\n        logout(user), True\n    )\n",
+                       "def test_n(self):\n    self.assertEqual(\n        other(), 1\n    )\n"),
+            "go": ("src/w_test.go", "src/w2_test.go",
+                   "package w\nfunc TestW(t *testing.T) {\n\trequire.Equal(t,\n\t\ttrue, login(u))\n\trequire.Equal(t,\n\t\ttrue, logout(u))\n}\n",
+                   "package w\nfunc TestW(t *testing.T) {\n\trequire.Equal(t,\n\t\ttrue, logout(u))\n}\n",
+                   "package w\nfunc TestN(t *testing.T) {\n\trequire.Equal(t,\n\t\t1, other())\n}\n"),
+            "rust": ("tests/w.rs", "tests/w2.rs",
+                     "#[test]\nfn w() {\n    assert_eq!(\n        login(u),\n        true\n    );\n    assert_eq!(\n        logout(u),\n        true\n    );\n}\n",
+                     "#[test]\nfn w() {\n    assert_eq!(\n        logout(u),\n        true\n    );\n}\n",
+                     "#[test]\nfn n() {\n    assert_eq!(\n        other(),\n        1\n    );\n}\n"),
+        }
+        for name, (path, new_path, before, after, unrelated) in cases.items():
+            with self.subTest(name=name):
+                self.r.write(path, before)
+                self.base = self.r.commit("wrapped")
+                # A deletion, and an unrelated new test with a wrapped assertion: a loss.
+                self.r.write(path, after)
+                self.r.write(new_path, unrelated)
+                code, out, _ = self.integrity("--enforce")
+                self.assertEqual(code, 1, out)
+                self.assertIn("1 assertion removed", out)
+                self.assertNotIn("moved to another test file", out)
+                # The deleted assertion really moved, re-indented: a note.
+                landed = {"js": "test('m', () => {\n" + "\n".join("      " + x.strip() for x in before.splitlines()[1:4]) + "\n});\n",
+                          "python": "def test_m(self):\n" + "\n".join("        " + x.strip() for x in before.splitlines()[1:4]) + "\n",
+                          "go": "package w\nfunc TestM(t *testing.T) {\n" + "\n".join("  " + x.strip() for x in before.splitlines()[2:4]) + "\n}\n",
+                          "rust": "#[test]\nfn m() {\n" + "\n".join("  " + x.strip() for x in before.splitlines()[2:6]) + "\n}\n"}[name]
+                self.r.write(new_path, landed)
+                code, out, o = self.integrity("--enforce")
+                self.assertEqual((code, o["findings"]), (0, "0"), out)
+                self.assertIn("1 assertion moved", out)
+                self.r.git("reset", "-q", "--hard", self.base)
+                self.r.git("clean", "-qfd")
+                self.r.remove(path)
+                self.base = self.r.commit("clean up")
+
+    def test_a_wrapped_assertion_is_joined_to_its_last_line(self):
+        # The first two lines, or a first line left open by a bracket, are the same in both.
+        for before, unrelated in [
+            ("def test_w(self):\n    self.assertEqual(\n        result,\n        login(user),\n    )\n    assert ok\n",
+             "def test_n(self):\n    self.assertEqual(\n        result,\n        other(),\n    )\n"),
+            ("def test_w(self):\n    assert result == [\n        login(user),\n    ]\n    assert ok\n",
+             "def test_n(self):\n    assert result == [\n        other(),\n    ]\n"),
+        ]:
+            with self.subTest(before=before[18:40]):
+                self.r.write("tests/test_j.py", before)
+                self.base = self.r.commit("wrapped")
+                self.r.write("tests/test_j.py", "def test_w(self):\n    assert ok\n")
+                self.r.write("tests/test_j2.py", unrelated)
+                code, out, _ = self.integrity("--enforce")
+                self.assertEqual(code, 1, out)
+                self.assertIn("1 assertion removed", out)
+                self.assertNotIn("moved to another test file", out)
+                self.r.git("reset", "-q", "--hard", self.base)
+                self.r.git("clean", "-qfd")
+
+    def test_an_assertion_kept_in_place_excuses_no_other_loss(self):
+        self.r.write("test/keep.test.js", "test('k', () => {\n  expect(x).toBe(1);\n  expect(y).toBe(2);\n});\n")
+        self.base = self.r.commit("keep")
+        # y is deleted; x stays, and a copy of x is added elsewhere: that copy moved nothing.
+        self.r.write("test/keep.test.js", "test('k', () => {\n  expect(x).toBe(1);\n});\n")
+        self.r.write("test/copy.test.js", "test('c', () => {\n  expect(x).toBe(1);\n});\n")
+        code, out, _ = self.integrity("--enforce")
+        self.assertEqual(code, 1, out)
+        self.assertIn("- `test/keep.test.js`: 1 assertion removed", out)
+        self.assertNotIn("moved to another test file", out)
+
+    def test_out_of_line_test_modules_gaining_a_condition_are_found(self):
+        base = "pub fn f() {}\n#[cfg(test)]\nmod helpers;\nmod tests;\n"
+        for name, after in {"a cfg naming test": base.replace("#[cfg(test)]\nmod helpers;", "#[cfg(all(test, unix))]\nmod helpers;"),
+                            "a module named tests": base.replace("mod tests;", "#[cfg(windows)]\nmod tests;")}.items():
+            with self.subTest(name=name):
+                self.r.write("src/lib.rs", base + "#[cfg(test)]\nmod t {\n    #[test]\n    fn t() { assert!(super::g()); }\n}\n")
+                self.base = self.r.commit("lib")
+                self.r.write("src/lib.rs", after + "#[cfg(test)]\nmod t {\n    #[test]\n    fn t() { assert!(super::g()); }\n}\n")
+                code, out, _ = self.integrity("--enforce")
+                self.assertEqual(code, 1, out)
+                self.assertIn("compiled only under a condition", out)
+                self.r.git("reset", "-q", "--hard", self.base)
+
+    def test_a_cfg_on_a_production_rust_module_is_not_a_test_condition(self):
+        base = ("pub fn f() -> u8 { 1 }\nmod serde_impl;\npub mod unix {\n    pub fn g() {}\n}\n"
+                "#[cfg(test)]\nmod tests {\n    #[test]\n    fn t() { assert_eq!(super::f(), 1); }\n}\n")
+        self.r.write("src/lib.rs", base)
+        self.base = self.r.commit("lib")
+        self.r.write("src/lib.rs", base.replace("mod serde_impl;", '#[cfg(feature = "serde")]\nmod serde_impl;')
+                     .replace("pub mod unix", "#[cfg(unix)]\npub mod unix"))
+        code, out, o = self.integrity("--enforce")
+        self.assertEqual((code, o["findings"]), (0, "0"), out)
+        # The tests module gaining the same kind of condition is still found.
+        self.r.write("src/lib.rs", base.replace("#[cfg(test)]\nmod tests", "#[cfg(test)]\n#[cfg(unix)]\nmod tests"))
+        code, out, _ = self.integrity("--enforce")
+        self.assertEqual(code, 1, out)
+        self.assertIn("compiled only under a condition", out)
+
+    def test_existing_conditions_are_read_as_code_and_left_alone(self):
+        # A comment between attributes at the base, and a Go constraint kept as it
+        # was: an unrelated edit to either file is quiet.
+        self.r.write("tests/k.rs", "#[cfg(windows)]\n// only on windows\n#[test]\nfn k() {\n    assert_eq!(f(), 1);\n}\n")
+        self.r.write("src/k_test.go", "//go:build linux\n\npackage k\nfunc TestK(t *testing.T) {\n\trequire.Equal(t, 1, f())\n}\n")
+        self.base = self.r.commit("conditions")
+        self.r.write("tests/k.rs", "#[cfg(windows)]\n// only on windows, see the issue\n#[test]\nfn k() {\n    assert_eq!(f(), 1);\n}\n")
+        self.r.write("src/k_test.go", "//go:build linux\n\npackage k\n\n// TestK checks f.\nfunc TestK(t *testing.T) {\n\trequire.Equal(t, 1, f())\n}\n")
+        code, out, o = self.integrity("--enforce")
+        self.assertEqual((code, o["findings"]), (0, "0"), out)
+
     def test_an_edited_go_constraint_is_found(self):
         self.r.write("src/e_test.go", "//go:build linux\n\npackage e\nfunc TestE(t *testing.T) {}\n")
         self.base = self.r.commit("constraint")
@@ -1195,6 +1310,16 @@ class Scanner(unittest.TestCase):
         self.assertEqual(self.count("a.test.js", "const u = \"http://x\"; expect(a).toBe(1);\n"), (1, 0))
         self.assertEqual(self.count("a.test.js", "log('expect(a).toBe(1)');\n"), (0, 0))
         self.assertEqual(self.count("tests/test_a.py", 's = "#"; assert s\nx = 1  # assert gone\n'), (1, 0))
+
+    def test_a_template_placeholder_may_hold_an_odd_backtick_or_a_brace_in_a_string(self):
+        for text in ["const a = `x ${`y`} z`; expect(a).toBe(1);\n",
+                     "const b = `x ${f(\"}\")} z`; expect(b).toBe(1);\n",
+                     "const c = `x ${g('`')} z`; expect(c).toBe(1);\n",
+                     "const d = `x ${`}`} z`; expect(d).toBe(1);\n"]:
+            with self.subTest(text=text):
+                lines, clean = self.v.scan("a.test.js", text)
+                self.assertTrue(clean, text)
+                self.assertEqual(self.v.tally(lines), (1, 0))
 
     def test_a_rust_lifetime_is_not_a_string(self):
         self.assertEqual(self.count("tests/l.rs", "let s: &'static str = \"a\"; assert_eq!(f(s), \"a\");\n"), (1, 0))

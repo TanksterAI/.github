@@ -483,12 +483,13 @@ the step. The risk tier never fails a run; it is there for a person or a
 ruleset to act on. If git cannot read the diff (a shallow clone, a missing
 commit), the step fails with git's message rather than reporting a low tier.
 
-A file's loss is excused only for the lines that reappear, the same after
-whitespace is collapsed (string contents included, so lines that differ only
-in their strings stay different), as new live code (not in a comment or a
+A file's loss is excused only for the statements that reappear, the same after
+whitespace is collapsed (string contents included, so statements that differ
+only in their strings stay different; a wrapped assertion is compared whole,
+not by its first line such as `expect(`), as new live code (not in a comment or a
 string) in another test file of the same pull request that its runner runs (a
 collected name, a Rust file with a `#[cfg(test)]` module, or a JVM test source
-with `@Test`), each line used once: those are a note, not a finding. New tests
+with `@Test`), each statement used once: those are a note, not a finding. New tests
 elsewhere never excuse a loss. If a file's scan ends inside an unclosed string
 or comment, that file is counted from its diff, each line as code alone, and a
 block comment opened in it is a finding; a change that makes a readable file
@@ -496,9 +497,13 @@ unreadable to the scanner is itself a finding. A rename
 its runner no longer collects (`.test.js` to `.js`, `test_x.py` to
 `check_x.py`, `tests/a.rs` to `tests/common/a.rs`, a `_windows_test.go`
 suffix), an added or changed `//go:build` line on a Go test file that existed,
-or a new `#[cfg(...)]` on a Rust test or module that existed (matched by name,
+or a new `#[cfg(...)]` on a Rust test, or on a module that holds tests, that
+existed (matched by name,
 comments ignored; a renamed test gaining one; a file-level `#![cfg]`), is a
-finding; a new test may be conditional from the start.
+finding; a new test may be conditional from the start, and a feature or
+platform `cfg` on a production module is not a test condition. A single
+generic assertion line (`require.NoError(t, err)`) copied into any new test
+file can still excuse the loss of one such line.
 Comments and literals are told apart by a small scanner that knows JS/TS
 regular expressions and template literals, Go raw strings, Rust strings and raw
 strings, and Python triple quotes, so `'/files/*'` or `/\/*$/` is not a comment,

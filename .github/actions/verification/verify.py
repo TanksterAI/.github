@@ -587,15 +587,41 @@ RUST_INNER_CFG = re.compile(r"#!\[\s*cfg\s*\(")
 RUST_CFG = re.compile(r"#\[\s*cfg\s*\(((?:[^\[\]]|\[[^\]]*\])*)\)\s*\]")
 
 
+RUST_TEST_ATTR = re.compile(r"#\[\s*(?:\w+::)*test\b")
+
+
+def _rust_mod_body(text: str, start: int) -> str:
+    """The body of an inline module whose name ends at start ("" for mod x;).
+    Expects code_only text, so braces in strings and comments are gone."""
+    k = start
+    while k < len(text) and text[k].isspace():
+        k += 1
+    if k >= len(text) or text[k] != "{":
+        return ""
+    depth = 0
+    for j in range(k, len(text)):
+        depth += {"{": 1, "}": -1}.get(text[j], 0)
+        if depth == 0:
+            return text[k:j + 1]
+    return text[k:]
+
+
 def rust_test_conditions(text: str) -> dict[str, set[str]]:
-    """Each test function and each module (a module can hold tests), by kind
-    and name, and the cfg conditions on it other than plain cfg(test). Pass
-    code with comments removed (code_only), so a comment or a doc comment
-    between attributes changes nothing."""
+    """Each test function and each module that holds tests, by kind and name,
+    and the cfg conditions on it other than plain cfg(test). A module holds
+    tests when its name or a cfg on it mentions test, or a test function is
+    in its body; production modules (mod unix, mod serde_impl;) are not
+    tracked, so a feature or platform cfg on them is not a finding. Pass code
+    with comments removed (code_only), so a comment or a doc comment between
+    attributes changes nothing."""
     out: dict[str, set[str]] = {}
     for m in RUST_ITEM.finditer(text):
         attrs, kind, name = m.group(1), m.group(2), m.group(3)
-        if kind == "fn" and not re.search(r"#\[\s*(?:\w+::)*test\b", attrs):
+        if kind == "fn" and not RUST_TEST_ATTR.search(attrs):
+            continue
+        if kind == "mod" and not ("test" in name.lower()
+                                  or any(re.search(r"\btest\b", c) for c in RUST_CFG.findall(attrs))
+                                  or RUST_TEST_ATTR.search(_rust_mod_body(text, m.end()))):
             continue
         conds = {re.sub(r"\s+", "", c) for c in RUST_CFG.findall(attrs)} - {"test"}
         out[f"{kind} {name}"] = conds
@@ -619,17 +645,57 @@ def runs_tests(path: str, text: str) -> bool:
     return is_test(path) and path.endswith((".java", ".kt")) and "@Test" in text
 
 
-def live_test_lines(path: str, text: str) -> dict[str, int]:
-    """The file's lines that hold a live assertion or test definition, by
-    their raw normalised text: the scan only decides what is live, so lines
-    that differ only inside their strings stay different."""
+def _depth(code: str) -> int:
+    return code.count("(") + code.count("[") - code.count(")") - code.count("]")
+
+
+def live_statements(path: str, text: str) -> list[tuple[str, int, int]]:
+    """The file's live assertions and test definitions, each as (key,
+    assertions, tests). The key is the raw normalised text of the whole
+    statement: an assertion whose brackets stay open on its first line is
+    joined with the lines that close them, because formatters wrap long
+    assertions and their first lines (expect(, self.assertEqual() are the
+    same everywhere. The scan only decides what is live, so statements that
+    differ only inside their strings stay different."""
     raw = text.splitlines()
     code = code_only(path, text)
+    out: list[tuple[str, int, int]] = []
+    i = 0
+    while i < len(code):
+        a, d = tally([code[i]])
+        if not (a or d):
+            i += 1
+            continue
+        parts, j = [raw[i]], i
+        if not d:  # a test definition opens its body: keep its own line only
+            depth = _depth(code[i])
+            while depth > 0 and j + 1 < len(code) and j - i < 50:
+                j += 1
+                parts.append(raw[j])
+                depth += _depth(code[j])
+        out.append((_norm(" ".join(parts)), a, d))
+        i = j + 1
+    return out
+
+
+def live_test_lines(path: str, text: str) -> dict[str, int]:
+    """How often each live statement (see live_statements) occurs, by key."""
     out: dict[str, int] = {}
-    for r, c in zip(raw, code):
-        if any(tally([c])):
-            key = _norm(r)
-            out[key] = out.get(key, 0) + 1
+    for key, _, _ in live_statements(path, text):
+        out[key] = out.get(key, 0) + 1
+    return out
+
+
+def removed_statements(old_path: str, before: str, path: str, after: str) -> list[tuple[str, int, int]]:
+    """The live statements at the base that the head has fewer of, each copy
+    once, with its counts."""
+    left = live_test_lines(path, after)
+    out: list[tuple[str, int, int]] = []
+    for key, a, d in live_statements(old_path, before):
+        if left.get(key):
+            left[key] -= 1
+        else:
+            out.append((key, a, d))
     return out
 
 
@@ -639,14 +705,15 @@ def test_integrity(chs: list[Change], diff_of, content_of) -> Report:
 
     Assertions and test definitions are counted over the whole file at the
     merge base and the head, comments and strings set aside. A file's loss is
-    excused only for the lines that reappear, the same after whitespace is
-    collapsed, as added lines in another test file of the same pull request
-    (a split, a move), each used once: then it is a note. New tests elsewhere
+    excused only for the statements that reappear, the same after whitespace
+    is collapsed, as new statements in another test file of the same pull
+    request (a split, a move), each used once: then it is a note. A wrapped
+    assertion is compared as its whole statement, not its first line. New tests elsewhere
     never excuse a loss. When the scan of either side ends inside an unclosed
     literal or comment, that file is counted from its removed and added lines
     instead."""
     rep = Report("test-integrity")
-    pending: list[tuple[str, str, int, int, list[str]]] = []  # (path, old path, assertions lost, tests lost, removed lines)
+    pending: list[tuple[str, str, int, int, list[tuple[str, int, int]]]] = []  # (path, old path, assertions lost, tests lost, removed statements)
     # Where a moved test may land: live code (not a comment or a string) that is
     # new in a test file the runner collects, by normalised line.
     landed: dict[str, dict[str, int]] = {}
@@ -739,7 +806,7 @@ def test_integrity(chs: list[Change], diff_of, content_of) -> Report:
             if opened is not None:
                 once("a line that opens a comment or string it does not close, in a test file that could not be scanned", opened)
         if lost or gone:
-            pending.append((ch.path, old_path, lost, gone, removed))
+            pending.append((ch.path, old_path, lost, gone, removed_statements(old_path, before, ch.path, after or "")))
     for path, old_path, lost, gone, removed in pending:
         elsewhere: dict[str, int] = {}
         for other, fresh in landed.items():
@@ -748,11 +815,9 @@ def test_integrity(chs: list[Change], diff_of, content_of) -> Report:
                     if n > 0:
                         elsewhere[key] = elsewhere.get(key, 0) + n
         moved_a = moved_d = 0
-        for line in removed:
-            key = _norm(line)
+        for key, a, d in removed:
             if not key or not elsewhere.get(key):
                 continue
-            a, d = tally(code_only(old_path, line))
             elsewhere[key] -= 1
             moved_a += a
             moved_d += d
