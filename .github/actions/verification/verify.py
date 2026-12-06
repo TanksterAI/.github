@@ -129,15 +129,17 @@ CORE_HIGH = [
 # Names that usually decide who may do what. A stem counts at the start of a
 # word: after a separator or at a camelCase step (AuthService.ts, useAuth.ts,
 # authentication.py, oauth2.ts, password.ts), never inside one (designer,
-# assignIn, avoidCollision, useAuthor). Common words need a separator on both
+# assignIn, avoidCollision, useAuthor). Where a stem must end a word, an
+# uppercase letter ends it too (apiKeyStore.ts, mfaStore.ts), so those
+# lookaheads are case-sensitive. Common words need a separator on both
 # sides. Repositories may exempt false hits, and *.key files (often locale
 # files) are judged here, where they can be exempted, not as a core rule.
 NAME_LABEL = "authentication, permissions or secrets"
 WORD_START = r"(?:^|(?<=[/_.\-])|(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z]))"
 NAME_STRONG = re.compile(
-    WORD_START + r"(?i:auth(?!or(?:s|ship)?(?![a-z]))|reauth|passw(?:or)?d|jwt|oauth|oidc|saml|credential|secret(?!ar)|permission|rbac|"
+    WORD_START + r"(?i:auth(?!or(?:s|ship)?(?-i:(?![a-z])))|reauth|passw(?:or)?d|jwt|oauth|oidc|saml|credential|secret(?!ar)|permission|rbac|"
     r"webauthn|passkey|keymaster|crypto|signer|login|logout|signin|signup|csrf|"
-    r"api[_-]?keys?(?![a-z])|access[_-]?control|mfa(?![a-z])|totp(?![a-z])|two[_-]?factor|2fa(?![a-z]))"
+    r"api[_-]?keys?(?-i:(?![a-z]))|access[_-]?control|mfa(?-i:(?![a-z]))|totp(?-i:(?![a-z]))|two[_-]?factor|2fa(?-i:(?![a-z])))"
 )
 NAME_WORD = re.compile(
     r"(?:^|[/_.-])(?:acl|sso|cors|otp|roles?|tokens?|polic(?:y|ies)|guards?|gates?|approvals?|signing|signatures?|"

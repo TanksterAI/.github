@@ -239,7 +239,9 @@ class RiskTier(Base):
         for path in ["src/APIAuth.ts", "src/HTTPAuth.ts", "src/LDAPAuth.ts", "locales/en.key", "src/api_keys.py",
                      "src/apiKey.ts", "src/accessControl.ts", "src/mfa/verify.ts", "src/authorization.py", "src/authorize.ts",
                      "src/Authorizer.ts", "src/hooks/useAuthorization.ts", "src/reauth.ts", "src/2fa.ts", "src/otp/verify.ts",
-                     "src/roles.ts", "src/totp.ts", "src/two_factor.py"]:
+                     "src/roles.ts", "src/totp.ts", "src/two_factor.py",
+                     # An uppercase letter ends a stem that must end a word.
+                     "src/apiKeyStore.ts", "src/mfaStore.ts", "src/mfaCode.ts", "src/totpClient.ts", "src/2faCodes.ts"]:
             with self.subTest(path=path):
                 self.r.write(path, "x\n")
                 tier, out = self.tier()
@@ -257,7 +259,7 @@ class RiskTier(Base):
         for path in ["src/session_timeline.ts", "src/tokenizer.ts", "src/author_card.tsx", "docs/spec/notes.md",
                      "src/designer.ts", "src/assignIn.ts", "src/avoidCollision.ts", "src/voidCallback.ts",
                      "src/hooks/useAuthor.ts", "docs/secretary.md", "src/iter.rs", "src/authors.ts", "src/authorship.ts",
-                     "src/mfaCode.ts", "src/totpage.ts", "src/footprint.ts", "src/controllers.ts"]:
+                     "src/authorStore.ts", "src/totpage.ts", "src/footprint.ts", "src/controllers.ts", "src/mfac.ts"]:
             with self.subTest(path=path):
                 self.r.write(path, "x\n")
                 tier, out = self.tier()
