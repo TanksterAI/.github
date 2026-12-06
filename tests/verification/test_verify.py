@@ -1459,13 +1459,6 @@ class TestIntegrity(Base):
                     self.r.remove(path)
                 self.base = self.r.commit("clean up " + name)
 
-    def test_a_test_option_scan_does_not_backtrack(self):
-        line = "test(\"" + "\\" * 4000 + "x\" )\n"
-        self.r.write("test/slow.test.js", "test('s', () => {\n  expect(a).toBe(1);\n});\n" + line)
-        start = time.monotonic()
-        _, out, _ = self.integrity("--enforce")
-        self.assertLess(time.monotonic() - start, 10, out)
-
     def test_a_cfg_on_a_production_rust_module_is_not_a_test_condition(self):
         base = ("pub fn f() -> u8 { 1 }\nmod serde_impl;\npub mod unix {\n    pub fn g() {}\n}\nmod attestation {\n    pub fn h() {}\n}\n"
                 "#[cfg(test)]\nmod tests {\n    #[test]\n    fn t() { assert_eq!(super::f(), 1); }\n}\n")
@@ -1552,6 +1545,22 @@ class Scanner(unittest.TestCase):
                 lines, clean = self.v.scan("a.test.js", text)
                 self.assertTrue(clean, text)
                 self.assertEqual(self.v.tally(lines), (1, 0))
+
+    def test_the_test_option_rule_takes_any_name_and_does_not_backtrack(self):
+        rule = next(p for p, what in self.v.SWITCHED_OFF if "test option" in what)
+        for line in ["test(name, { skip: true }, () => {})", "test(getName(), { skip: true }, () => {})",
+                     "test(prefix + name, { only: true }, () => {})", "it(``, { todo: 1 }, () => {})",  # a template name, as the scan leaves it
+                     "test('', { retry: { n: 1 }, skip: true }, () => {})"]:
+            with self.subTest(line=line):
+                self.assertTrue(rule.search(line), line)
+        for line in ["test(name, { skip: false }, () => {})", "test('a', () => { run({ skip: true }); })"]:
+            with self.subTest(line=line):
+                self.assertFalse(rule.search(line), line)
+        # A long name with no options: the rule must give up quickly.
+        start = time.monotonic()
+        rule.search("test(" + "a" * 20000 + " )")
+        rule.search("test(\"" + "\\" * 4000 + "x\" )")
+        self.assertLess(time.monotonic() - start, 1)
 
     def test_a_rust_lifetime_is_not_a_string(self):
         self.assertEqual(self.count("tests/l.rs", "let s: &'static str = \"a\"; assert_eq!(f(s), \"a\");\n"), (1, 0))

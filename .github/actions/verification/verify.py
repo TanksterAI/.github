@@ -316,7 +316,7 @@ SWITCHED_OFF = [
     (re.compile(TEST_FN + r"(?:\.\w+)*\.(?:skip|only|todo|fixme|failing|skipIf|runIf)\b"), "a test switched off or narrowed"),
     (re.compile(r"\.(?:skip|only|todo|fixme|failing)\s*\(\s*[\"'`]"), "a test switched off or narrowed"),
     (re.compile(r"(?:^|[^\w.$])(?:xit|xtest|xdescribe|xcontext|xsuite|xspecify|fit|fdescribe|fcontext|ftest)\s*[(.]"), "a test switched off or narrowed"),
-    (re.compile(TEST_FN + r"(?:\.\w+)*\s*\(\s*(?:([\"'`])(?:\\.|(?!\1)[^\\])*\1|[\w$.\[\]]+)\s*,\s*\{(?:[^{}]|\{[^{}]*\})*?\b(?:skip|only|todo)\s*:(?!\s*(?:false|0|undefined|null)\b)"), "a test switched off or narrowed (test option)"),
+    (re.compile(TEST_FN + r"(?:\.\w+)*\s*\(\s*(?:[^,(){}\n]|\([^()\n]*\))+?,\s*\{(?:[^{}]|\{[^{}]*\})*?\b(?:skip|only|todo)\s*:(?!\s*(?:false|0|undefined|null)\b)"), "a test switched off or narrowed (test option)"),
     (re.compile(r"\bt\.(?:skip|todo)\s*\("), "a test switched off at run time"),
     (re.compile(r"\bmark\.(?:skip|skipif|xfail)\b|\bunittest\.(?:skip|skipIf|skipUnless|expectedFailure)\b"), "a test switched off or expected to fail"),
     (re.compile(r"^\s*@(?:skip|skipIf|skipUnless|expectedFailure|xfail)\b"), "a test switched off or expected to fail"),
