@@ -609,7 +609,8 @@ def _rust_mod_body(text: str, start: int) -> str:
 def rust_test_conditions(text: str) -> dict[str, set[str]]:
     """Each test function and each module that holds tests, by kind and name,
     and the cfg conditions on it other than plain cfg(test). A module holds
-    tests when its name or a cfg on it mentions test, or a test function is
+    tests when its name has test or tests as a word (tests, unit_tests, not
+    attestation), a cfg on it mentions test, or a test function is
     in its body; production modules (mod unix, mod serde_impl;) are not
     tracked, so a feature or platform cfg on them is not a finding. Pass code
     with comments removed (code_only), so a comment or a doc comment between
@@ -619,7 +620,7 @@ def rust_test_conditions(text: str) -> dict[str, set[str]]:
         attrs, kind, name = m.group(1), m.group(2), m.group(3)
         if kind == "fn" and not RUST_TEST_ATTR.search(attrs):
             continue
-        if kind == "mod" and not ("test" in name.lower()
+        if kind == "mod" and not (re.search(r"(?:^|_)tests?(?:_|$)", name.lower())
                                   or any(re.search(r"\btest\b", c) for c in RUST_CFG.findall(attrs))
                                   or RUST_TEST_ATTR.search(_rust_mod_body(text, m.end()))):
             continue
@@ -646,7 +647,16 @@ def runs_tests(path: str, text: str) -> bool:
 
 
 def _depth(code: str) -> int:
-    return code.count("(") + code.count("[") - code.count(")") - code.count("]")
+    return sum(code.count(c) for c in "([{") - sum(code.count(c) for c in ")]}")
+
+
+def _statement_key(text: str) -> str:
+    """A statement's text with all whitespace and any comma before a closing
+    bracket or at the end removed, so a formatter re-wrapping the same
+    assertion at a new indentation gives the same key."""
+    key = re.sub(r"\s+", "", text)
+    key = re.sub(r",(?=[)\]}])", "", key)
+    return key.rstrip(";,")
 
 
 def live_statements(path: str, text: str) -> list[tuple[str, int, int]]:
@@ -673,7 +683,7 @@ def live_statements(path: str, text: str) -> list[tuple[str, int, int]]:
                 j += 1
                 parts.append(raw[j])
                 depth += _depth(code[j])
-        out.append((_norm(" ".join(parts)), a, d))
+        out.append((_statement_key(" ".join(parts)), a, d))
         i = j + 1
     return out
 

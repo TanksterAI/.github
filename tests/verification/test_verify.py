@@ -1234,12 +1234,48 @@ class TestIntegrity(Base):
                 self.assertIn("compiled only under a condition", out)
                 self.r.git("reset", "-q", "--hard", self.base)
 
+    def test_a_wrapped_dict_comparison_is_matched_whole(self):
+        # black and ruff wrap a long dict comparison as `assert x == {`.
+        pa = 'def test_admin(client):\n    resp = client.get("/admin")\n    assert resp.json() == {\n        "error": "forbidden",\n    }\n    assert resp.status_code == 403\n'
+        self.r.write("tests/test_admin.py", pa)
+        self.base = self.r.commit("dict")
+        self.r.write("tests/test_admin.py", pa.replace('    assert resp.json() == {\n        "error": "forbidden",\n    }\n', ""))
+        self.r.write("tests/test_items.py", 'def test_items(client):\n    resp = client.get("/items")\n    assert resp.json() == {\n        "items": [],\n    }\n')
+        code, out, _ = self.integrity("--enforce")
+        self.assertEqual(code, 1, out)
+        self.assertIn("- `tests/test_admin.py`: 1 assertion removed", out)
+        self.assertNotIn("moved to another test file", out)
+
+    def test_a_move_the_formatter_re_wraps_is_a_note(self):
+        a = ("test('shows the error banner', () => {\n  expect(screen.getByRole('alert', { name: 'Session expired' })).toBeVisible();\n"
+             "  expect(x).toBe(1);\n});\n")
+        self.r.write("test/a.test.js", a)
+        self.base = self.r.commit("banner")
+        self.r.write("test/a.test.js", "test('keeps x', () => {\n  expect(x).toBe(1);\n});\n")
+        self.r.write("test/banner.test.js", "describe('banner', () => {\n  describe('errors', () => {\n    test('shows the error banner', () => {\n"
+                     "      expect(\n        screen.getByRole('alert', { name: 'Session expired' }),\n      ).toBeVisible();\n    });\n  });\n});\n")
+        code, out, o = self.integrity("--enforce")
+        self.assertEqual((code, o["findings"]), (0, "0"), out)
+        self.assertIn("1 assertion moved", out)
+
+    def test_a_joined_statement_is_not_matched_by_its_inner_lines(self):
+        wrapped = "  expect(\n    {0},\n  ).toEqual(\n    expect.objectContaining({{ id: 1 }}),\n  );\n"
+        self.r.write("test/obj.test.js", "test('o', () => {\n" + wrapped.format("res") + "  expect(k).toBe(2);\n});\n")
+        self.base = self.r.commit("objectContaining")
+        self.r.write("test/obj.test.js", "test('o', () => {\n  expect(k).toBe(2);\n});\n")
+        self.r.write("test/obj2.test.js", "test('p', () => {\n" + wrapped.format("other") + "});\n")
+        code, out, _ = self.integrity("--enforce")
+        self.assertEqual(code, 1, out)
+        # The whole-file count sees expect( and expect.objectContaining( as two.
+        self.assertIn("- `test/obj.test.js`: 2 assertions removed", out)
+        self.assertNotIn("moved to another test file", out)
+
     def test_a_cfg_on_a_production_rust_module_is_not_a_test_condition(self):
-        base = ("pub fn f() -> u8 { 1 }\nmod serde_impl;\npub mod unix {\n    pub fn g() {}\n}\n"
+        base = ("pub fn f() -> u8 { 1 }\nmod serde_impl;\npub mod unix {\n    pub fn g() {}\n}\nmod attestation {\n    pub fn h() {}\n}\n"
                 "#[cfg(test)]\nmod tests {\n    #[test]\n    fn t() { assert_eq!(super::f(), 1); }\n}\n")
         self.r.write("src/lib.rs", base)
         self.base = self.r.commit("lib")
-        self.r.write("src/lib.rs", base.replace("mod serde_impl;", '#[cfg(feature = "serde")]\nmod serde_impl;')
+        self.r.write("src/lib.rs", base.replace("mod attestation {", "#[cfg(feature = \"tpm\")]\nmod attestation {").replace("mod serde_impl;", '#[cfg(feature = "serde")]\nmod serde_impl;')
                      .replace("pub mod unix", "#[cfg(unix)]\npub mod unix"))
         code, out, o = self.integrity("--enforce")
         self.assertEqual((code, o["findings"]), (0, "0"), out)
