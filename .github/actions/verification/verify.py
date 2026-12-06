@@ -631,10 +631,6 @@ def rust_test_conditions(text: str) -> dict[str, set[str]]:
 
 
 
-def _norm(line: str) -> str:
-    return re.sub(r"\s+", " ", line).strip().rstrip(";,")
-
-
 def runs_tests(path: str, text: str) -> bool:
     """Whether a test file that lands moved tests is one its runner runs: a
     collected name, a Rust file with a #[cfg(test)] module, or a JVM test
