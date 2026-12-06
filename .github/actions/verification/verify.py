@@ -136,7 +136,8 @@ NAME_LABEL = "authentication, permissions or secrets"
 WORD_START = r"(?:^|(?<=[/_.\-])|(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z]))"
 NAME_STRONG = re.compile(
     WORD_START + r"(?i:auth(?!or)|passw(?:or)?d|jwt|oauth|oidc|saml|credential|secret(?!ar)|permission|rbac|"
-    r"webauthn|passkey|keymaster|crypto|signer|login|logout|signin|signup|csrf)"
+    r"webauthn|passkey|keymaster|crypto|signer|login|logout|signin|signup|csrf|"
+    r"api[_-]?keys?(?![a-z])|access[_-]?control|mfa(?![a-z])|totp(?![a-z])|two[_-]?factor)"
 )
 NAME_WORD = re.compile(
     r"(?:^|[/_.-])(?:acl|sso|cors|tokens?|polic(?:y|ies)|guards?|gates?|approvals?|signing|signatures?|"
@@ -322,8 +323,6 @@ SWITCHED_OFF = [
     (re.compile(r"\b(?:pytest\.(?:skip|xfail|importorskip)|self\.skipTest)\s*\(|\braise\s+(?:unittest\.)?SkipTest\b"), "a test switched off at run time"),
     (re.compile(r"#\[\s*(?:ignore\b|cfg_attr\s*\(.*\bignore\b)"), "a Rust test ignored"),
     (re.compile(r"\bt\.(?:Skip|SkipNow|Skipf)\s*\("), "a Go test skipped"),
-    (re.compile(r"^\s*//\s*(?:go:build|\+build)\b"), "a build constraint added to a Go test file (it runs only where the constraint holds)"),
-    (re.compile(r"#\[\s*cfg\s*\((?!\s*test\s*\)\s*\])"), "a Rust test compiled only under a condition"),
     (re.compile(r"@(?:Disabled|Ignore)\b"), "a JVM test disabled"),
 ]
 CANNOT_FAIL = re.compile(
@@ -343,34 +342,61 @@ TEST_DEFS = [
     re.compile(r"^\s*func\s+(?:Test|Benchmark|Fuzz)\w*\s*\("),
     re.compile(r"#\[\s*(?:\w+::)*test\b"),
     re.compile(r"@(?:Test|ParameterizedTest)\b"),
+    re.compile(r"\[\s*(?:Fact|Theory|Test|TestMethod|TestCase)\b"),
 ]
 ASSERTION = re.compile(
     r"\b(?:assert\w*|expect|t\.(?:Error|Errorf|Fatal|Fatalf|Fail)|require\.\w+|"
     r"self\.assert\w*|assert_eq!|assert_ne!|assert!|debug_assert\w*!)\s*[(!.]"
-    r"|\.should\b|(?:^|;)\s*assert\s"
+    r"|\.should\b|(?:^|;)\s*assert\s|\bAssert\.\w+\s*\("
 )
 
 C_LIKE = re.compile(r"\.(?:[cm]?[jt]sx?|go|rs|java|kts?|cs|swift|c|cc|cpp|h|hpp|php|scala|dart|groovy)$", re.IGNORECASE)
 HASH = re.compile(r"\.(?:py|pyi|rb|sh|bash|pl|r|ex|exs)$", re.IGNORECASE)
 RUST_CHAR = re.compile(r"'(?:\\.|\\u\{[0-9a-fA-F]+\}|[^\\'\n])'")
+RUST_RAW = re.compile(r'b?r(#*)"')
+JS_FILE = re.compile(r"\.[cm]?[jt]sx?$", re.IGNORECASE)
+# Where a "/" starts a regular expression rather than a division: after one of
+# these, or at the start of a line, or after these keywords.
+JS_REGEX_AFTER = set("(,=:[!&|?{};+-*%<>~^")
+JS_REGEX_KEYWORDS = ("return", "typeof", "case", "do", "else", "in", "of", "void", "yield", "await")
 
 
-def code_only(path: str, text: str) -> list[str]:
-    """The file's lines as code alone: comments removed, string contents blanked.
+def scan(path: str, text: str) -> tuple[list[str], bool]:
+    """The file's lines as code alone, and whether the scan ended cleanly.
 
-    One pass that knows where strings are, so "/files/*", "http://" and "#"
-    inside a string never start a comment, and an assertion written into a
-    string or a comment is not counted. Quotes and every line break are kept,
-    so test names stay recognisable (test('', ...)) and lines keep their
-    places. Python triple-quoted strings are blanked like any string, so a
-    test wrapped in one is lost. Rust lifetimes ('a) are not strings."""
+    Comments are removed and string, character and regular-expression
+    contents blanked, in one pass that knows each language's literals:
+    JS/TS regular expressions and template literals, Go raw strings (no
+    escapes), Rust strings (which span lines) and raw strings (r#"..."#),
+    Python triple quotes. Quotes and every line break are kept, so test names
+    stay recognisable (test('', ...)) and lines keep their places. "Clean" is
+    false when the file ends inside an unclosed literal or comment: the scan
+    misread something, and the caller does not trust its counts."""
     c_like = bool(C_LIKE.search(path))
     hashed = bool(HASH.search(path))
     if not (c_like or hashed):
-        return text.splitlines()
-    rust = path.lower().endswith(".rs")
+        return text.splitlines(), True
+    low = path.lower()
+    rust, go, js = low.endswith(".rs"), low.endswith(".go"), bool(JS_FILE.search(path))
+    python = low.endswith((".py", ".pyi"))
     out: list[str] = []
+    clean = True
     i, n = 0, len(text)
+
+    def blank(start: int, end: int, open_q: str, close_q: str) -> None:
+        out.append(open_q + "\n" * text.count("\n", start, end) + close_q)
+
+    def prev_significant() -> str:
+        k = len(out) - 1
+        while k >= 0:
+            chunk = out[k].rstrip(" \t")
+            if chunk:
+                return chunk
+            if "\n" in out[k]:
+                return "\n"
+            k -= 1
+        return "\n"
+
     while i < n:
         ch = text[i]
         two = text[i:i + 2]
@@ -380,45 +406,104 @@ def code_only(path: str, text: str) -> list[str]:
             continue
         if c_like and two == "/*":
             j = text.find("*/", i + 2)
+            if j < 0:
+                clean = False
             end = n if j < 0 else j + 2
             out.append("\n" * text.count("\n", i, end))
             i = end
+            continue
+        if js and ch == "/":
+            before = prev_significant()
+            last = before[-1]
+            word = re.search(r"([A-Za-z_$][\w$]*)$", before)
+            if last == "\n" or last in JS_REGEX_AFTER or (word and word.group(1) in JS_REGEX_KEYWORDS):
+                j, in_class = i + 1, False
+                while j < n and text[j] != "\n":
+                    c = text[j]
+                    if c == "\\":
+                        j += 2
+                        continue
+                    if c == "[":
+                        in_class = True
+                    elif c == "]":
+                        in_class = False
+                    elif c == "/" and not in_class:
+                        break
+                    j += 1
+                if j < n and text[j] == "/":
+                    out.append("//")
+                    i = j + 1
+                    while i < n and text[i].isalpha():  # flags
+                        i += 1
+                    continue
+            out.append(ch)
+            i += 1
             continue
         if hashed and ch == "#":
             j = text.find("\n", i)
             i = n if j < 0 else j
             continue
-        if hashed and text[i:i + 3] in ('"""', "'''"):
+        if python and text[i:i + 3] in ('"""', "'''"):
             q = text[i:i + 3]
             j = text.find(q, i + 3)
+            if j < 0:
+                clean = False
             end = n if j < 0 else j + 3
-            out.append(q + "\n" * text.count("\n", i, end) + q)
+            blank(i, end, q, q)
             i = end
             continue
-        if ch == "'" and rust:
-            m = RUST_CHAR.match(text, i)
-            if m:
-                out.append("''")
-                i = m.end()
-            else:  # a lifetime
-                out.append(ch)
-                i += 1
+        if rust:
+            m = RUST_RAW.match(text, i)
+            if m and (i == 0 or not (text[i - 1].isalnum() or text[i - 1] == "_")):
+                closing = '"' + m.group(1)
+                j = text.find(closing, m.end())
+                if j < 0:
+                    clean = False
+                end = n if j < 0 else j + len(closing)
+                blank(i, end, '"', '"')
+                i = end
+                continue
+            if ch == "'":
+                m = RUST_CHAR.match(text, i)
+                if m:
+                    out.append("''")
+                    i = m.end()
+                else:  # a lifetime
+                    out.append(ch)
+                    i += 1
+                continue
+        if ch == "`" and go:
+            j = text.find("`", i + 1)  # raw string: no escapes
+            if j < 0:
+                clean = False
+            end = n if j < 0 else j + 1
+            blank(i, end, "`", "`")
+            i = end
             continue
         if ch in "\"'`":
+            spans = ch == "`" or (rust and ch == '"')
             j = i + 1
             while j < n and text[j] != ch:
                 if text[j] == "\\":
                     j += 1
-                elif text[j] == "\n" and ch != "`":
+                elif text[j] == "\n" and not spans:
                     break  # an unclosed quote ends with its line
                 j += 1
-            end = min(j + 1, n) if j < n and text[j] == ch else j
-            out.append(ch + "\n" * text.count("\n", i, end) + (ch if end > j else ""))
+            closed = j < n and text[j] == ch
+            if not closed and spans:
+                clean = False
+            end = j + 1 if closed else j
+            blank(i, end, ch, ch if closed else "")
             i = end
             continue
         out.append(ch)
         i += 1
-    return "".join(out).splitlines()
+    return "".join(out).splitlines(), clean
+
+
+def code_only(path: str, text: str) -> list[str]:
+    """The file's lines as code alone (see scan)."""
+    return scan(path, text)[0]
 
 
 def tally(lines: list[str]) -> tuple[int, int]:
@@ -450,17 +535,37 @@ def collected(path: str) -> bool:
     return any(p.search(path) for p in COLLECTED)
 
 
+# A condition on a test, added where none was: a Go build constraint, or a
+# Rust #[cfg(...)] other than cfg(test) on a test or a tests module (or a
+# cfg that still names test but narrows it, like cfg(all(test, any()))).
+GO_CONSTRAINT = re.compile(r"^\s*//\s*(?:go:build|\+build)\b", re.MULTILINE)
+RUST_TEST_CFG = re.compile(
+    r"#\[\s*cfg\s*\((?!\s*test\s*\)\s*\])[^\]]*\]\s*\n\s*(?:#\[[^\]]*\]\s*\n\s*)*"
+    r"(?:#\[\s*(?:\w+::)*test\b|(?:pub\s+)?mod\s+tests?\b|(?:pub\s+)?(?:async\s+)?fn\s+test)"
+    r"|#\[\s*(?:\w+::)*test\b[^\]]*\]\s*\n\s*(?:#\[[^\]]*\]\s*\n\s*)*#\[\s*cfg\s*\((?!\s*test\s*\)\s*\])"
+    r"|#\[\s*cfg\s*\((?!\s*test\s*\)\s*\])[^\]]*\btest\b[^\]]*\]"
+)
+
+
+def _norm(line: str) -> str:
+    return re.sub(r"\s+", " ", line).strip().rstrip(";,")
+
+
 def test_integrity(chs: list[Change], diff_of, content_of) -> Report:
     """diff_of(change) gives (removed, added) lines; content_of(side, path) the
     file at the merge base ("base") or the head ("head"), or None.
 
-    Assertions and test definitions are counted per file and in total over
-    every test file the pull request touches. A file's loss is a finding when
-    the total also falls; when it does not, the tests moved to another file
-    in the same pull request (a split, a move), and the loss is a note."""
+    Assertions and test definitions are counted over the whole file at the
+    merge base and the head, comments and strings set aside. A file's loss is
+    excused only for the lines that reappear, the same after whitespace is
+    collapsed, as added lines in another test file of the same pull request
+    (a split, a move), each used once: then it is a note. New tests elsewhere
+    never excuse a loss. When the scan of either side ends inside an unclosed
+    literal or comment, that file is counted from its removed and added lines
+    instead."""
     rep = Report("test-integrity")
-    totals = {"base": [0, 0], "head": [0, 0]}
-    losses: list[tuple[str, int, int]] = []  # (path, assertions lost, tests lost)
+    pending: list[tuple[str, int, int, list[str]]] = []  # (path, assertions lost, tests lost, removed lines)
+    added_by_file: dict[str, list[str]] = {}
     for ch in chs:
         was_test = bool(ch.old_path and is_test(ch.old_path))
         now_test = is_test(ch.path)
@@ -482,17 +587,12 @@ def test_integrity(chs: list[Change], diff_of, content_of) -> Report:
                   and any(t is not None and RUST_INLINE_TESTS.search(t) for t in (before, after)))
         if not (now_test or inline):
             continue
-        a0, d0 = tally(code_only(old_path, before)) if before is not None else (0, 0)
-        a1, d1 = tally(code_only(ch.path, after)) if after is not None else (0, 0)
-        totals["base"][0] += a0
-        totals["base"][1] += d0
-        totals["head"][0] += a1
-        totals["head"][1] += d1
         if ch.status == "D":
             what = "a source file holding tests was deleted" if inline else "an existing test file was deleted"
             rep.findings.append((ch.path, what))
             continue
-        _removed, added = diff_of(ch)
+        removed, added = diff_of(ch)
+        added_by_file[ch.path] = added
         existed = ch.status != "A"
         seen = set()
 
@@ -509,19 +609,59 @@ def test_integrity(chs: list[Change], diff_of, content_of) -> Report:
                 once("an assertion that cannot fail", line)
             if existed and EARLY_RETURN.search(line):
                 once("an early return added to a test file", line)
-        if existed and before is not None and (a0 > a1 or d0 > d1):
-            losses.append((ch.path, max(0, a0 - a1), max(0, d0 - d1)))
-    fell = (totals["head"][0] < totals["base"][0], totals["head"][1] < totals["base"][1])
-    for path, lost, gone in losses:
-        for n, kind, fell_too in ((lost, "assertion", fell[0]), (gone, "test", fell[1])):
+        if before is None:  # a new file: nothing to lose, and it may be conditional from the start
+            continue
+        # Conditions on tests that already existed (a new test may be conditional from the start).
+        if ch.path.endswith("_test.go") and len(GO_CONSTRAINT.findall(after or "")) > len(GO_CONSTRAINT.findall(before)):
+            line = next((x for x in added if GO_CONSTRAINT.search(x)), "//go:build")
+            once("a build constraint added to a Go test file (it runs only where the constraint holds)", line)
+        if ch.path.endswith(".rs") and len(RUST_TEST_CFG.findall(after or "")) > len(RUST_TEST_CFG.findall(before)):
+            line = next((x for x in added if "cfg" in x), "#[cfg(...)]")
+            once("a Rust test compiled only under a condition", line)
+        lines0, ok0 = scan(old_path, before)
+        lines1, ok1 = scan(ch.path, after or "")
+        if ok0 and ok1:
+            a0, d0 = tally(lines0)
+            a1, d1 = tally(lines1)
+            lost, gone = max(0, a0 - a1), max(0, d0 - d1)
+        else:  # the scan misread this file: count what the diff removed and added
+            ar, dr = tally(removed)
+            aa, da = tally(added)
+            lost, gone = max(0, ar - aa), max(0, dr - da)
+        if lost or gone:
+            pending.append((ch.path, lost, gone, removed))
+    for path, lost, gone, removed in pending:
+        # Lines added in the pull request's other test files, each usable once.
+        elsewhere: dict[str, int] = {}
+        for other, lines in added_by_file.items():
+            if other != path:
+                for line in lines:
+                    key = _norm(line)
+                    if key:
+                        elsewhere[key] = elsewhere.get(key, 0) + 1
+        moved_a = moved_d = 0
+        for line in removed:
+            key = _norm(line)
+            if not key or not elsewhere.get(key):
+                continue
+            a, d = tally([line])
+            if not (a or d):
+                continue
+            elsewhere[key] -= 1
+            moved_a += a
+            moved_d += d
+        for n, moved, kind in ((lost, moved_a, "assertion"), (gone, moved_d, "test")):
             if not n:
                 continue
-            plural = "s" if n != 1 else ""
-            if fell_too:
+            shown = min(n, moved)
+            left = n - shown
+            if shown:
+                plural = "s" if shown != 1 else ""
+                rep.notes.append((path, f"{shown} {kind}{plural} moved to another test file in this pull request"))
+            if left:
+                plural = "s" if left != 1 else ""
                 tail = "removed, commented out or switched off, and not replaced" if kind == "assertion" else "removed, commented out or no longer collected"
-                rep.findings.append((path, f"{n} {kind}{plural} {tail}"))
-            else:
-                rep.notes.append((path, f"{n} {kind}{plural} moved out of this file; the pull request's test files hold as many in total"))
+                rep.findings.append((path, f"{left} {kind}{plural} {tail}"))
     return rep
 
 

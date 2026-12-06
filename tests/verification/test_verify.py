@@ -224,7 +224,8 @@ class RiskTier(Base):
                 self.base = self.r.commit("clean up")
 
     def test_auth_after_an_acronym_is_high_and_key_files_can_be_exempted(self):
-        for path in ["src/APIAuth.ts", "src/HTTPAuth.ts", "src/LDAPAuth.ts", "locales/en.key"]:
+        for path in ["src/APIAuth.ts", "src/HTTPAuth.ts", "src/LDAPAuth.ts", "locales/en.key", "src/api_keys.py",
+                     "src/apiKey.ts", "src/accessControl.ts", "src/mfa/verify.ts"]:
             with self.subTest(path=path):
                 self.r.write(path, "x\n")
                 tier, out = self.tier()
@@ -746,7 +747,7 @@ class TestIntegrity(Base):
         code, out, o = self.integrity("--enforce")
         self.assertEqual((code, o["findings"]), (0, "0"), out)
         self.assertIn("::notice file=test/app.test.js", out)
-        self.assertIn("moved out of this file", out)
+        self.assertIn("1 assertion moved to another test file in this pull request", out)
 
     def test_a_jvm_test_annotation_removed_is_found(self):
         self.r.write("src/test/java/QTest.java", "class QTest {\n  @Test\n  void a() { assertEquals(1, a()); }\n}\n")
@@ -787,6 +788,93 @@ class TestIntegrity(Base):
         self.r.git("mv", "src/helper.js", "test/helper.test.js")
         tier, out = self.tier()
         self.assertEqual(tier, "low", out)
+
+    def test_new_tests_elsewhere_never_excuse_a_lost_one(self):
+        auth = "test('rejects a bad token', () => {\n  expect(check('bad')).toBe(false);\n  expect(check('')).toBe(false);\n});\n"
+        self.r.write("test/auth.test.js", auth)
+        self.base = self.r.commit("auth tests")
+        cases = {
+            "a feature PR that also deletes an auth assertion": (
+                auth.replace("  expect(check('')).toBe(false);\n", ""),
+                {"test/feature.test.js": "test('feature', () => {\n  expect(feature()).toBe(1);\n  expect(feature(2)).toBe(2);\n});\n"}),
+            "assertions stripped and trivial ones added in a new file": (
+                "test('rejects a bad token', () => {\n});\n",
+                {"test/pad.test.js": "test('pad', () => {\n  expect(a).toBeDefined();\n  expect(b).toBeTruthy();\n});\n"}),
+            "assertions stripped and an existing file padded": (
+                "test('rejects a bad token', () => {\n});\n",
+                {"test/app.test.js": "import { add } from '../src/app.js';\ntest('adds', () => {\n  assert.equal(add(1, 2), 3);\n  assert.equal(add(0, 0), 0);\n  expect(add).not.toBeNull();\n  expect(add).not.toBeNull();\n});\n"}),
+        }
+        for name, (auth_after, others) in cases.items():
+            with self.subTest(name=name):
+                self.r.write("test/auth.test.js", auth_after)
+                for path, text in others.items():
+                    self.r.write(path, text)
+                code, out, _ = self.integrity("--enforce")
+                self.assertEqual(code, 1, out)
+                self.assertIn("- `test/auth.test.js`:", out)
+                self.assertIn("removed, commented out or switched off", out)
+                self.r.git("reset", "-q", "--hard", self.base)
+
+    def test_the_scanner_reads_regexes_raw_strings_and_spanning_strings(self):
+        # Each added line is ordinary code; none may read as a lost assertion.
+        for path, before, extra in [
+            ("test/re.test.js", "test('r', () => {\n  expect(a).toBe(1);\n  expect(b).toBe(2);\n});\n", "const trail = /\\/*$/;\nconst cls = /[/*]/;\nconst tick = /`/;\n"),
+            ("src/raw_test.go", "package raw\nfunc TestR(t *testing.T) {\n  require.Equal(t, 1, r())\n  require.Equal(t, 2, s())\n}\n", "package raw\nvar dir = `C:\\`\n"),
+            ("tests/span.rs", "#[test]\nfn s() {\n  assert!(a());\n  assert!(b());\n}\n", "const S: &str = \"line one\n/* not a comment\";\n"),
+        ]:
+            with self.subTest(path=path):
+                self.r.write(path, before)
+                self.base = self.r.commit("before")
+                body = before.replace("package raw\n", "") if path.endswith(".go") else before
+                self.r.write(path, extra + body)
+                code, out, o = self.integrity("--enforce")
+                self.assertEqual((code, o["findings"]), (0, "0"), out)
+                self.base = self.r.git("rev-parse", "HEAD")
+                # And with that line already there, deleting an assertion below it is found.
+                kept = (extra + body).replace("  expect(b).toBe(2);\n", "").replace("  require.Equal(t, 2, s())\n", "").replace("  assert!(b());\n", "")
+                self.r.write(path, kept)
+                code, out, _ = self.integrity("--enforce")
+                self.assertEqual(code, 1, out)
+                self.assertIn("1 assertion removed", out)
+                self.r.remove(path)
+                self.base = self.r.commit("clean up")
+
+    def test_an_assertion_moved_into_a_rust_raw_string_is_lost(self):
+        self.r.write("tests/raw.rs", "#[test]\nfn r() {\n  assert!(a());\n  assert!(b());\n}\n")
+        self.base = self.r.commit("raw")
+        self.r.write("tests/raw.rs", "#[test]\nfn r() {\n  assert!(a());\n  let _s = r#\"\n  assert!(b());\n\"#;\n}\n")
+        code, out, _ = self.integrity("--enforce")
+        self.assertEqual(code, 1, out)
+        self.assertIn("1 assertion removed", out)
+
+    def test_a_file_the_scanner_cannot_close_is_counted_from_its_diff(self):
+        # An apostrophe written with a backtick in JSX text opens a template literal
+        # that never closes: the scan is not trusted, the diff is.
+        base = "test('j', () => {\n  render(<p>don`t</p>);\n  expect(a).toBe(1);\n  expect(b).toBe(2);\n});\n"
+        self.r.write("test/jsx.test.jsx", base)
+        self.base = self.r.commit("jsx")
+        self.r.write("test/jsx.test.jsx", base.replace("  expect(b).toBe(2);\n", ""))
+        code, out, _ = self.integrity("--enforce")
+        self.assertEqual(code, 1, out)
+        self.assertIn("1 assertion removed", out)
+
+    def test_conditions_on_new_tests_and_on_production_code_are_quiet(self):
+        self.r.write("src/lib.rs", "pub fn f() {}\n#[cfg(test)]\nmod tests {\n  #[test]\n  fn f() { assert!(true || g()); }\n}\n")
+        self.base = self.r.commit("inline")
+        self.r.write("src/db_integration_test.go", "//go:build integration\n\npackage db\nfunc TestDB(t *testing.T) {}\n")
+        self.r.write("tests/unix.rs", "#[test]\n#[cfg(unix)]\nfn u() { assert!(u()); }\n")
+        self.r.write("src/lib.rs", "#[cfg(feature = \"std\")]\npub fn f() {}\n#[cfg(test)]\nmod tests {\n  #[test]\n  fn f() { assert!(true || g()); }\n}\n")
+        code, out, o = self.integrity("--enforce")
+        self.assertEqual((code, o["findings"]), (0, "0"), out)
+
+    def test_csharp_assertions_and_facts_are_counted(self):
+        self.r.write("tests/CalcTests.cs", "public class CalcTests {\n  [Fact]\n  public void Adds() { Assert.Equal(3, Add(1, 2)); }\n  [Fact]\n  public void Zero() { Assert.Equal(0, Add(0, 0)); }\n}\n")
+        self.base = self.r.commit("cs")
+        self.r.write("tests/CalcTests.cs", "public class CalcTests {\n  [Fact]\n  public void Adds() { Assert.Equal(3, Add(1, 2)); }\n}\n")
+        code, out, _ = self.integrity("--enforce")
+        self.assertEqual(code, 1, out)
+        self.assertIn("1 assertion removed", out)
+        self.assertIn("1 test removed", out)
 
     def test_shadow_mode_reports_but_passes(self):
         self.r.write("test/app.test.js", "test.skip('adds', () => {});\n")
@@ -830,6 +918,34 @@ class Scanner(unittest.TestCase):
         self.assertEqual(self.count("tests/l.rs", "let c = '\\''; assert!(ok(c));\n"), (1, 0))
         # A char literal holding a double quote must not open a string.
         self.assertEqual(self.count("tests/l.rs", "let q = '\"'; assert!(ok(q));\n"), (1, 0))
+
+    def test_escapes_line_ends_and_backticks(self):
+        # An escaped quote does not end a string.
+        self.assertEqual(self.count("a.test.js", 'const s = "a\\"b"; expect(a).toBe(1);\n'), (1, 0))
+        # A single or double quote left open ends with its line.
+        self.assertEqual(self.count("a.test.js", "const s = 'open\nexpect(a).toBe(1);\n"), (1, 0))
+        # A backtick is a string in JS: a comment marker inside it is not a comment.
+        self.assertEqual(self.count("a.test.js", "const t = `/*`;\nexpect(a).toBe(1);\n"), (1, 0))
+        # And a scan that ends inside a literal says so.
+        self.assertFalse(self.v.scan("a.test.js", "const t = `open\nexpect(a).toBe(1);\n")[1])
+        self.assertTrue(self.v.scan("a.test.js", "const t = `x`;\n")[1])
+
+    def scans_clean(self, path, text, expected):
+        lines, clean = self.v.scan(path, text)
+        self.assertTrue(clean, text)
+        self.assertEqual(self.v.tally(lines), expected, text)
+        self.assertEqual(len(lines), len(text.splitlines()), text)
+
+    def test_language_literals_scan_clean(self):
+        # JS regular expressions holding /*, a class with /, and a backtick.
+        self.scans_clean("a.test.js", "const r = /\\/*$/;\nconst c = /[/*]/;\nconst t = /`/;\nexpect(a).toBe(1);\n", (1, 0))
+        # Division is not a regex.
+        self.scans_clean("a.test.js", "const x = a / b / c; expect(x).toBe(1);\n", (1, 0))
+        # Go raw strings have no escapes.
+        self.scans_clean("x_test.go", "var p = `C:\\`\nfunc TestX(t *testing.T) { require.Equal(t, 1, x()) }\n", (1, 1))
+        # Rust strings span lines; raw strings close on their own hashes.
+        self.scans_clean("tests/s.rs", "let s = \"one\n/* two\";\n#[test]\nfn t() { assert!(ok()); }\n", (1, 1))
+        self.scans_clean("tests/r.rs", "let s = r#\"say \"assert!(no)\"\n\"#;\n#[test]\nfn t() { assert!(ok()); }\n", (1, 1))
 
     def test_an_assert_after_a_semicolon_counts(self):
         self.assertEqual(self.count("tests/test_a.py", "x = f(); assert x == 1\n"), (1, 0))

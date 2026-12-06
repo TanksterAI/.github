@@ -483,13 +483,19 @@ the step. The risk tier never fails a run; it is there for a person or a
 ruleset to act on. If git cannot read the diff (a shallow clone, a missing
 commit), the step fails with git's message rather than reporting a low tier.
 
-Counts are netted over every test file the pull request touches: tests split
-into a new file, or moved between files, are a note, not a finding. A rename
+A file's loss is excused only for the lines that reappear, the same after
+whitespace is collapsed, in another test file of the same pull request (a split
+or a move), each line used once: those are a note, not a finding. New tests
+elsewhere never excuse a loss. If a file's scan ends inside an unclosed string
+or comment, that file is counted from the lines its diff removed and added. A rename
 its runner no longer collects (`.test.js` to `.js`, `test_x.py` to
 `check_x.py`, `tests/a.rs` to `tests/common/a.rs`, a `_windows_test.go`
-suffix), an added `//go:build` line or a narrowing `#[cfg(...)]` is a finding.
-Comments and string literals are told apart by a small scanner, so `'/files/*'`
-in a string is not a comment, and an assertion moved into a string is lost.
+suffix), an added `//go:build` line or a narrowing `#[cfg(...)]` on a test that
+already existed is a finding; a new test may be conditional from the start.
+Comments and literals are told apart by a small scanner that knows JS/TS
+regular expressions and template literals, Go raw strings, Rust strings and raw
+strings, and Python triple quotes, so `'/files/*'` or `/\/*$/` is not a comment,
+and an assertion moved into a string is lost. C# `Assert.*` and `[Fact]` count.
 
 What it cannot see: these are pattern rules over text, not a parser or a test
 run. A test weakened by changing what it compares (`toBe(3)` to `toBe(4)`, or
