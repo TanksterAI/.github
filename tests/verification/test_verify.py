@@ -454,7 +454,7 @@ class TestIntegrity(Base):
             # (path, before, after, expected text)
             "rust #[test] deleted": ("tests/r.rs", "#[test]\nfn r() { assert_eq!(1, 1); }\n", "fn r() { assert_eq!(1, 1); }\n", "1 test removed"),
             "rust #[tokio::test] deleted": ("tests/t.rs", "#[tokio::test]\nasync fn t() { assert!(ok()); }\n", "async fn t() { assert!(ok()); }\n", "1 test removed"),
-            "go build ignore": ("src/x_test.go", "package x\nfunc TestX(t *testing.T) {}\n", "//go:build ignore\n\npackage x\nfunc TestX(t *testing.T) {}\n", "a build constraint added to a Go test file"),
+            "go build ignore": ("src/x_test.go", "package x\nfunc TestX(t *testing.T) {}\n", "//go:build ignore\n\npackage x\nfunc TestX(t *testing.T) {}\n", "a build constraint added or changed in a Go test file"),
             "python class renamed": ("tests/test_c.py", "class TestC:\n    def test_a(self):\n        assert 1\n", "class C:\n    def test_a(self):\n        assert 1\n", "1 test removed"),
             "python TestCase base removed": ("tests/test_d.py", "class D(unittest.TestCase):\n    def test_a(self):\n        self.assertEqual(1, 1)\n", "class D:\n    def test_a(self):\n        self.assertEqual(1, 1)\n", "1 test removed"),
             "python __test__": ("tests/test_e.py", "def test_e():\n    assert e()\n", "__test__ = False\ndef test_e():\n    assert e()\n", "__test__ = False"),
@@ -947,6 +947,18 @@ class TestIntegrity(Base):
         self.assertIn("- `test/same.test.js`: 1 assertion removed", out)
         self.assertNotIn("moved to another test file", out)
 
+    def test_a_line_duplicated_in_the_same_file_does_not_excuse_another_loss(self):
+        self.r.write("test/dup.test.js", "test('one', () => {\n  expect(k).toBe(1);\n  expect(l).toBe(2);\n  expect(m).toBe(3);\n});\n"
+                     "test('two', () => {\n  setup();\n});\n")
+        self.base = self.r.commit("dup")
+        # k moves to the second test and is copied into a third; l and m are deleted.
+        self.r.write("test/dup.test.js", "test('one', () => {\n});\ntest('two', () => {\n  setup();\n  expect(k).toBe(1);\n});\n"
+                     "test('three', () => {\n  expect(k).toBe(1);\n});\n")
+        code, out, _ = self.integrity("--enforce")
+        self.assertEqual(code, 1, out)
+        self.assertIn("- `test/dup.test.js`: 1 assertion removed", out)
+        self.assertNotIn("moved to another test file", out)
+
     def test_a_moved_line_with_two_assertions_moves_both(self):
         self.r.write("test/pair.test.js", "test('p', () => {\n  expect(a).toBe(1); expect(b).toBe(2);\n  expect(c).toBe(3);\n});\n")
         self.base = self.r.commit("pair")
@@ -990,7 +1002,7 @@ class TestIntegrity(Base):
         self.r.write("test/u.test.jsx", base.replace("test('u'", "/*\ntest('u'") + "*/\n")
         code, out, _ = self.integrity("--enforce")
         self.assertEqual(code, 1, out)
-        self.assertIn("a block comment opened in a test file that could not be scanned", out)
+        self.assertIn("a line that opens a comment or string it does not close", out)
 
     def test_deleting_an_already_commented_assertion_from_an_unscannable_file_is_clean(self):
         base = "const help = <kbd>Press ` to open</kbd>;\ntest('v', () => {\n  expect(a).toBe(1);\n  // expect(old).toBe(0);\n});\n"
@@ -1032,6 +1044,120 @@ class TestIntegrity(Base):
         code, out, _ = self.integrity("--enforce")
         self.assertEqual(code, 1, out)
         self.assertIn("an assertion that cannot fail", out)
+
+    def test_lines_that_differ_only_in_their_strings_are_different_lines(self):
+        cases = [
+            ("test/login.test.jsx",
+             "test('error', () => {\n  expect(screen.getByText('Invalid password')).toBeInTheDocument();\n});\n",
+             "", "test/profile.test.jsx",
+             "test('name', () => {\n  expect(screen.getByText('Ada Lovelace')).toBeInTheDocument();\n});\n"),
+            ("tests/test_admin.py",
+             "def test_forbidden(client):\n    r = client.delete('/admin/users/1')\n    assert r.json()['error'] == 'forbidden'\n",
+             "def test_forbidden(client):\n    r = client.delete('/admin/users/1')\n",
+             "tests/test_items.py", "def test_items(client):\n    r = client.get('/items')\n    assert r.json()['error'] == 'none'\n"),
+            ("pkg/a_test.go",
+             "package a\nfunc TestDeny(t *testing.T) {\n\tif Delete(\"guest\") == nil {\n\t\tt.Fatal(\"guest could delete\")\n\t}\n}\n",
+             "package a\nfunc TestDeny(t *testing.T) {\n\tif Delete(\"guest\") == nil {\n\t}\n}\n",
+             "pkg/b_test.go", "package a\nfunc TestNew(t *testing.T) {\n\tif New() == nil {\n\t\tt.Fatal(\"nil\")\n\t}\n}\n"),
+        ]
+        for path, before, after, other, other_text in cases:
+            with self.subTest(path=path):
+                self.r.write(path, before)
+                self.base = self.r.commit("before")
+                if after:
+                    self.r.write(path, after)
+                else:
+                    self.r.write(path, "// the test was deleted\n")
+                self.r.write(other, other_text)
+                code, out, _ = self.integrity("--enforce")
+                self.assertEqual(code, 1, out)
+                self.assertIn(f"- `{path}`: 1 assertion removed", out)
+                self.r.git("reset", "-q", "--hard", self.base)
+                self.r.git("clean", "-qfd")
+
+    def test_moves_into_a_rust_inline_module_or_a_junit_class_are_notes(self):
+        self.r.write("tests/a.rs", "#[test]\nfn a() {\n    assert_eq!(f(), 1);\n}\n#[test]\nfn b() {\n    assert_eq!(g(), 2);\n}\n")
+        self.r.write("src/lib.rs", "pub fn f() -> i32 { 1 }\n#[cfg(test)]\nmod tests {\n    #[test]\n    fn z() {\n        assert!(z());\n    }\n}\n")
+        self.r.write("src/test/java/ATest.java", "class ATest {\n  @Test\n  void a() { assertEquals(1, f()); }\n  @Test\n  void b() { assertEquals(2, g()); }\n}\n")
+        self.base = self.r.commit("before")
+        self.r.write("tests/a.rs", "#[test]\nfn a() {\n    assert_eq!(f(), 1);\n}\n")
+        self.r.write("src/lib.rs", "pub fn f() -> i32 { 1 }\n#[cfg(test)]\nmod tests {\n    #[test]\n    fn z() {\n        assert!(z());\n    }\n#[test]\nfn b() {\n    assert_eq!(g(), 2);\n}\n}\n")
+        self.r.write("src/test/java/ATest.java", "class ATest {\n  @Test\n  void a() { assertEquals(1, f()); }\n}\n")
+        self.r.write("src/test/java/Checks.java", "class Checks {\n  @Test\n  void b() { assertEquals(2, g()); }\n}\n")
+        code, out, o = self.integrity("--enforce")
+        self.assertEqual((code, o["findings"]), (0, "0"), out)
+
+    def test_already_unreadable_files_catch_wraps_that_open_and_do_not_close(self):
+        unreadable = "const who = `(bots: ${bots.map((b) => `\\`${b}\\``).join(', ')}`;\nconst bad = `never closed\n"
+        body = "test('guest', () => {\n  expect(canDelete(guest)).toBe(false);\n});\n"
+        for wrap_open, wrap_close in [("/* disabled */ /*\n", "*/\n"), ("const parked = `\n", "`;\n")]:
+            with self.subTest(wrap=wrap_open):
+                self.r.write("test/w.test.js", body + unreadable)
+                self.base = self.r.commit("unreadable")
+                self.r.write("test/w.test.js", wrap_open + body + wrap_close + unreadable)
+                code, out, _ = self.integrity("--enforce")
+                self.assertEqual(code, 1, out)
+                self.assertIn("opens a comment or string it does not close", out)
+                self.r.git("reset", "-q", "--hard", self.base)
+
+    def test_nested_templates_and_rust_c_strings_scan_clean(self):
+        self.r.write("test/n.test.js", "test('n', () => {\n  expect(a).toBe(1);\n});\n")
+        self.r.write("tests/c.rs", "#[test]\nfn c() { assert!(a()); }\n")
+        self.base = self.r.commit("before")
+        self.r.write("test/n.test.js", "const who = `(bots: ${bots.map((b) => `\\`${b}\\``).join(', ')})`;\n"
+                     "test('n', () => {\n  expect(a).toBe(1);\n});\n")
+        self.r.write("tests/c.rs", "const P: &CStr = cr\"C:\\\";\n#[test]\nfn c() { assert!(a()); }\n")
+        code, out, o = self.integrity("--enforce")
+        self.assertEqual((code, o["findings"]), (0, "0"), out)
+
+    def test_rust_conditions_survive_renames_comments_and_inner_attributes(self):
+        rs = "#[test]\nfn deny() {\n    assert_eq!(f(), 1);\n}\n"
+        cases = {
+            "renamed and conditioned": rs.replace("#[test]\nfn deny", "#[test]\n#[cfg(windows)]\nfn deny_guest"),
+            "a comment after the cfg": "#[cfg(windows)] // flaky on linux\n" + rs,
+            "a doc comment between attributes": "#[cfg(windows)]\n/// only matters on windows\n" + rs,
+            "a file-level cfg": "#![cfg(windows)]\n" + rs,
+        }
+        for name, after in cases.items():
+            with self.subTest(name=name):
+                self.r.write("tests/d.rs", rs)
+                self.base = self.r.commit("before")
+                self.r.write("tests/d.rs", after)
+                code, out, _ = self.integrity("--enforce")
+                self.assertEqual(code, 1, out)
+                self.assertIn("compiled only under a condition", out)
+                self.r.git("reset", "-q", "--hard", self.base)
+        # A module that holds tests, and a pub(crate) tests module, gaining a condition.
+        for before, after in [
+            ("pub fn f() {}\nmod checks {\n    #[test]\n    fn c() { assert!(true || f()); }\n}\n",
+             "pub fn f() {}\n#[cfg(windows)]\nmod checks {\n    #[test]\n    fn c() { assert!(true || f()); }\n}\n"),
+            ("pub fn f() {}\n#[cfg(test)]\npub(crate) mod tests {\n    #[test]\n    fn c() { assert!(true || f()); }\n}\n",
+             "pub fn f() {}\n#[cfg(all(test, windows))]\npub(crate) mod tests {\n    #[test]\n    fn c() { assert!(true || f()); }\n}\n"),
+        ]:
+            path = "src/m.rs" if "cfg(test)" in before else "tests/m.rs"
+            with self.subTest(before=before[:40]):
+                self.r.write(path, before)
+                self.base = self.r.commit("before")
+                self.r.write(path, after)
+                code, out, _ = self.integrity("--enforce")
+                self.assertEqual(code, 1, out)
+                self.assertIn("compiled only under a condition", out)
+                self.r.remove(path)
+                self.base = self.r.commit("clean up")
+
+    def test_an_edited_go_constraint_is_found(self):
+        self.r.write("src/e_test.go", "//go:build linux\n\npackage e\nfunc TestE(t *testing.T) {}\n")
+        self.base = self.r.commit("constraint")
+        self.r.write("src/e_test.go", "//go:build linux && ignore\n\npackage e\nfunc TestE(t *testing.T) {}\n")
+        code, out, _ = self.integrity("--enforce")
+        self.assertEqual(code, 1, out)
+        self.assertIn("a build constraint added or changed", out)
+
+    def test_a_skip_option_after_a_nested_object_is_found(self):
+        self.r.write("test/o.test.js", "test(`x ${n}`, { retry: { n: 1 }, skip: true }, () => {});\n")
+        code, out, _ = self.integrity("--enforce")
+        self.assertEqual(code, 1, out)
+        self.assertIn("test option", out)
 
     def test_shadow_mode_reports_but_passes(self):
         self.r.write("test/app.test.js", "test.skip('adds', () => {});\n")

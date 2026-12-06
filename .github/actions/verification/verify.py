@@ -314,7 +314,7 @@ SWITCHED_OFF = [
     (re.compile(TEST_FN + r"(?:\.\w+)*\.(?:skip|only|todo|fixme|failing|skipIf|runIf)\b"), "a test switched off or narrowed"),
     (re.compile(r"\.(?:skip|only|todo|fixme|failing)\s*\(\s*[\"'`]"), "a test switched off or narrowed"),
     (re.compile(r"(?:^|[^\w.$])(?:xit|xtest|xdescribe|xcontext|xsuite|xspecify|fit|fdescribe|fcontext|ftest)\s*[(.]"), "a test switched off or narrowed"),
-    (re.compile(TEST_FN + r"(?:\.\w+)*\s*\(\s*([\"'`])(?:\\.|(?!\1).)*\1\s*,\s*\{[^{}]*?\b(?:skip|only|todo)\s*:(?!\s*(?:false|0|undefined|null)\b)"), "a test switched off or narrowed (test option)"),
+    (re.compile(TEST_FN + r"(?:\.\w+)*\s*\(\s*([\"'`])(?:\\.|(?!\1).)*\1\s*,\s*\{(?:[^{}]|\{[^{}]*\})*?\b(?:skip|only|todo)\s*:(?!\s*(?:false|0|undefined|null)\b)"), "a test switched off or narrowed (test option)"),
     (re.compile(r"\bt\.(?:skip|todo)\s*\("), "a test switched off at run time"),
     (re.compile(r"\bmark\.(?:skip|skipif|xfail)\b|\bunittest\.(?:skip|skipIf|skipUnless|expectedFailure)\b"), "a test switched off or expected to fail"),
     (re.compile(r"^\s*@(?:skip|skipIf|skipUnless|expectedFailure|xfail)\b"), "a test switched off or expected to fail"),
@@ -353,12 +353,49 @@ ASSERTION = re.compile(
 C_LIKE = re.compile(r"\.(?:[cm]?[jt]sx?|go|rs|java|kts?|cs|swift|c|cc|cpp|h|hpp|php|scala|dart|groovy)$", re.IGNORECASE)
 HASH = re.compile(r"\.(?:py|pyi|rb|sh|bash|pl|r|ex|exs)$", re.IGNORECASE)
 RUST_CHAR = re.compile(r"'(?:\\.|\\u\{[0-9a-fA-F]+\}|[^\\'\n])'")
-RUST_RAW = re.compile(r'b?r(#*)"')
+RUST_RAW = re.compile(r'[bc]?r(#*)"')
 JS_FILE = re.compile(r"\.[cm]?[jt]sx?$", re.IGNORECASE)
 # Where a "/" starts a regular expression rather than a division: after one of
 # these, or at the start of a line, or after these keywords.
 JS_REGEX_AFTER = set("(,=:[!&|?{};+-*%<>~^")
 JS_REGEX_KEYWORDS = ("return", "typeof", "case", "do", "else", "in", "of", "void", "yield", "await")
+
+
+def js_template_end(text: str, i: int) -> tuple[int, bool]:
+    """The end of a JS/TS template literal starting at i (a backtick), and
+    whether it closes: ${...} may hold strings and templates of its own."""
+    n, j = len(text), i + 1
+    while j < n:
+        c = text[j]
+        if c == "\\":
+            j += 2
+            continue
+        if c == "`":
+            return j + 1, True
+        if text.startswith("${", j):
+            k, depth = j + 2, 1
+            while k < n and depth:
+                c = text[k]
+                if c == "`":
+                    k, ok = js_template_end(text, k)
+                    if not ok:
+                        return n, False
+                    continue
+                if c in "\"'":
+                    q, k = c, k + 1
+                    while k < n and text[k] not in (q, "\n"):
+                        k += 2 if text[k] == "\\" else 1
+                elif c == "{":
+                    depth += 1
+                elif c == "}":
+                    depth -= 1
+                k += 1
+            if depth:
+                return n, False
+            j = k
+            continue
+        j += 1
+    return n, False
 
 
 def scan(path: str, text: str) -> tuple[list[str], bool]:
@@ -453,7 +490,7 @@ def scan(path: str, text: str) -> tuple[list[str], bool]:
             continue
         if rust:
             m = RUST_RAW.match(text, i)
-            if m and (i == 0 or not (text[i - 1].isalnum() or text[i - 1] == "_")):
+            if m:
                 closing = '"' + m.group(1)
                 j = text.find(closing, m.end())
                 if j < 0:
@@ -477,6 +514,13 @@ def scan(path: str, text: str) -> tuple[list[str], bool]:
                 clean = False
             end = n if j < 0 else j + 1
             blank(i, end, "`", "`")
+            i = end
+            continue
+        if ch == "`" and js:
+            end, closed = js_template_end(text, i)
+            if not closed:
+                clean = False
+            blank(i, end, "`", "`" if closed else "")
             i = end
             continue
         if ch in "\"'`":
@@ -538,18 +582,20 @@ def collected(path: str) -> bool:
 # Rust #[cfg(...)] other than cfg(test) on a test or a tests module (or a
 # cfg that still names test but narrows it, like cfg(all(test, any()))).
 GO_CONSTRAINT = re.compile(r"^\s*//\s*(?:go:build|\+build)\b", re.MULTILINE)
-RUST_ITEM = re.compile(r"((?:#\[[^\]]*\]\s*)+)(?:pub(?:\([^)]*\))?\s+)?(?:async\s+)?(fn|mod)\s+(\w+)")
+RUST_ITEM = re.compile(r"((?:#\[[^\]]*\]\s*)*)(?:pub(?:\([^)]*\))?\s+)?(?:async\s+)?(fn|mod)\s+(\w+)")
+RUST_INNER_CFG = re.compile(r"#!\[\s*cfg\s*\(")
 RUST_CFG = re.compile(r"#\[\s*cfg\s*\(((?:[^\[\]]|\[[^\]]*\])*)\)\s*\]")
 
 
 def rust_test_conditions(text: str) -> dict[str, set[str]]:
-    """Each test function or tests module, by kind and name, and the cfg
-    conditions on it other than plain cfg(test)."""
+    """Each test function and each module (a module can hold tests), by kind
+    and name, and the cfg conditions on it other than plain cfg(test). Pass
+    code with comments removed (code_only), so a comment or a doc comment
+    between attributes changes nothing."""
     out: dict[str, set[str]] = {}
     for m in RUST_ITEM.finditer(text):
         attrs, kind, name = m.group(1), m.group(2), m.group(3)
-        is_test = (kind == "fn" and re.search(r"#\[\s*(?:\w+::)*test\b", attrs)) or (kind == "mod" and "cfg" in attrs and "test" in attrs)
-        if not is_test:
+        if kind == "fn" and not re.search(r"#\[\s*(?:\w+::)*test\b", attrs):
             continue
         conds = {re.sub(r"\s+", "", c) for c in RUST_CFG.findall(attrs)} - {"test"}
         out[f"{kind} {name}"] = conds
@@ -558,11 +604,33 @@ def rust_test_conditions(text: str) -> dict[str, set[str]]:
 
 
 
-BLOCK_OPEN = re.compile(r"/\*")
-
-
 def _norm(line: str) -> str:
     return re.sub(r"\s+", " ", line).strip().rstrip(";,")
+
+
+def runs_tests(path: str, text: str) -> bool:
+    """Whether a test file that lands moved tests is one its runner runs: a
+    collected name, a Rust file with a #[cfg(test)] module, or a JVM test
+    source with @Test."""
+    if collected(path):
+        return True
+    if path.endswith(".rs") and RUST_INLINE_TESTS.search(text):
+        return True
+    return is_test(path) and path.endswith((".java", ".kt")) and "@Test" in text
+
+
+def live_test_lines(path: str, text: str) -> dict[str, int]:
+    """The file's lines that hold a live assertion or test definition, by
+    their raw normalised text: the scan only decides what is live, so lines
+    that differ only inside their strings stay different."""
+    raw = text.splitlines()
+    code = code_only(path, text)
+    out: dict[str, int] = {}
+    for r, c in zip(raw, code):
+        if any(tally([c])):
+            key = _norm(r)
+            out[key] = out.get(key, 0) + 1
+    return out
 
 
 def test_integrity(chs: list[Change], diff_of, content_of) -> Report:
@@ -608,16 +676,11 @@ def test_integrity(chs: list[Change], diff_of, content_of) -> Report:
             rep.findings.append((ch.path, what))
             continue
         removed, added = diff_of(ch)
-        if collected(ch.path) and after is not None:
-            fresh: dict[str, int] = {}
-            for line in code_only(ch.path, after):
-                key = _norm(line)
-                if key:
-                    fresh[key] = fresh.get(key, 0) + 1
-            for line in code_only(old_path, before) if before is not None else []:
-                key = _norm(line)
+        if after is not None and runs_tests(ch.path, after):
+            fresh = live_test_lines(ch.path, after)
+            for key, k in (live_test_lines(old_path, before) if before is not None else {}).items():
                 if fresh.get(key):
-                    fresh[key] -= 1
+                    fresh[key] = max(0, fresh[key] - k)
             landed[ch.path] = fresh
         existed = ch.status != "A"
         seen = set()
@@ -638,15 +701,23 @@ def test_integrity(chs: list[Change], diff_of, content_of) -> Report:
         if before is None:  # a new file: nothing to lose, and it may be conditional from the start
             continue
         # Conditions on tests that already existed (a new test may be conditional from the start).
-        if ch.path.endswith("_test.go") and len(GO_CONSTRAINT.findall(after or "")) > len(GO_CONSTRAINT.findall(before)):
-            line = next((x for x in added if GO_CONSTRAINT.search(x)), "//go:build")
-            once("a build constraint added to a Go test file (it runs only where the constraint holds)", line)
+        if ch.path.endswith("_test.go"):
+            old_c = {re.sub(r"\s+", " ", x.strip()) for x in before.splitlines() if GO_CONSTRAINT.match(x)}
+            new_c = [x for x in (after or "").splitlines() if GO_CONSTRAINT.match(x) and re.sub(r"\s+", " ", x.strip()) not in old_c]
+            if new_c:
+                once("a build constraint added or changed in a Go test file (it runs only where the constraint holds)", new_c[0])
         if ch.path.endswith(".rs"):
-            was, now = rust_test_conditions(before), rust_test_conditions(after or "")
+            code0 = "\n".join(code_only(old_path, before))
+            code1 = "\n".join(code_only(ch.path, after or ""))
+            was, now = rust_test_conditions(code0), rust_test_conditions(code1)
+            gone_tests = {k for k in was if k.startswith("fn ")} - set(now)
             for item, conds in now.items():
                 if item in was and conds - was[item]:
                     once("a Rust test compiled only under a condition", f"{item}: #[cfg({', '.join(sorted(conds - was[item]))})]")
-                    break
+                if item not in was and conds and item.startswith("fn ") and gone_tests:
+                    once("a Rust test renamed and compiled only under a condition", f"{item}: #[cfg({', '.join(sorted(conds))})]")
+            if len(RUST_INNER_CFG.findall(code1)) > len(RUST_INNER_CFG.findall(code0)):
+                once("a whole Rust test file compiled only under a condition", next((x for x in added if "#![" in x), "#![cfg(...)]"))
         lines0, ok0 = scan(old_path, before)
         lines1, ok1 = scan(ch.path, after or "")
         if ok0 and ok1:
@@ -664,9 +735,9 @@ def test_integrity(chs: list[Change], diff_of, content_of) -> Report:
             ar, dr = tally([x for line in removed for x in code_only(old_path, line)])
             aa, da = tally([x for line in added for x in code_only(ch.path, line)])
             lost, gone = max(0, ar - aa), max(0, dr - da)
-            opened = next((x for x in added if BLOCK_OPEN.search(x) and "*/" not in x.split("/*", 1)[1]), None)
+            opened = next((x for x in added if not scan(ch.path, x)[1]), None)
             if opened is not None:
-                once("a block comment opened in a test file that could not be scanned", opened)
+                once("a line that opens a comment or string it does not close, in a test file that could not be scanned", opened)
         if lost or gone:
             pending.append((ch.path, old_path, lost, gone, removed))
     for path, old_path, lost, gone, removed in pending:
@@ -678,11 +749,10 @@ def test_integrity(chs: list[Change], diff_of, content_of) -> Report:
                         elsewhere[key] = elsewhere.get(key, 0) + n
         moved_a = moved_d = 0
         for line in removed:
-            live = code_only(old_path, line)
-            key = _norm(live[0]) if live else ""
+            key = _norm(line)
             if not key or not elsewhere.get(key):
                 continue
-            a, d = tally(live)
+            a, d = tally(code_only(old_path, line))
             elsewhere[key] -= 1
             moved_a += a
             moved_d += d
