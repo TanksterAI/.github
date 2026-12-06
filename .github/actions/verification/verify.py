@@ -1,43 +1,48 @@
 #!/usr/bin/env python3
 """Verification checks for a pull request, from git alone: no model, no network.
 
-Two checks, each a pure function of the diff between the base and the head:
+Two checks, each a pure function of the diff between the merge base of the
+base and the head, and the head:
 
 risk-tier
     A pull request is high risk when it touches a path that decides what the
-    code is allowed to do or how it is checked: authentication and
-    permissions, secrets, CI and agent configuration, dependencies, database
-    migrations and schemas, architecture decisions, and any existing test,
-    snapshot or fixture. The tier comes from the paths alone, by rules in this
-    file and in the repository's own policy file, so the agent that wrote the
-    change cannot set its own scrutiny. A model, or a person, may only ever
-    raise a tier (``--raise-to high``), never lower it.
+    code is allowed to do or how it is checked: authentication, permissions
+    and secrets; CI, agent and test-runner configuration; dependencies;
+    deployment and infrastructure; database migrations and schemas;
+    architecture decisions; the verification policy itself; and any existing
+    test, snapshot or fixture, or any conftest. The tier comes from the paths
+    alone, by the rules in this file and the repository's policy read from the
+    BASE commit, so neither the author of a change nor the change itself can
+    set its scrutiny. A reviewer may only ever raise a tier
+    (``--raise-to high``), never lower it.
 
 test-integrity
-    Tests are never weakened to make a change pass. It finds, in the lines a
-    pull request adds or removes:
+    Tests are never weakened to make a change pass. It finds, in what a pull
+    request adds or removes:
       - a test switched off or narrowed (skip, only, todo, xfail, ignore,
-        x/f-prefixed blocks, node:test skip/only options);
-      - assertions removed from an existing test file without as many added;
-      - an existing test file deleted;
+        skipIf/runIf, x/f-prefixed blocks, pytestmark, SkipTest, @Disabled...);
+      - test definitions or assertions removed without as many added;
+      - assertions that cannot fail added (assert True, expect(true)...);
+      - an early return, or a block comment opened, in an existing test file;
+      - an existing test file deleted, or moved where it is no longer a test;
       - an existing snapshot, fixture or golden file changed or deleted (an
         agent can regenerate a snapshot to match broken output without
         touching any test).
 
 Shadow mode (the default) reports and exits 0. ``--enforce`` exits 1 when
 test-integrity finds anything; risk-tier never fails a run on its own, it
-reports the tier for a person or a ruleset to act on.
+reports the tier for a person or a ruleset to act on. A git error (a shallow
+clone, a missing commit) exits 2 with git's own message.
 
-Policy file (optional, JSON, in the repository being checked):
+Policy file (optional, JSON, read from the base commit):
     {"high": ["glob", ...], "not_high": ["glob", ...]}
 ``high`` adds paths to the high-risk rules. ``not_high`` can only exempt a
-path from the general-name rules (auth, token, secret...) where a repository
-has, say, a ``docs/auth.md``: it never exempts tests, CI, agent config,
-dependencies, migrations or decisions, so a repository cannot use it to
-switch the core rules off.
+path from the general name rules (auth, token, policy...) where a repository
+has, say, a ``docs/auth.md``: it never exempts the core rules. A glob without
+"/" matches the file name anywhere; one with "/" matches the whole path.
 
 Usage:
-    verify.py risk-tier --base SHA --head SHA [--policy FILE] [--raise-to high]
+    verify.py risk-tier --base SHA --head SHA [--raise-to high]
     verify.py test-integrity --base SHA --head SHA [--enforce]
 Writes a Markdown summary to $GITHUB_STEP_SUMMARY and `tier=` / `findings=` to
 $GITHUB_OUTPUT when those are set, and annotations to stdout.
@@ -56,62 +61,94 @@ import subprocess
 import sys
 from dataclasses import dataclass, field
 
+POLICY_PATH = ".github/verification.json"
+
 # --- paths ------------------------------------------------------------------
 
+DOC_EXT = re.compile(r"\.(md|mdx|rst|txt|adoc)$", re.IGNORECASE)
 TEST_PATH = re.compile(
-    r"(^|/)(tests?|__tests__|spec|specs|e2e)/"
-    r"|(^|/)[^/]*\.(test|spec)\.[^/]+$"
-    r"|(^|/)test_[^/]*\.py$|(^|/)[^/]*_test\.(py|go)$"
+    r"(^|/)(tests?|__tests__|spec|specs|e2e|cypress)/"
+    r"|(^|/)[^/]*\.(test|spec|e2e-spec|cy)\.[^/]+$"
+    r"|(^|/)test_[^/]*\.py$|(^|/)[^/]*_test\.(py|go)$|(^|/)tests\.py$"
     r"|(^|/)conftest\.py$",
-    re.I,
+    re.IGNORECASE,
 )
 # Expected outputs a test compares against: changing one changes what "pass" means.
 EXPECTED_OUTPUT_PATH = re.compile(
     r"(^|/)(__snapshots__|snapshots?|fixtures?|golden|goldens|testdata|expected)/"
     r"|\.snap$|\.golden$",
-    re.I,
+    re.IGNORECASE,
 )
+CONFTEST = re.compile(r"(^|/)conftest\.py$")
+
+
+def is_test(path: str) -> bool:
+    return bool(TEST_PATH.search(path)) and not DOC_EXT.search(path)
+
+
+def is_expected(path: str) -> bool:
+    return bool(EXPECTED_OUTPUT_PATH.search(path))
+
 
 # Core rules: a repository's policy can add to these, never take them away.
 CORE_HIGH = [
-    ("CI configuration", [".github/workflows/*", ".github/actions/*", ".gitlab-ci.yml", ".circleci/*", "Jenkinsfile",
-                          ".buildkite/*", "cloudbuild*.y*ml", ".pre-commit-config.yaml"]),
-    ("agent configuration", ["CLAUDE.md", "*/CLAUDE.md", "AGENTS.md", "*/AGENTS.md", ".claude/*", ".cursor/*",
-                             ".cursorrules", ".coderabbit.yaml", ".coderabbit.yml", ".github/copilot-instructions.md",
-                             "renovate.json", ".github/renovate.json", ".github/dependabot.yml", "CODEOWNERS",
-                             ".github/CODEOWNERS", "settings.yml", ".github/settings.yml"]),
-    ("dependencies", ["package.json", "*/package.json", "package-lock.json", "*/package-lock.json", "pnpm-lock.yaml",
-                      "*/pnpm-lock.yaml", "yarn.lock", "*/yarn.lock", "bun.lock", "bun.lockb", "pyproject.toml",
-                      "*/pyproject.toml", "uv.lock", "poetry.lock", "requirements*.txt", "*/requirements*.txt",
-                      "Pipfile", "Pipfile.lock", "Cargo.toml", "*/Cargo.toml", "Cargo.lock", "go.mod", "go.sum",
-                      "Gemfile", "Gemfile.lock", ".nvmrc", ".node-version", ".python-version", ".tool-versions"]),
-    ("deployment and infrastructure", ["Dockerfile", "*/Dockerfile", "Dockerfile.*", "*/Dockerfile.*",
-                                       "docker-compose*.y*ml", "*/docker-compose*.y*ml", "compose*.y*ml",
-                                       "wrangler.toml", "*/wrangler.toml", "wrangler.json", "*/wrangler.json",
-                                       "wrangler.jsonc", "*/wrangler.jsonc", "*.tf", "*.tfvars", "deploy/*",
-                                       "infra/*", "k8s/*", "helm/*"]),
-    ("database migrations and schemas", ["*/migrations/*", "migrations/*", "*.sql", "*schema.prisma",
-                                         "*/schema.*", "schema.*", "alembic/*", "*/alembic/*"]),
+    ("the verification policy", [POLICY_PATH]),
+    ("CI configuration", [".github/workflows/*", ".github/actions/*", "action.yml", "action.yaml",
+                          ".gitlab-ci.yml", ".circleci/*", "Jenkinsfile", ".buildkite/*", "cloudbuild*.y*ml",
+                          ".pre-commit-config.yaml", ".husky/*", "lefthook.y*ml", "Makefile", "Taskfile.y*ml",
+                          "justfile"]),
+    ("agent configuration", ["CLAUDE.md", "AGENTS.md", ".claude/*", "*/.claude/*", ".cursor/*", ".cursorrules",
+                             ".mcp.json", "mcp.json", ".coderabbit.y*ml", ".github/copilot-instructions.md",
+                             "renovate.json", "renovate.json5", ".renovaterc*", ".github/dependabot.yml",
+                             "CODEOWNERS", "settings.yml"]),
+    ("test-runner configuration", ["vitest.config.*", "vitest.workspace.*", "vite.config.*", "jest.config.*",
+                                   "jest.setup.*", "playwright.config.*", "cypress.config.*", ".mocharc*",
+                                   "karma.conf.*", "pytest.ini", "tox.ini", "setup.cfg", "noxfile.py",
+                                   ".nycrc*", "codecov.y*ml", ".coveragerc", "phpunit.xml*"]),
+    ("dependencies", ["package.json", "package-lock.json", "pnpm-lock.yaml", "pnpm-workspace.yaml", "yarn.lock",
+                      "bun.lock", "bun.lockb", ".npmrc", ".yarnrc*", "pyproject.toml", "uv.lock", "poetry.lock",
+                      "requirements*.txt", "Pipfile", "Pipfile.lock", "Cargo.toml", "Cargo.lock", "go.mod", "go.sum",
+                      "Gemfile", "Gemfile.lock", "composer.json", "composer.lock", ".nvmrc", ".node-version",
+                      ".python-version", ".tool-versions", "rust-toolchain*"]),
+    ("deployment and infrastructure", ["Dockerfile", "Dockerfile.*", "*.dockerfile", "docker-compose*.y*ml",
+                                       "compose*.y*ml", "wrangler.toml", "wrangler.json", "wrangler.jsonc", "*.tf",
+                                       "*.tfvars", "deploy/*", "*/deploy/*", "infra/*", "k8s/*", "helm/*",
+                                       "fly.toml", "vercel.json", "netlify.toml", "Procfile"]),
+    ("secrets", [".env", ".env.*", "*.env", ".dev.vars*", "*.pem", "*.key", "*.p12", "*.pfx", "*secret*",
+                 "*credential*"]),
+    ("database migrations and schemas", ["migrations/*", "*/migrations/*", "*.sql", "*.prisma", "schema.*",
+                                         "*/schema.*", "alembic/*", "*/alembic/*"]),
     ("architecture decisions", ["docs/adr/*", "*/docs/adr/*", "adr/*", "docs/decisions/*"]),
 ]
 
-# Names that usually decide who may do what. Repositories may exempt false hits.
-NAME_HIGH = ("authentication, permissions or secrets", re.compile(
-    r"(^|[/_.-])(auth|authn|authz|oauth|oidc|saml|sso|login|session|permissions?|rbac|acl|polic(y|ies)|"
-    r"guard|gates?|approvals?|crypto|signer|signing|signature|secrets?|credentials?|token|passkeys?|webauthn|"
-    r"keymaster|middleware)([/_.-]|$)",
-    re.I,
-))
+# Names that usually decide who may do what. Strong stems match anywhere
+# (AuthService.ts, useAuth.ts, authentication.py, oauth2.ts, password.ts);
+# common words need a separator around them. Repositories may exempt false hits.
+NAME_LABEL = "authentication, permissions or secrets"
+NAME_STRONG = re.compile(
+    r"auth|passw(or)?d|jwt|oidc|saml|credential|secret|permission|rbac|webauthn|passkey|keymaster|"
+    r"crypto|signer|login|logout|signin|signup|csrf",
+    re.IGNORECASE,
+)
+NAME_WORD = re.compile(
+    r"(^|[/_.-])(acl|sso|cors|tokens?|polic(y|ies)|guards?|gates?|approvals?|signing|signatures?|"
+    r"middleware|sandbox)([/_.-]|$)",
+    re.IGNORECASE,
+)
 
 
-def _match(path: str, globs: list[str]) -> bool:
-    # fnmatch's * crosses "/", so "dir/*" covers everything under dir.
-    return any(fnmatch.fnmatchcase(path, g) or fnmatch.fnmatchcase(path.lower(), g.lower()) for g in globs)
+def _glob_hit(path: str, globs: list[str]) -> bool:
+    name = path.rsplit("/", 1)[-1]
+    for g in globs:
+        target = path if "/" in g else name
+        if fnmatch.fnmatchcase(target, g) or fnmatch.fnmatchcase(target.lower(), g.lower()):
+            return True
+    return False
 
 
 @dataclass
 class Change:
-    status: str  # A, M, D, R (renames carry the old path)
+    status: str  # A, M, D, T, R, C (renames and copies carry the old path)
     path: str
     old_path: str | None = None
 
@@ -126,9 +163,19 @@ class Report:
 
 # --- git ----------------------------------------------------------------------
 
-def git(*args: str) -> str:
-    out = subprocess.run(["git", *args], check=True, capture_output=True, text=True, encoding="utf-8", errors="replace")
-    return out.stdout
+class GitError(Exception):
+    pass
+
+
+def git(*args: str, ok_missing: bool = False) -> str | None:
+    # Literal pathspecs: a file named "test/[ab].test.js" is that file, not a pattern.
+    p = subprocess.run(["git", "--literal-pathspecs", *args], capture_output=True, text=True, check=False,
+                       encoding="utf-8", errors="replace")
+    if p.returncode != 0:
+        if ok_missing:
+            return None
+        raise GitError(f"git {' '.join(args[:3])} failed: {(p.stderr or p.stdout).strip() or p.returncode}")
+    return p.stdout
 
 
 def changes(base: str, head: str) -> list[Change]:
@@ -148,36 +195,47 @@ def changes(base: str, head: str) -> list[Change]:
     return result
 
 
-def hunks(base: str, head: str, path: str) -> tuple[list[str], list[str]]:
-    """Lines removed and added in one file (no context)."""
-    out = git("diff", "-U0", "--no-color", "-M", f"{base}...{head}", "--", path)
+def hunks(base: str, head: str, change: Change) -> tuple[list[str], list[str]]:
+    """Lines removed and added in one file; a rename is compared with its old path."""
+    paths = [change.old_path, change.path] if change.old_path else [change.path]
+    out = git("diff", "-U0", "--no-color", "-M", f"{base}...{head}", "--", *paths)
     removed, added = [], []
+    in_hunk = False
     for line in out.splitlines():
-        if line.startswith(("+++", "---")):
-            continue
-        if line.startswith("+"):
+        if line.startswith("diff --git "):
+            in_hunk = False
+        elif line.startswith("@@"):
+            in_hunk = True
+        elif in_hunk and line.startswith("+"):
             added.append(line[1:])
-        elif line.startswith("-"):
+        elif in_hunk and line.startswith("-"):
             removed.append(line[1:])
     return removed, added
 
 
+def policy_at(base: str) -> str | None:
+    """The policy file as the base commit has it: never the pull request's copy."""
+    return git("show", f"{base}:{POLICY_PATH}", ok_missing=True)
+
+
 # --- risk tier -----------------------------------------------------------------
 
-def load_policy(path: str | None) -> dict:
-    if not path or not os.path.isfile(path):
+def load_policy(text: str | None, where: str) -> dict:
+    if text is None:
         return {"high": [], "not_high": []}
-    with open(path, encoding="utf-8") as f:
-        data = json.load(f)
+    try:
+        data = json.loads(text)
+    except json.JSONDecodeError as e:
+        raise SystemExit(f"policy file {where}: not JSON ({e})")
     if not isinstance(data, dict):
-        raise SystemExit(f"policy file {path}: must be a JSON object")
+        raise SystemExit(f"policy file {where}: must be a JSON object")
     unknown = set(data) - {"high", "not_high"}
     if unknown:
-        raise SystemExit(f"policy file {path}: unknown keys {sorted(unknown)}")
+        raise SystemExit(f"policy file {where}: unknown keys {sorted(unknown)}")
     for key in ("high", "not_high"):
         value = data.get(key, [])
         if not isinstance(value, list) or not all(isinstance(g, str) and g for g in value):
-            raise SystemExit(f"policy file {path}: {key} must be a list of non-empty glob strings")
+            raise SystemExit(f"policy file {where}: {key} must be a list of non-empty glob strings")
         data[key] = value
     return data
 
@@ -185,18 +243,22 @@ def load_policy(path: str | None) -> dict:
 def why_high(change: Change, policy: dict) -> str | None:
     paths = [change.path] + ([change.old_path] if change.old_path else [])
     for path in paths:
-        existing = change.status != "A" or path == change.old_path
-        if TEST_PATH.search(path) and existing:
-            return "changes an existing test" if change.status != "D" else "deletes a test"
-        if EXPECTED_OUTPUT_PATH.search(path) and existing:
+        # A path this change creates is new; anything else (the old side of a
+        # rename, a modified or deleted file) existed before.
+        new = change.status == "A" or (change.status in "RC" and path == change.path)
+        if CONFTEST.search(path):
+            return "adds or changes a conftest, which can change how every test runs"
+        if is_test(path) and not new:
+            return "deletes a test" if change.status == "D" else "changes an existing test"
+        if is_expected(path) and not new:
             return "changes an existing snapshot or fixture"
         for label, globs in CORE_HIGH:
-            if _match(path, globs):
+            if _glob_hit(path, globs):
                 return label
-        if _match(path, policy.get("high", [])):
+        if _glob_hit(path, policy.get("high", [])):
             return "the repository's policy"
-        if NAME_HIGH[1].search(path) and not _match(path, policy.get("not_high", [])):
-            return NAME_HIGH[0]
+        if (NAME_STRONG.search(path) or NAME_WORD.search(path)) and not _glob_hit(path, policy.get("not_high", [])):
+            return NAME_LABEL
     return None
 
 
@@ -217,16 +279,27 @@ def risk_tier(chs: list[Change], policy: dict, raise_to: str | None = None) -> R
 # --- test integrity -------------------------------------------------------------
 
 SWITCHED_OFF = [
-    (re.compile(r"\b(it|test|describe|suite|context|bench)\.(skip|only|todo|fixme|failing)\b"), "a test switched off or narrowed"),
-    (re.compile(r"(^|[^\w.])(xit|xtest|xdescribe|xcontext|fit|fdescribe|fcontext)\s*\("), "a test switched off or narrowed"),
-    (re.compile(r"\b(skip|only|todo)\s*:\s*(true|['\"`])"), "a test switched off or narrowed (node:test option)"),
+    (re.compile(r"\.(skip|only|todo|fixme|failing|skipIf|runIf)\b\s*[(.`]"), "a test switched off or narrowed"),
+    (re.compile(r"(^|[^\w.$])(xit|xtest|xdescribe|xcontext|xsuite|fit|fdescribe|fcontext|ftest)\s*[(.]"), "a test switched off or narrowed"),
+    (re.compile(r"\b(skip|only|todo)\s*:"), "a test switched off or narrowed (test option)"),
     (re.compile(r"\bt\.(skip|todo)\s*\("), "a test switched off at run time"),
-    (re.compile(r"@(pytest\.mark\.(skip|skipif|xfail)|unittest\.(skip|skipIf|skipUnless|expectedFailure))\b"), "a test switched off or expected to fail"),
-    (re.compile(r"\b(pytest\.(skip|xfail)|self\.skipTest)\s*\("), "a test switched off at run time"),
-    (re.compile(r"#\[\s*ignore\b"), "a Rust test ignored"),
+    (re.compile(r"\bmark\.(skip|skipif|xfail)\b|\bunittest\.(skip|skipIf|skipUnless|expectedFailure)\b|@expectedFailure\b"), "a test switched off or expected to fail"),
+    (re.compile(r"^\s*pytestmark\s*="), "a whole module's tests marked (pytestmark)"),
+    (re.compile(r"\b(pytest\.(skip|xfail)|self\.skipTest)\s*\(|\braise\s+(unittest\.)?SkipTest\b"), "a test switched off at run time"),
+    (re.compile(r"#\[\s*(ignore\b|cfg_attr\s*\(.*\bignore\b)"), "a Rust test ignored"),
     (re.compile(r"\bt\.(Skip|SkipNow|Skipf)\s*\("), "a Go test skipped"),
+    (re.compile(r"@(Disabled|Ignore)\b"), "a JVM test disabled"),
 ]
-
+CANNOT_FAIL = re.compile(
+    r"\bassert\s+(True|1)\b|\bassert(\.ok)?\s*\(\s*(true|1)\s*\)"
+    r"|expect\s*\(\s*(true|1)\s*\)\s*\.\s*(toBe|toEqual|toBeTruthy)"
+    r"|\bassertTrue\s*\(\s*(True|true)\s*\)|\bassert!\s*\(\s*true\s*\)"
+)
+EARLY_RETURN = re.compile(r"^\s*return\s*;?\s*$")
+BLOCK_COMMENT_OPEN = re.compile(r"^\s*(/\*|\"\"\"|''')\s*$")
+TEST_DEF = re.compile(
+    r"^\s*(async\s+)?def\s+test\w*\s*\(|\b(it|test|bench)\s*(\.\w+)*\s*\(\s*[\"'`]|^\s*func\s+Test\w*\s*\(|#\[\s*test\s*\]"
+)
 ASSERTION = re.compile(
     r"\b(assert\w*|expect|should|t\.(Error|Errorf|Fatal|Fatalf|Fail)|require\.\w+|"
     r"self\.assert\w*|assert_eq!|assert_ne!|assert!|debug_assert\w*!)\s*[(!.]"
@@ -234,42 +307,72 @@ ASSERTION = re.compile(
 )
 
 
-def _count_assertions(lines: list[str]) -> int:
-    return sum(len(ASSERTION.findall(line)) for line in lines if not line.lstrip().startswith(("//", "#")))
+def _count(pattern: re.Pattern, lines: list[str]) -> int:
+    return sum(len(pattern.findall(line)) for line in lines if not line.lstrip().startswith(("//", "#", "*")))
 
 
 def test_integrity(chs: list[Change], diff_of) -> Report:
     rep = Report("test-integrity")
     for ch in chs:
-        is_test = bool(TEST_PATH.search(ch.path) or (ch.old_path and TEST_PATH.search(ch.old_path)))
-        is_expected = bool(EXPECTED_OUTPUT_PATH.search(ch.path) or (ch.old_path and EXPECTED_OUTPUT_PATH.search(ch.old_path)))
-        if is_expected and ch.status != "A":
+        was_test = bool(ch.old_path and is_test(ch.old_path))
+        now_test = is_test(ch.path)
+        if was_test and not now_test:
+            rep.findings.append((ch.path, f"a test was moved where it is no longer run as one (from {ch.old_path!r})"))
+            continue
+        if (is_expected(ch.path) or (ch.old_path and is_expected(ch.old_path))) and ch.status != "A":
             what = "deleted" if ch.status == "D" else "changed"
             rep.findings.append((ch.path, f"an existing snapshot or fixture was {what}: check it was not regenerated to match broken output"))
             continue
-        if not is_test:
+        if not now_test:
             continue
         if ch.status == "D":
             rep.findings.append((ch.path, "an existing test file was deleted"))
             continue
-        removed, added = diff_of(ch.path)
+        removed, added = diff_of(ch)
+        existed = ch.status != "A"
         seen = set()
+
+        def once(what: str, line: str, seen: set = seen, path: str = ch.path) -> None:
+            if what not in seen:
+                seen.add(what)
+                rep.findings.append((path, f"{what}: {line.strip()[:120]!r}"))
+
         for line in added:
             for pattern, what in SWITCHED_OFF:
-                if pattern.search(line) and what not in seen:
-                    seen.add(what)
-                    rep.findings.append((ch.path, f"{what}: `{line.strip()[:120]}`"))
-        if ch.status != "A":
-            lost = _count_assertions(removed) - _count_assertions(added)
+                if pattern.search(line):
+                    once(what, line)
+            if CANNOT_FAIL.search(line):
+                once("an assertion that cannot fail", line)
+            if existed and EARLY_RETURN.search(line):
+                once("an early return added to a test file", line)
+            if existed and BLOCK_COMMENT_OPEN.search(line):
+                once("a block comment opened in a test file", line)
+        if existed:
+            lost = _count(ASSERTION, removed) - _count(ASSERTION, added)
             if lost > 0:
                 rep.findings.append((ch.path, f"{lost} assertion{'s' if lost != 1 else ''} removed and not replaced"))
+            gone = _count(TEST_DEF, removed) - _count(TEST_DEF, added)
+            if gone > 0:
+                rep.findings.append((ch.path, f"{gone} test{'s' if gone != 1 else ''} removed or no longer collected"))
     return rep
 
 
 # --- output --------------------------------------------------------------------
 
-def _escape(text: str) -> str:
+def _prop(text: str) -> str:
+    """An annotation property value (file=, title=)."""
+    return (text.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+            .replace(":", "%3A").replace(",", "%2C"))
+
+
+def _msg(text: str) -> str:
+    """An annotation message."""
     return text.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+
+
+def _md(text: str) -> str:
+    """Text for one Markdown list item: no code-span breakout, no new lines, no tables."""
+    return text.replace("`", "'").replace("\r", " ").replace("\n", " ").replace("|", "\\|")
 
 
 def emit(rep: Report, enforce: bool) -> int:
@@ -280,20 +383,20 @@ def emit(rep: Report, enforce: bool) -> int:
             lines.append("")
             lines.append("High because the pull request touches:")
             for path, why in rep.reasons:
-                lines.append(f"- `{path}`: {why}")
-                print(f"::notice file={_escape(path)},title=High risk::{_escape(why)}")
+                lines.append(f"- `{_md(path)}`: {_md(why)}")
+                print(f"::notice file={_prop(path)},title=High risk::{_msg(why)}")
         else:
             lines.append("")
             lines.append("No file matched a high-risk rule.")
         lines.append("")
-        lines.append("_Set from the paths alone. A reviewer may raise it, never lower it._")
+        lines.append("_Set from the paths alone, with the policy read from the base commit. A reviewer may raise it, never lower it._")
     else:
         mode = "enforced" if enforce else "shadow (reported, not blocking)"
         lines.append(f"### Test integrity: {'clean' if not rep.findings else f'{len(rep.findings)} finding(s)'} ({mode})")
         level = "error" if enforce else "warning"
         for path, what in rep.findings:
-            lines.append(f"- `{path}`: {what}")
-            print(f"::{level} file={_escape(path)},title=Test integrity::{_escape(what)}")
+            lines.append(f"- `{_md(path)}`: {_md(what)}")
+            print(f"::{level} file={_prop(path)},title=Test integrity::{_msg(what)}")
     text = "\n".join(lines) + "\n"
     print(text)
     summary = os.environ.get("GITHUB_STEP_SUMMARY")
@@ -314,15 +417,20 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("check", choices=["risk-tier", "test-integrity"])
     ap.add_argument("--base", required=True)
     ap.add_argument("--head", required=True)
-    ap.add_argument("--policy", default=".github/verification.json")
     ap.add_argument("--raise-to", choices=["high"], default=None)
     ap.add_argument("--enforce", action="store_true")
     args = ap.parse_args(argv)
-    chs = changes(args.base, args.head)
-    if args.check == "risk-tier":
-        rep = risk_tier(chs, load_policy(args.policy), args.raise_to)
-    else:
-        rep = test_integrity(chs, lambda p: hunks(args.base, args.head, p))
+    try:
+        chs = changes(args.base, args.head)
+        if args.check == "risk-tier":
+            where = f"{args.base[:12]}:{POLICY_PATH}"
+            rep = risk_tier(chs, load_policy(policy_at(args.base), where), args.raise_to)
+        else:
+            rep = test_integrity(chs, lambda ch: hunks(args.base, args.head, ch))
+    except GitError as e:
+        print(f"::error title=Verification could not read the diff::{_msg(str(e))} "
+              "(check out with fetch-depth: 0 so the base and the merge base are present)")
+        return 2
     return emit(rep, args.enforce)
 
 

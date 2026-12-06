@@ -5,7 +5,9 @@ description: >-
   (tests switched off, assertions removed, test files deleted, snapshots or
   fixtures changed). Shadow by default: it reports and passes. With enforce
   true, test-integrity findings fail the step; the risk tier never fails it
-  and is left to a person or a ruleset to act on.
+  and is left to a person or a ruleset to act on. The repository's policy
+  (.github/verification.json) is always read from the base commit, so a pull
+  request cannot change the rules it is judged by.
   Needs the repository checked out with enough history to find the merge base
   (actions/checkout with fetch-depth 0). The rules live in verify.py next to
   this file; tests/verification runs them against real git repositories.
@@ -17,11 +19,10 @@ inputs:
   head:
     description: Head commit (the pull request's head SHA).
     required: true
-  policy:
-    description: The repository's policy file (JSON), if any.
-    default: .github/verification.json
   enforce:
-    description: true fails the step on test-integrity findings; false reports only.
+    description: >-
+      true (or yes, 1, in any case) fails the step on test-integrity findings;
+      anything else reports only.
     default: "false"
   raise-to:
     description: >-
@@ -44,14 +45,13 @@ runs:
       shell: bash
       run: |
         set -euo pipefail
-        args=(risk-tier --base "${BASE}" --head "${HEAD_SHA}" --policy "${POLICY}")
+        args=(risk-tier --base "${BASE}" --head "${HEAD_SHA}")
         if [ -n "${RAISE_TO}" ]; then args+=(--raise-to "${RAISE_TO}"); fi
         python3 "${ACTION_PATH}/verify.py" "${args[@]}"
       env:
         ACTION_PATH: ${{ github.action_path }}
         BASE: ${{ inputs.base }}
         HEAD_SHA: ${{ inputs.head }}
-        POLICY: ${{ inputs.policy }}
         RAISE_TO: ${{ inputs.raise-to }}
 
     - name: Test integrity
@@ -60,7 +60,7 @@ runs:
       run: |
         set -euo pipefail
         args=(test-integrity --base "${BASE}" --head "${HEAD_SHA}")
-        if [ "${ENFORCE}" = "true" ]; then args+=(--enforce); fi
+        case "${ENFORCE,,}" in true|yes|1) args+=(--enforce) ;; esac
         python3 "${ACTION_PATH}/verify.py" "${args[@]}"
       env:
         ACTION_PATH: ${{ github.action_path }}
