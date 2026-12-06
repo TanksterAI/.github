@@ -225,7 +225,9 @@ class RiskTier(Base):
 
     def test_auth_after_an_acronym_is_high_and_key_files_can_be_exempted(self):
         for path in ["src/APIAuth.ts", "src/HTTPAuth.ts", "src/LDAPAuth.ts", "locales/en.key", "src/api_keys.py",
-                     "src/apiKey.ts", "src/accessControl.ts", "src/mfa/verify.ts"]:
+                     "src/apiKey.ts", "src/accessControl.ts", "src/mfa/verify.ts", "src/authorization.py", "src/authorize.ts",
+                     "src/Authorizer.ts", "src/hooks/useAuthorization.ts", "src/reauth.ts", "src/2fa.ts", "src/otp/verify.ts",
+                     "src/roles.ts", "src/totp.ts", "src/two_factor.py"]:
             with self.subTest(path=path):
                 self.r.write(path, "x\n")
                 tier, out = self.tier()
@@ -242,7 +244,8 @@ class RiskTier(Base):
     def test_words_that_only_contain_a_risky_word_stay_low(self):
         for path in ["src/session_timeline.ts", "src/tokenizer.ts", "src/author_card.tsx", "docs/spec/notes.md",
                      "src/designer.ts", "src/assignIn.ts", "src/avoidCollision.ts", "src/voidCallback.ts",
-                     "src/hooks/useAuthor.ts", "docs/secretary.md", "src/iter.rs"]:
+                     "src/hooks/useAuthor.ts", "docs/secretary.md", "src/iter.rs", "src/authors.ts", "src/authorship.ts",
+                     "src/mfaCode.ts", "src/totpage.ts", "src/footprint.ts", "src/controllers.ts"]:
             with self.subTest(path=path):
                 self.r.write(path, "x\n")
                 tier, out = self.tier()
@@ -876,6 +879,160 @@ class TestIntegrity(Base):
         self.assertIn("1 assertion removed", out)
         self.assertIn("1 test removed", out)
 
+    def _auth_base(self):
+        auth = ("test('rejects a bad token', () => {\n  expect(check('bad')).toBe(false);\n  expect(check('')).toBe(false);\n});\n"
+                "test('accepts a good token', () => {\n  expect(check('good')).toBe(true);\n});\n")
+        self.r.write("test/auth.test.js", auth)
+        self.r.write("test/other.test.js", "test('other', () => {\n  expect(other()).toBe(1);\n});\n")
+        self.base = self.r.commit("auth tests")
+        return auth
+
+    def test_a_move_counts_only_as_live_code_in_a_collected_test_file(self):
+        auth = self._auth_base()
+        stripped = auth.replace("  expect(check('')).toBe(false);\n", "")
+        line = "  expect(check('')).toBe(false);\n"
+        cases = {
+            "into a block comment": ("test/other.test.js", "test('other', () => {\n  expect(other()).toBe(1);\n  /*\n" + line + "  */\n});\n"),
+            "into a template string": ("test/other.test.js", "test('other', () => {\n  expect(other()).toBe(1);\n  const t = `\n" + line + "`;\n});\n"),
+            "into a file the runner does not collect": ("test/helpers/kept.js", "test('kept', () => {\n" + line + "});\n"),
+            "into the same file": ("test/auth.test.js", stripped + "// " + line),
+        }
+        for name, (dest, text) in cases.items():
+            with self.subTest(name=name):
+                self.r.write("test/auth.test.js", stripped)
+                self.r.write(dest, text)
+                code, out, _ = self.integrity("--enforce")
+                self.assertEqual(code, 1, out)
+                self.assertIn("- `test/auth.test.js`: 1 assertion removed", out)
+                self.r.git("reset", "-q", "--hard", self.base)
+                self.r.git("clean", "-qfd")
+
+    def test_a_real_move_is_a_note_whatever_its_indentation_or_semicolon(self):
+        auth = self._auth_base()
+        self.r.write("test/auth.test.js", auth.replace("  expect(check('')).toBe(false);\n", ""))
+        self.r.write("test/empty.test.js", "test('empty token', () => {\n        expect(check('')).toBe(false)\n});\n")
+        code, out, o = self.integrity("--enforce")
+        self.assertEqual((code, o["findings"]), (0, "0"), out)
+        self.assertIn("1 assertion moved to another test file", out)
+
+    def test_each_landed_line_excuses_one_removal(self):
+        self.r.write("test/twice.test.js", "test('t', () => {\n  expect(x).toBe(1);\n  expect(x).toBe(1);\n});\n")
+        self.r.write("test/land.test.js", "test('land', () => {\n  expect(y).toBe(2);\n});\n")
+        self.base = self.r.commit("twice")
+        self.r.write("test/twice.test.js", "test('t', () => {\n});\n")
+        self.r.write("test/land.test.js", "test('land', () => {\n  expect(y).toBe(2);\n  expect(x).toBe(1);\n});\n")
+        code, out, _ = self.integrity("--enforce")
+        self.assertEqual(code, 1, out)
+        self.assertIn("1 assertion moved", out)
+        self.assertIn("- `test/twice.test.js`: 1 assertion removed", out)
+
+    def test_a_line_already_in_the_destination_excuses_nothing(self):
+        line = "  expect(check('')).toBe(false);\n"
+        self.r.write("test/auth.test.js", "test('bad', () => {\n  expect(check('bad')).toBe(false);\n" + line + "});\n")
+        self.r.write("test/other.test.js", "test('other', () => {\n" + line + "});\n")
+        self.base = self.r.commit("same line in two files")
+        self.r.write("test/auth.test.js", "test('bad', () => {\n  expect(check('bad')).toBe(false);\n});\n")
+        self.r.write("test/other.test.js", "test('other', () => {\n" + line + "  expect(other()).toBe(1);\n});\n")
+        code, out, _ = self.integrity("--enforce")
+        self.assertEqual(code, 1, out)
+        self.assertIn("- `test/auth.test.js`: 1 assertion removed", out)
+
+    def test_a_line_kept_in_the_same_file_excuses_nothing(self):
+        self.r.write("test/same.test.js", "test('s', () => {\n  expect(x).toBe(1);\n});\ntest('t', () => {\n  expect(x).toBe(1);\n  expect(y).toBe(2);\n});\n")
+        self.base = self.r.commit("same")
+        # Two copies removed, one added back in another test of the same file: one is lost.
+        self.r.write("test/same.test.js", "test('s', () => {\n});\ntest('t', () => {\n  expect(y).toBe(2);\n});\ntest('u', () => {\n  expect(x).toBe(1);\n});\n")
+        code, out, _ = self.integrity("--enforce")
+        self.assertEqual(code, 1, out)
+        self.assertIn("- `test/same.test.js`: 1 assertion removed", out)
+        self.assertNotIn("moved to another test file", out)
+
+    def test_a_moved_line_with_two_assertions_moves_both(self):
+        self.r.write("test/pair.test.js", "test('p', () => {\n  expect(a).toBe(1); expect(b).toBe(2);\n  expect(c).toBe(3);\n});\n")
+        self.base = self.r.commit("pair")
+        self.r.write("test/pair.test.js", "test('p', () => {\n  expect(c).toBe(3);\n});\n")
+        self.r.write("test/pair2.test.js", "test('q', () => {\n  expect(a).toBe(1); expect(b).toBe(2);\n});\n")
+        code, out, o = self.integrity("--enforce")
+        self.assertEqual((code, o["findings"]), (0, "0"), out)
+        self.assertIn("2 assertions moved", out)
+
+    def test_a_moved_test_definition_is_a_note(self):
+        self.r.write("test/a2.test.js", "test('one', () => {\n  expect(a).toBe(1);\n});\ntest('two', () => {\n  expect(b).toBe(2);\n});\n")
+        self.base = self.r.commit("two tests")
+        self.r.write("test/a2.test.js", "test('one', () => {\n  expect(a).toBe(1);\n});\n")
+        self.r.write("test/b2.test.js", "test('two', () => {\n  expect(b).toBe(2);\n});\n")
+        code, out, o = self.integrity("--enforce")
+        self.assertEqual((code, o["findings"]), (0, "0"), out)
+        self.assertIn("1 test moved", out)
+
+    def test_making_a_file_unscannable_is_itself_a_finding(self):
+        base = "test('k', () => {\n  expect(a).toBe(1);\n  expect(b).toBe(2);\n});\n"
+        self.r.write("test/k.test.jsx", base)
+        self.base = self.r.commit("k")
+        # An unpaired backtick in JSX text, and an assertion commented out.
+        self.r.write("test/k.test.jsx", "const help = <kbd>Press ` to open</kbd>;\n" + base.replace("  expect(b)", "  // expect(b)"))
+        code, out, _ = self.integrity("--enforce")
+        self.assertEqual(code, 1, out)
+        self.assertIn("scanner cannot close", out)
+        self.assertIn("1 assertion removed", out)
+
+    def test_a_file_already_unscannable_still_catches_comment_outs(self):
+        base = "const help = <kbd>Press ` to open</kbd>;\ntest('u', () => {\n  expect(a).toBe(1);\n  expect(b).toBe(2);\n});\n"
+        self.r.write("test/u.test.jsx", base)
+        self.base = self.r.commit("u")
+        self.r.write("test/u.test.jsx", base.replace("  expect(b)", "  // expect(b)"))
+        code, out, _ = self.integrity("--enforce")
+        self.assertEqual(code, 1, out)
+        self.assertIn("1 assertion removed", out)
+        self.assertNotIn("scanner cannot close", out)
+        self.r.git("checkout", "-q", self.base, "--", "test/u.test.jsx")
+        self.base = self.r.commit("restore")
+        self.r.write("test/u.test.jsx", base.replace("test('u'", "/*\ntest('u'") + "*/\n")
+        code, out, _ = self.integrity("--enforce")
+        self.assertEqual(code, 1, out)
+        self.assertIn("a block comment opened in a test file that could not be scanned", out)
+
+    def test_deleting_an_already_commented_assertion_from_an_unscannable_file_is_clean(self):
+        base = "const help = <kbd>Press ` to open</kbd>;\ntest('v', () => {\n  expect(a).toBe(1);\n  // expect(old).toBe(0);\n});\n"
+        self.r.write("test/v.test.jsx", base)
+        self.base = self.r.commit("v")
+        self.r.write("test/v.test.jsx", base.replace("  // expect(old).toBe(0);\n", ""))
+        code, out, o = self.integrity("--enforce")
+        self.assertEqual((code, o["findings"]), (0, "0"), out)
+
+    def test_a_redundant_cfg_test_on_a_rust_test_is_quiet(self):
+        self.r.write("tests/r.rs", "#[test]\nfn r() { assert!(a()); }\n")
+        self.base = self.r.commit("r")
+        self.r.write("tests/r.rs", "#[cfg(test)]\n#[test]\nfn r() { assert!(a()); }\n")
+        code, out, o = self.integrity("--enforce")
+        self.assertEqual((code, o["findings"]), (0, "0"), out)
+
+    def test_a_new_conditional_test_in_an_existing_rust_file_is_quiet(self):
+        self.r.write("tests/c.rs", "#[test]\nfn plain() { assert!(a()); }\n")
+        self.base = self.r.commit("c")
+        self.r.write("tests/c.rs", "#[test]\nfn plain() { assert!(a()); }\n#[cfg(unix)]\n#[test]\nfn on_unix() { assert!(b()); }\n"
+                     "#[test]\n#[cfg(feature = \"std\")]\nfn with_std() { assert!(c()); }\n")
+        code, out, o = self.integrity("--enforce")
+        self.assertEqual((code, o["findings"]), (0, "0"), out)
+        # The same condition put on the test that was already there is found.
+        self.base = self.r.git("rev-parse", "HEAD")
+        self.r.write("tests/c.rs", "#[cfg(windows)]\n#[tokio::test]\nasync fn plain() { assert!(a()); }\n#[cfg(unix)]\n#[test]\nfn on_unix() { assert!(b()); }\n"
+                     "#[test]\n#[cfg(feature = \"std\")]\nfn with_std() { assert!(c()); }\n")
+        code, out, _ = self.integrity("--enforce")
+        self.assertEqual(code, 1, out)
+        self.assertIn("compiled only under a condition", out)
+
+    def test_an_object_key_inside_a_test_body_is_not_a_test_option(self):
+        self.r.write("test/body.test.js", "test('lists', () => { const o = { todo: 'milk', skip: 2, only: true }; expect(list(o)).toHaveLength(1); });\n")
+        code, out, o = self.integrity("--enforce")
+        self.assertEqual((code, o["findings"]), (0, "0"), out)
+
+    def test_assert_true_in_rust_cannot_fail(self):
+        self.r.write("tests/t.rs", "#[test]\nfn t() { assert!(true); }\n")
+        code, out, _ = self.integrity("--enforce")
+        self.assertEqual(code, 1, out)
+        self.assertIn("an assertion that cannot fail", out)
+
     def test_shadow_mode_reports_but_passes(self):
         self.r.write("test/app.test.js", "test.skip('adds', () => {});\n")
         code, out, o = self.integrity()
@@ -946,6 +1103,37 @@ class Scanner(unittest.TestCase):
         # Rust strings span lines; raw strings close on their own hashes.
         self.scans_clean("tests/s.rs", "let s = \"one\n/* two\";\n#[test]\nfn t() { assert!(ok()); }\n", (1, 1))
         self.scans_clean("tests/r.rs", "let s = r#\"say \"assert!(no)\"\n\"#;\n#[test]\nfn t() { assert!(ok()); }\n", (1, 1))
+
+    def test_every_unclosed_literal_is_reported(self):
+        for path, text in [
+            ("a.test.js", "/* never closed\nexpect(a).toBe(1);\n"),
+            ("a.test.js", "const t = `never closed\nexpect(a).toBe(1);\n"),
+            ("tests/test_a.py", '"""never closed\nassert a\n'),
+            ("tests/a.rs", 'let s = r#"never closed\nassert!(a);\n'),
+            ("tests/a.rs", 'let s = "never closed\nassert!(a);\n'),
+            ("a_test.go", "var s = `never closed\nrequire.Equal(t, 1, a)\n"),
+        ]:
+            with self.subTest(path=path, text=text):
+                self.assertFalse(self.v.scan(path, text)[1])
+
+    def test_where_a_slash_starts_a_regex(self):
+        # After an operator: a regex holding /* is not a comment.
+        self.scans_clean("a.test.js", "const x = a + /\\/*/.source;\nexpect(a).toBe(1);\n", (1, 0))
+        # After a keyword.
+        self.scans_clean("a.test.js", "function f() { return /\\/*/.test(s); }\nexpect(a).toBe(1);\n", (1, 0))
+        # At the start of a line, and after a line break (no semicolon).
+        self.scans_clean("a.test.js", "/\\/*/.test(s);\nexpect(a).toBe(1);\n", (1, 0))
+        self.scans_clean("a.test.js", "a = b\n/\\/*/.test(x)\nexpect(a).toBe(1);\n", (1, 0))
+        # A class holding / and an escaped / do not end the regex early.
+        self.scans_clean("a.test.js", "const r = /[/]\\/*$/;\nexpect(a).toBe(1);\n", (1, 0))
+        self.scans_clean("a.test.js", "const r = /\\/\\/*/;\nexpect(a).toBe(1);\n", (1, 0))
+        # After a regex, a / is division.
+        self.scans_clean("a.test.js", "const r = /a/ / expect(b).toBe(1) / 2;\n", (1, 0))
+        # After a closing parenthesis it is division: what follows is code.
+        self.scans_clean("a.test.js", "const r = (a) / expect(b).toBe(1) / c;\n", (1, 0))
+
+    def test_rust_char_escapes(self):
+        self.scans_clean("tests/c.rs", "let c = '\\\"'; assert!(ok(c));\n", (1, 0))
 
     def test_an_assert_after_a_semicolon_counts(self):
         self.assertEqual(self.count("tests/test_a.py", "x = f(); assert x == 1\n"), (1, 0))

@@ -135,12 +135,12 @@ CORE_HIGH = [
 NAME_LABEL = "authentication, permissions or secrets"
 WORD_START = r"(?:^|(?<=[/_.\-])|(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z]))"
 NAME_STRONG = re.compile(
-    WORD_START + r"(?i:auth(?!or)|passw(?:or)?d|jwt|oauth|oidc|saml|credential|secret(?!ar)|permission|rbac|"
+    WORD_START + r"(?i:auth(?!or(?:s|ship)?(?![a-z]))|reauth|passw(?:or)?d|jwt|oauth|oidc|saml|credential|secret(?!ar)|permission|rbac|"
     r"webauthn|passkey|keymaster|crypto|signer|login|logout|signin|signup|csrf|"
-    r"api[_-]?keys?(?![a-z])|access[_-]?control|mfa(?![a-z])|totp(?![a-z])|two[_-]?factor)"
+    r"api[_-]?keys?(?![a-z])|access[_-]?control|mfa(?![a-z])|totp(?![a-z])|two[_-]?factor|2fa(?![a-z]))"
 )
 NAME_WORD = re.compile(
-    r"(?:^|[/_.-])(?:acl|sso|cors|tokens?|polic(?:y|ies)|guards?|gates?|approvals?|signing|signatures?|"
+    r"(?:^|[/_.-])(?:acl|sso|cors|otp|roles?|tokens?|polic(?:y|ies)|guards?|gates?|approvals?|signing|signatures?|"
     r"middleware|sandbox)(?:[/_.-]|$)",
     re.IGNORECASE,
 )
@@ -314,7 +314,7 @@ SWITCHED_OFF = [
     (re.compile(TEST_FN + r"(?:\.\w+)*\.(?:skip|only|todo|fixme|failing|skipIf|runIf)\b"), "a test switched off or narrowed"),
     (re.compile(r"\.(?:skip|only|todo|fixme|failing)\s*\(\s*[\"'`]"), "a test switched off or narrowed"),
     (re.compile(r"(?:^|[^\w.$])(?:xit|xtest|xdescribe|xcontext|xsuite|xspecify|fit|fdescribe|fcontext|ftest)\s*[(.]"), "a test switched off or narrowed"),
-    (re.compile(TEST_FN + r"(?:\.\w+)*\s*\(.*[{,]\s*(?:skip|only|todo)\s*:(?!\s*(?:false|0|undefined|null)\b)"), "a test switched off or narrowed (test option)"),
+    (re.compile(TEST_FN + r"(?:\.\w+)*\s*\(\s*([\"'`])(?:\\.|(?!\1).)*\1\s*,\s*\{[^{}]*?\b(?:skip|only|todo)\s*:(?!\s*(?:false|0|undefined|null)\b)"), "a test switched off or narrowed (test option)"),
     (re.compile(r"\bt\.(?:skip|todo)\s*\("), "a test switched off at run time"),
     (re.compile(r"\bmark\.(?:skip|skipif|xfail)\b|\bunittest\.(?:skip|skipIf|skipUnless|expectedFailure)\b"), "a test switched off or expected to fail"),
     (re.compile(r"^\s*@(?:skip|skipIf|skipUnless|expectedFailure|xfail)\b"), "a test switched off or expected to fail"),
@@ -387,15 +387,14 @@ def scan(path: str, text: str) -> tuple[list[str], bool]:
         out.append(open_q + "\n" * text.count("\n", start, end) + close_q)
 
     def prev_significant() -> str:
-        k = len(out) - 1
-        while k >= 0:
-            chunk = out[k].rstrip(" \t")
-            if chunk:
-                return chunk
-            if "\n" in out[k]:
-                return "\n"
-            k -= 1
-        return "\n"
+        """The code just before here, up to its last line break, without
+        trailing blanks; a line break if there is none on this line."""
+        tail = "".join(out[-64:])
+        line = tail.rsplit("\n", 1)
+        if len(line) == 1 and len(out) > 64:
+            line = ["", tail]
+        recent = line[-1].rstrip(" \t")
+        return recent if recent else "\n"
 
     while i < n:
         ch = text[i]
@@ -539,12 +538,27 @@ def collected(path: str) -> bool:
 # Rust #[cfg(...)] other than cfg(test) on a test or a tests module (or a
 # cfg that still names test but narrows it, like cfg(all(test, any()))).
 GO_CONSTRAINT = re.compile(r"^\s*//\s*(?:go:build|\+build)\b", re.MULTILINE)
-RUST_TEST_CFG = re.compile(
-    r"#\[\s*cfg\s*\((?!\s*test\s*\)\s*\])[^\]]*\]\s*\n\s*(?:#\[[^\]]*\]\s*\n\s*)*"
-    r"(?:#\[\s*(?:\w+::)*test\b|(?:pub\s+)?mod\s+tests?\b|(?:pub\s+)?(?:async\s+)?fn\s+test)"
-    r"|#\[\s*(?:\w+::)*test\b[^\]]*\]\s*\n\s*(?:#\[[^\]]*\]\s*\n\s*)*#\[\s*cfg\s*\((?!\s*test\s*\)\s*\])"
-    r"|#\[\s*cfg\s*\((?!\s*test\s*\)\s*\])[^\]]*\btest\b[^\]]*\]"
-)
+RUST_ITEM = re.compile(r"((?:#\[[^\]]*\]\s*)+)(?:pub(?:\([^)]*\))?\s+)?(?:async\s+)?(fn|mod)\s+(\w+)")
+RUST_CFG = re.compile(r"#\[\s*cfg\s*\(((?:[^\[\]]|\[[^\]]*\])*)\)\s*\]")
+
+
+def rust_test_conditions(text: str) -> dict[str, set[str]]:
+    """Each test function or tests module, by kind and name, and the cfg
+    conditions on it other than plain cfg(test)."""
+    out: dict[str, set[str]] = {}
+    for m in RUST_ITEM.finditer(text):
+        attrs, kind, name = m.group(1), m.group(2), m.group(3)
+        is_test = (kind == "fn" and re.search(r"#\[\s*(?:\w+::)*test\b", attrs)) or (kind == "mod" and "cfg" in attrs and "test" in attrs)
+        if not is_test:
+            continue
+        conds = {re.sub(r"\s+", "", c) for c in RUST_CFG.findall(attrs)} - {"test"}
+        out[f"{kind} {name}"] = conds
+    return out
+
+
+
+
+BLOCK_OPEN = re.compile(r"/\*")
 
 
 def _norm(line: str) -> str:
@@ -564,8 +578,10 @@ def test_integrity(chs: list[Change], diff_of, content_of) -> Report:
     literal or comment, that file is counted from its removed and added lines
     instead."""
     rep = Report("test-integrity")
-    pending: list[tuple[str, int, int, list[str]]] = []  # (path, assertions lost, tests lost, removed lines)
-    added_by_file: dict[str, list[str]] = {}
+    pending: list[tuple[str, str, int, int, list[str]]] = []  # (path, old path, assertions lost, tests lost, removed lines)
+    # Where a moved test may land: live code (not a comment or a string) that is
+    # new in a test file the runner collects, by normalised line.
+    landed: dict[str, dict[str, int]] = {}
     for ch in chs:
         was_test = bool(ch.old_path and is_test(ch.old_path))
         now_test = is_test(ch.path)
@@ -592,7 +608,17 @@ def test_integrity(chs: list[Change], diff_of, content_of) -> Report:
             rep.findings.append((ch.path, what))
             continue
         removed, added = diff_of(ch)
-        added_by_file[ch.path] = added
+        if collected(ch.path) and after is not None:
+            fresh: dict[str, int] = {}
+            for line in code_only(ch.path, after):
+                key = _norm(line)
+                if key:
+                    fresh[key] = fresh.get(key, 0) + 1
+            for line in code_only(old_path, before) if before is not None else []:
+                key = _norm(line)
+                if fresh.get(key):
+                    fresh[key] -= 1
+            landed[ch.path] = fresh
         existed = ch.status != "A"
         seen = set()
 
@@ -615,38 +641,48 @@ def test_integrity(chs: list[Change], diff_of, content_of) -> Report:
         if ch.path.endswith("_test.go") and len(GO_CONSTRAINT.findall(after or "")) > len(GO_CONSTRAINT.findall(before)):
             line = next((x for x in added if GO_CONSTRAINT.search(x)), "//go:build")
             once("a build constraint added to a Go test file (it runs only where the constraint holds)", line)
-        if ch.path.endswith(".rs") and len(RUST_TEST_CFG.findall(after or "")) > len(RUST_TEST_CFG.findall(before)):
-            line = next((x for x in added if "cfg" in x), "#[cfg(...)]")
-            once("a Rust test compiled only under a condition", line)
+        if ch.path.endswith(".rs"):
+            was, now = rust_test_conditions(before), rust_test_conditions(after or "")
+            for item, conds in now.items():
+                if item in was and conds - was[item]:
+                    once("a Rust test compiled only under a condition", f"{item}: #[cfg({', '.join(sorted(conds - was[item]))})]")
+                    break
         lines0, ok0 = scan(old_path, before)
         lines1, ok1 = scan(ch.path, after or "")
         if ok0 and ok1:
             a0, d0 = tally(lines0)
             a1, d1 = tally(lines1)
             lost, gone = max(0, a0 - a1), max(0, d0 - d1)
-        else:  # the scan misread this file: count what the diff removed and added
-            ar, dr = tally(removed)
-            aa, da = tally(added)
+        else:
+            if ok0 and not ok1:
+                # The change itself made the file unreadable to the scanner: that
+                # is how a comment-out would hide, so it is a finding.
+                rep.findings.append((ch.path, ("a line was added that the scanner cannot close (an unpaired quote, backtick or comment); "
+                                               "the file could not be counted, so check it was not used to hide a removed test")))
+            # Count the diff, each line as code alone, and refuse to let a block
+            # comment opened in this file pass unseen.
+            ar, dr = tally([x for line in removed for x in code_only(old_path, line)])
+            aa, da = tally([x for line in added for x in code_only(ch.path, line)])
             lost, gone = max(0, ar - aa), max(0, dr - da)
+            opened = next((x for x in added if BLOCK_OPEN.search(x) and "*/" not in x.split("/*", 1)[1]), None)
+            if opened is not None:
+                once("a block comment opened in a test file that could not be scanned", opened)
         if lost or gone:
-            pending.append((ch.path, lost, gone, removed))
-    for path, lost, gone, removed in pending:
-        # Lines added in the pull request's other test files, each usable once.
+            pending.append((ch.path, old_path, lost, gone, removed))
+    for path, old_path, lost, gone, removed in pending:
         elsewhere: dict[str, int] = {}
-        for other, lines in added_by_file.items():
+        for other, fresh in landed.items():
             if other != path:
-                for line in lines:
-                    key = _norm(line)
-                    if key:
-                        elsewhere[key] = elsewhere.get(key, 0) + 1
+                for key, n in fresh.items():
+                    if n > 0:
+                        elsewhere[key] = elsewhere.get(key, 0) + n
         moved_a = moved_d = 0
         for line in removed:
-            key = _norm(line)
+            live = code_only(old_path, line)
+            key = _norm(live[0]) if live else ""
             if not key or not elsewhere.get(key):
                 continue
-            a, d = tally([line])
-            if not (a or d):
-                continue
+            a, d = tally(live)
             elsewhere[key] -= 1
             moved_a += a
             moved_d += d
