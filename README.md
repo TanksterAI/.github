@@ -448,6 +448,46 @@ jobs:
       gemini-api-key: ${{ secrets.GEMINI_API_KEY }}
 ```
 
+## Verification: risk tier and test integrity
+
+`.github/actions/verification` runs two deterministic checks on a pull
+request's diff, from git alone: no model and no network.
+
+- **Risk tier.** The tier is `high` when the pull request touches any of these:
+  - authentication, permissions or secrets;
+  - CI or agent configuration (workflows, `CLAUDE.md`, `AGENTS.md`, Renovate, CodeRabbit);
+  - dependencies or deployment files;
+  - migrations or schemas;
+  - ADRs;
+  - an **existing** test, snapshot or fixture.
+
+  Otherwise it is `low`. The tier comes from the paths alone, so the agent that wrote a change cannot choose how much scrutiny it gets. A reviewer can raise the tier, never lower it.
+
+  A repository can add paths in `.github/verification.json` (`{"high": [...], "not_high": [...]}`). `not_high` only exempts false matches of the name rule, such as a `docs/auth.md`. It can never exempt tests, CI, agent config, dependencies, migrations or decisions.
+- **Test integrity.** The check reports any of these:
+  - a test switched off or narrowed (`skip`, `only`, `todo`, `xfail`, `#[ignore]`, `t.Skip`, `x`/`f`-prefixed blocks);
+  - assertions removed from an existing test without replacements;
+  - a test file deleted;
+  - an existing snapshot or fixture changed, which an agent can regenerate to match broken output.
+
+It runs in shadow mode by default: it reports in the job summary and as
+annotations, and passes. With `enforce: "true"`, test-integrity findings fail
+the step. The risk tier never fails a run; it is there for a person or a
+ruleset to act on.
+
+`tests/verification` runs every rule against real git repositories, catching
+what it is for and passing what it should allow. `self-check` runs those tests
+on every change to this repository.
+
+```yaml
+- uses: actions/checkout@<sha>
+  with: { fetch-depth: 0, persist-credentials: false }
+- uses: TanksterAI/.github/.github/actions/verification@<sha>
+  with:
+    base: ${{ github.event.pull_request.base.sha }}
+    head: ${{ github.event.pull_request.head.sha }}
+```
+
 ## Security tooling, and what is deliberately absent
 
 There is no CodeQL here and nothing uploads SARIF. Both require GitHub Code
