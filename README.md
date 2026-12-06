@@ -455,8 +455,9 @@ request's diff, from git alone: no model and no network.
 
 - **Risk tier.** The tier is `high` when the pull request touches any of these:
   - authentication, permissions or secrets;
-  - CI, agent or test-runner configuration (workflows, `action.yml`, `.husky`, `CLAUDE.md`, `AGENTS.md`, `.mcp.json`, Renovate, CodeRabbit, vitest/jest/pytest/playwright config, any `conftest.py`);
-  - dependencies (at any depth, including `.npmrc`) or deployment files;
+  - CI, agent or test-runner configuration (workflows, rulesets, `action.yml`, `.husky`, `CLAUDE.md`, `AGENTS.md`, `GEMINI.md`, `.mcp.json`, Renovate, CodeRabbit, vitest/jest/pytest/playwright/nextest config, any `conftest.py`);
+  - `.gitattributes` and `.gitmodules`, which can change what a diff shows;
+  - dependencies (at any depth, including `.npmrc`, Maven and Gradle) or deployment files;
   - secrets files (`.env*`, keys, certificates);
   - the verification policy itself;
   - migrations or schemas;
@@ -468,10 +469,12 @@ request's diff, from git alone: no model and no network.
   A repository can add paths in `.github/verification.json` (`{"high": [...], "not_high": [...]}`). The file is read from the **base** commit, so a pull request cannot change the rules it is judged by, and a change to it is itself high. `not_high` only exempts false matches of the name rule, such as a `docs/auth.md`. It can never exempt tests, CI, agent config, dependencies, secrets, migrations or decisions.
 - **Test integrity.** The check reports any of these:
   - a test switched off or narrowed (`skip`, `only`, `todo`, `skipIf`/`runIf`, `xfail`, `pytestmark`, `SkipTest`, `#[ignore]`, `t.Skip`, `@Disabled`, `x`/`f`-prefixed blocks);
-  - assertions or test definitions removed from an existing test without replacements (a commented-out assertion counts as removed);
+  - assertions or test definitions lost, counted over the whole file at the merge base and at the head with comments taken out: removed, commented out (`//`, `/* */`, `#`, `"""`), or no longer collected (`#[test]` deleted, `class TestX` renamed, a `TestCase` base dropped);
+  - a whole file or class switched off in one line (`//go:build ignore`, `__test__ = False`, `pytest.importorskip`);
   - an assertion that cannot fail added (`assert True`, `expect(true).toBe(true)`);
   - an early return or an opened block comment in an existing test file;
   - a test file deleted, or moved where it is no longer run as a test (renames are compared with the old file);
+  - the same in Rust source files that keep tests in a `#[cfg(test)]` module.
   - an existing snapshot or fixture changed, which an agent can regenerate to match broken output.
 
 It runs in shadow mode by default: it reports in the job summary and as
@@ -479,6 +482,13 @@ annotations, and passes. With `enforce: "true"`, test-integrity findings fail
 the step. The risk tier never fails a run; it is there for a person or a
 ruleset to act on. If git cannot read the diff (a shallow clone, a missing
 commit), the step fails with git's message rather than reporting a low tier.
+
+What it cannot see: these are pattern rules over text, not a parser or a test
+run. A test weakened by changing what it compares (`toBe(3)` to `toBe(4)`), a
+helper made to always pass, a mock that hides the behaviour, or a construct in
+a language it has no rule for will not be found. It narrows what a careless or
+gaming change can slip through, and it feeds the risk tier; it does not replace
+running the base commit's tests against the change, or a reviewer.
 
 `tests/verification` runs every rule against real git repositories, catching
 what it is for and passing what it should allow. `self-check` runs those tests

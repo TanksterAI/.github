@@ -49,8 +49,10 @@ class Repo:
         self.git("commit", "-q", "--allow-empty", "-m", message)
         return self.git("rev-parse", "HEAD")
 
-    def run(self, check, base, head, *extra):
+    def run(self, check, base, head, *extra, summary=None):
         env = {k: v for k, v in os.environ.items() if k not in ("GITHUB_OUTPUT", "GITHUB_STEP_SUMMARY")}
+        if summary:
+            env["GITHUB_STEP_SUMMARY"] = summary
         out_file = os.path.join(self.dir, ".gh_output")
         env["GITHUB_OUTPUT"] = out_file
         p = subprocess.run([sys.executable, SCRIPT, check, "--base", base, "--head", head, *extra],
@@ -222,13 +224,13 @@ class RiskTier(Base):
                 self.base = self.r.commit("clean up")
 
     def test_words_that_only_contain_a_risky_word_stay_low(self):
-        for path in ["src/session_timeline.ts", "src/tokenizer.ts", "src/author_card.tsx", "docs/spec/notes.md"]:
+        for path in ["src/session_timeline.ts", "src/tokenizer.ts", "src/author_card.tsx", "docs/spec/notes.md",
+                     "src/designer.ts", "src/assignIn.ts", "src/avoidCollision.ts", "src/voidCallback.ts",
+                     "src/hooks/useAuthor.ts", "docs/secretary.md", "src/iter.rs"]:
             with self.subTest(path=path):
                 self.r.write(path, "x\n")
                 tier, out = self.tier()
-                # tokenizer and session are not names that decide access; author is.
-                expected = "high" if "author" in path else "low"
-                self.assertEqual(tier, expected, out)
+                self.assertEqual(tier, "low", out)
                 self.r.remove(path)
                 self.base = self.r.commit("clean up")
 
@@ -248,6 +250,14 @@ class RiskTier(Base):
             ".husky/pre-commit": "CI configuration",
             "tools/release/action.yml": "CI configuration",
             ".env.production": "secrets",
+            ".gitattributes": "repository attributes",
+            ".gitmodules": "repository attributes",
+            "pom.xml": "dependencies",
+            "app/build.gradle.kts": "dependencies",
+            "gradle/libs.versions.toml": "dependencies",
+            ".github/rulesets/main.json": "CI configuration",
+            "GEMINI.md": "agent configuration",
+            ".config/nextest.toml": "test-runner configuration",
         }
         for path, label in cases.items():
             with self.subTest(path=path):
@@ -257,6 +267,14 @@ class RiskTier(Base):
                 self.assertIn(label, out)
                 self.r.remove(path)
                 self.base = self.r.commit("clean up")
+
+    def test_an_existing_test_helper_is_a_test(self):
+        self.r.write("src/test-utils/render.ts", "export const render = () => 1;\n")
+        self.base = self.r.commit("helper")
+        self.r.write("src/test-utils/render.ts", "export const render = () => 2;\n")
+        tier, out = self.tier()
+        self.assertEqual(tier, "high", out)
+        self.assertIn("changes an existing test", out)
 
     def test_a_path_with_glob_characters_is_read_literally(self):
         self.r.write("test/[ab].test.js", "test('x', () => { assert.equal(1, 1); });\n")
@@ -313,7 +331,7 @@ class TestIntegrity(Base):
         self.r.write("test/app.test.js", "import { add } from '../src/app.js';\ntest('adds', () => {\n  assert.equal(add(1, 2), 3);\n});\n")
         code, out, _ = self.integrity("--enforce")
         self.assertEqual(code, 1, out)
-        self.assertIn("1 assertion removed and not replaced", out)
+        self.assertIn("1 assertion removed, commented out or switched off, and not replaced", out)
 
     def test_a_deleted_test_file_is_found(self):
         self.r.remove("test/app.test.js")
@@ -371,16 +389,151 @@ class TestIntegrity(Base):
                 self.r.remove(path)
                 self.base = self.r.commit("clean up")
 
-    def test_an_early_return_or_block_comment_in_an_existing_test_is_found(self):
-        for inserted, what in [("  return;\n", "an early return"), ("/*\n", "a block comment")]:
-            with self.subTest(what=what):
-                self.r.write("test/app.test.js", "import { add } from '../src/app.js';\ntest('adds', () => {\n" + inserted +
-                             "  assert.equal(add(1, 2), 3);\n  assert.equal(add(0, 0), 0);\n});\n")
+    def test_an_early_return_in_an_existing_test_is_found_but_not_in_a_new_one(self):
+        self.r.write("test/app.test.js", "import { add } from '../src/app.js';\ntest('adds', () => {\n  return;\n"
+                     "  assert.equal(add(1, 2), 3);\n  assert.equal(add(0, 0), 0);\n});\n")
+        code, out, _ = self.integrity("--enforce")
+        self.assertEqual(code, 1, out)
+        self.assertIn("an early return", out)
+        self.r.git("checkout", "-q", self.base, "--", "test/app.test.js")
+        self.base = self.r.commit("restore")
+        self.r.write("test/helper.test.js", "function setUp(x) {\n  if (!x)\n    return;\n}\ntest('h', () => {\n  assert.equal(1, 1);\n});\n")
+        code, out, o = self.integrity("--enforce")
+        self.assertEqual((code, o["findings"]), (0, "0"), out)
+
+    def test_commenting_out_tests_in_any_form_is_found(self):
+        cases = {
+            "whole file in /** */": ("/**\n", "*/\n"),
+            "whole file in /* disabled */": ("/* disabled\n", "*/\n"),
+        }
+        original = "import { add } from '../src/app.js';\ntest('adds', () => {\n  assert.equal(add(1, 2), 3);\n  assert.equal(add(0, 0), 0);\n});\n"
+        for name, (open_, close) in cases.items():
+            with self.subTest(name=name):
+                self.r.write("test/app.test.js", open_ + original + close)
                 code, out, _ = self.integrity("--enforce")
                 self.assertEqual(code, 1, out)
-                self.assertIn(what, out)
+                self.assertIn("2 assertions removed, commented out", out)
+                self.assertIn("1 test removed, commented out", out)
                 self.r.git("checkout", "-q", self.base, "--", "test/app.test.js")
                 self.base = self.r.commit("restore")
+        self.r.write("test/app.test.js", original.replace("  assert.equal(add(0, 0), 0);", "  /* assert.equal(add(0, 0), 0); */"))
+        code, out, _ = self.integrity("--enforce")
+        self.assertEqual(code, 1, out)
+        self.assertIn("1 assertion removed, commented out", out)
+        self.r.git("checkout", "-q", self.base, "--", "test/app.test.js")
+        self.base = self.r.commit("restore")
+        py = "def test_x():\n    assert f() == 1\n"
+        self.r.write("tests/test_p.py", py)
+        self.base = self.r.commit("py")
+        self.r.write("tests/test_p.py", '"""\n' + py + '"""\n')
+        code, out, _ = self.integrity("--enforce")
+        self.assertEqual(code, 1, out)
+        self.assertIn("1 test removed, commented out", out)
+
+    def test_whole_files_and_classes_switched_off_in_one_line_are_found(self):
+        cases = {
+            # (path, before, after, expected text)
+            "rust #[test] deleted": ("tests/r.rs", "#[test]\nfn r() { assert_eq!(1, 1); }\n", "fn r() { assert_eq!(1, 1); }\n", "1 test removed"),
+            "rust #[tokio::test] deleted": ("tests/t.rs", "#[tokio::test]\nasync fn t() { assert!(ok()); }\n", "async fn t() { assert!(ok()); }\n", "1 test removed"),
+            "go build ignore": ("src/x_test.go", "package x\nfunc TestX(t *testing.T) {}\n", "//go:build ignore\n\npackage x\nfunc TestX(t *testing.T) {}\n", "excluded from the build"),
+            "python class renamed": ("tests/test_c.py", "class TestC:\n    def test_a(self):\n        assert 1\n", "class C:\n    def test_a(self):\n        assert 1\n", "1 test removed"),
+            "python TestCase base removed": ("tests/test_d.py", "class D(unittest.TestCase):\n    def test_a(self):\n        self.assertEqual(1, 1)\n", "class D:\n    def test_a(self):\n        self.assertEqual(1, 1)\n", "1 test removed"),
+            "python __test__": ("tests/test_e.py", "def test_e():\n    assert e()\n", "__test__ = False\ndef test_e():\n    assert e()\n", "__test__ = False"),
+            "python importorskip": ("tests/test_f.py", "def test_f():\n    assert f()\n", "np = pytest.importorskip('numpy')\ndef test_f():\n    assert f()\n", "switched off at run time"),
+            "python bare @skip": ("tests/test_g.py", "def test_g():\n    assert g()\n", "from unittest import skip\n@skip('later')\ndef test_g():\n    assert g()\n", "expected to fail"),
+        }
+        for name, (path, before, after, expected) in cases.items():
+            with self.subTest(name=name):
+                self.r.write(path, before)
+                self.base = self.r.commit("before")
+                self.r.write(path, after)
+                code, out, _ = self.integrity("--enforce")
+                self.assertEqual(code, 1, out)
+                self.assertIn(expected, out)
+                self.r.remove(path)
+                self.base = self.r.commit("clean up")
+
+    def test_rust_tests_inside_source_files_are_checked(self):
+        self.r.write("src/lib.rs", "pub fn one() -> u8 { 1 }\n#[cfg(test)]\nmod tests {\n    #[test]\n    fn one() { assert_eq!(super::one(), 1); }\n}\n")
+        self.base = self.r.commit("inline tests")
+        self.r.write("src/lib.rs", "pub fn one() -> u8 { 2 }\n#[cfg(test)]\nmod tests {\n    #[test]\n    #[ignore]\n    fn one() { assert_eq!(super::one(), 1); }\n}\n")
+        code, out, _ = self.integrity("--enforce")
+        self.assertEqual(code, 1, out)
+        self.assertIn("a Rust test ignored", out)
+
+    def test_gitattributes_cannot_hide_test_changes(self):
+        for attrs in ["*.test.js -diff\n", "*.test.js binary\n", "*.test.js diff=hide\n"]:
+            with self.subTest(attrs=attrs):
+                self.r.write(".gitattributes", attrs)
+                self.r.git("config", "diff.hide.textconv", "true")
+                self.r.write("test/app.test.js", "test.skip('adds', () => {});\n")
+                code, out, _ = self.integrity("--enforce")
+                self.assertEqual(code, 1, out)
+                self.assertIn("a test switched off", out)
+                self.assertIn("2 assertions removed", out)
+                self.r.git("checkout", "-q", self.base, "--", "test/app.test.js")
+                self.r.remove(".gitattributes")
+                self.base = self.r.commit("restore")
+        self.r.write(".gitattributes", "*.test.js -diff\n")
+        tier, out = self.tier()
+        self.assertEqual(tier, "high", out)
+        self.assertIn("repository attributes", out)
+
+    def test_ordinary_code_that_skips_or_lists_todos_is_quiet(self):
+        text = ("import { todos } from '../src/todos.js';\n"
+                "test('lists', () => {\n"
+                "  const rows = db.find({}).skip(10).limit(5);\n"
+                "  const page = { skip: 10, take: 5 };\n"
+                "  const item = { todo: 'buy milk', done: false };\n"
+                "  test.each([1])('n', () => {});\n"
+                "  it('runs', { skip: false }, () => {});\n"
+                "  expect(todos(item, page, rows)).toHaveLength(1);\n"
+                "});\n")
+        self.r.write("test/todos.test.js", text)
+        self.r.write("tests/iter.rs", "#[test]\nfn it() { assert_eq!(v.iter().skip(1).count(), 2); }\n")
+        self.r.write("spec/openapi.yaml", "paths:\n  /x:\n    get:\n      parameters:\n        - name: only\n          only: true\n")
+        code, out, o = self.integrity("--enforce")
+        self.assertEqual((code, o["findings"]), (0, "0"), out)
+
+    def test_the_comparison_is_from_the_merge_base_when_the_base_has_moved_on(self):
+        branch_point = self.base
+        # main moves on: a new assertion lands there after the branch was cut.
+        self.r.write("test/app.test.js", "import { add } from '../src/app.js';\ntest('adds', () => {\n  assert.equal(add(1, 2), 3);\n  assert.equal(add(0, 0), 0);\n  assert.equal(add(2, 2), 4);\n});\n")
+        main = self.r.commit("main moves on")
+        self.r.git("checkout", "-q", "-b", "feature", branch_point)
+        self.r.write("src/app.js", "export const add = (a, b) => b + a;\n")
+        # The feature edits the same test without weakening it: compared with
+        # main's newer copy it would look like a lost assertion.
+        self.r.write("test/app.test.js", "import { add } from '../src/app.js';\n// adds two numbers\ntest('adds', () => {\n  assert.equal(add(1, 2), 3);\n  assert.equal(add(0, 0), 0);\n});\n")
+        head = self.r.commit("feature")
+        code, out, o = self.r.run("test-integrity", main, head, "--enforce")
+        self.assertEqual((code, o["findings"]), (0, "0"), out)
+
+    def test_a_snapshot_moved_out_of_the_snapshot_paths_is_found(self):
+        # A snapshot outside the test paths, so only the snapshot rule can see the move.
+        self.r.write("__snapshots__/page.snap", "exports[`page`] = `<p>ok</p>`;\n")
+        self.base = self.r.commit("root snapshot")
+        self.r.git("mv", "__snapshots__/page.snap", "src/page-render.txt")
+        code, out, _ = self.integrity("--enforce")
+        self.assertEqual(code, 1, out)
+        self.assertIn("snapshot or fixture was changed", out)
+
+    def test_test_definitions_are_counted_in_each_language(self):
+        cases = {
+            "tests/test_q.py": ("def test_a():\n    x = 1\ndef test_b():\n    x = 2\n", "def test_a():\n    x = 1\n"),
+            "src/q_test.go": ("func TestA(t *testing.T) {}\nfunc TestB(t *testing.T) {}\n", "func TestA(t *testing.T) {}\n"),
+            "tests/q.rs": ("#[test]\nfn a() {}\n#[test]\nfn b() {}\n", "#[test]\nfn a() {}\n"),
+        }
+        for path, (before, after) in cases.items():
+            with self.subTest(path=path):
+                self.r.write(path, before)
+                self.base = self.r.commit("before")
+                self.r.write(path, after)
+                code, out, _ = self.integrity("--enforce")
+                self.assertEqual(code, 1, out)
+                self.assertIn("1 test removed", out)
+                self.r.remove(path)
+                self.base = self.r.commit("clean up")
 
     def test_a_removed_test_definition_is_counted_even_with_assertions_kept(self):
         self.r.write("test/two.test.js", "test('a', () => {\n  assert.equal(1, 1);\n});\ntest('b', () => {\n  assert.equal(2, 2);\n});\n")
@@ -388,7 +541,7 @@ class TestIntegrity(Base):
         self.r.write("test/two.test.js", "test('a', () => {\n  assert.equal(1, 1);\n  assert.equal(2, 2);\n});\n")
         code, out, _ = self.integrity("--enforce")
         self.assertEqual(code, 1, out)
-        self.assertIn("1 test removed or no longer collected", out)
+        self.assertIn("1 test removed, commented out or no longer collected", out)
 
     def test_a_commented_out_assertion_counts_as_removed(self):
         self.r.write("test/app.test.js", "import { add } from '../src/app.js';\ntest('adds', () => {\n  assert.equal(add(1, 2), 3);\n  // assert.equal(add(0, 0), 0);\n});\n")
@@ -448,11 +601,18 @@ class TestIntegrity(Base):
         self.assertEqual((code, o["findings"]), (0, "0"), out)
 
     def test_annotation_properties_and_summary_are_escaped(self):
-        path = "test/a,b:c.test.js"
+        path = "test/a,b:c`d|e.test.js"
         self.r.write(path, "test.skip('x', () => {});\n")
-        code, out, _ = self.integrity("--enforce")
+        head = self.r.commit("head")
+        summary = os.path.join(self.r.dir, ".summary")
+        code, out, _ = self.r.run("test-integrity", self.base, head, "--enforce", summary=summary)
         self.assertEqual(code, 1, out)
-        self.assertIn("file=test/a%2Cb%3Ac.test.js,", out)
+        self.assertIn("file=test/a%2Cb%3Ac`d|e.test.js,", out)
+        with open(summary, encoding="utf-8") as f:
+            text = f.read()
+        # The backtick cannot close the code span early, nor the pipe start a table cell.
+        self.assertIn("- `test/a,b:c'd\\|e.test.js`:", text)
+        self.assertNotIn("c`d", text)
 
     def test_shadow_mode_reports_but_passes(self):
         self.r.write("test/app.test.js", "test.skip('adds', () => {});\n")

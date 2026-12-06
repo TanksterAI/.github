@@ -67,7 +67,7 @@ POLICY_PATH = ".github/verification.json"
 
 DOC_EXT = re.compile(r"\.(md|mdx|rst|txt|adoc)$", re.IGNORECASE)
 TEST_PATH = re.compile(
-    r"(^|/)(tests?|__tests__|spec|specs|e2e|cypress)/"
+    r"(^|/)(tests?|__tests__|spec|specs|e2e|cypress|test[-_]?utils?|test[-_]?helpers?|testing)/"
     r"|(^|/)[^/]*\.(test|spec|e2e-spec|cy)\.[^/]+$"
     r"|(^|/)test_[^/]*\.py$|(^|/)[^/]*_test\.(py|go)$|(^|/)tests\.py$"
     r"|(^|/)conftest\.py$",
@@ -93,48 +93,57 @@ def is_expected(path: str) -> bool:
 # Core rules: a repository's policy can add to these, never take them away.
 CORE_HIGH = [
     ("the verification policy", [POLICY_PATH]),
-    ("CI configuration", [".github/workflows/*", ".github/actions/*", "action.yml", "action.yaml",
+    ("repository attributes", [".gitattributes", ".gitmodules"]),
+    ("CI configuration", [".github/workflows/*", ".github/actions/*", ".github/rulesets/*", "action.yml", "action.yaml",
                           ".gitlab-ci.yml", ".circleci/*", "Jenkinsfile", ".buildkite/*", "cloudbuild*.y*ml",
                           ".pre-commit-config.yaml", ".husky/*", "lefthook.y*ml", "Makefile", "Taskfile.y*ml",
                           "justfile"]),
-    ("agent configuration", ["CLAUDE.md", "AGENTS.md", ".claude/*", "*/.claude/*", ".cursor/*", ".cursorrules",
+    ("agent configuration", ["CLAUDE.md", "AGENTS.md", "GEMINI.md", ".gemini/*", ".github/instructions/*",
+                             ".claude/*", "*/.claude/*", ".cursor/*", ".cursorrules",
                              ".mcp.json", "mcp.json", ".coderabbit.y*ml", ".github/copilot-instructions.md",
                              "renovate.json", "renovate.json5", ".renovaterc*", ".github/dependabot.yml",
                              "CODEOWNERS", "settings.yml"]),
     ("test-runner configuration", ["vitest.config.*", "vitest.workspace.*", "vite.config.*", "jest.config.*",
                                    "jest.setup.*", "playwright.config.*", "cypress.config.*", ".mocharc*",
                                    "karma.conf.*", "pytest.ini", "tox.ini", "setup.cfg", "noxfile.py",
-                                   ".nycrc*", "codecov.y*ml", ".coveragerc", "phpunit.xml*"]),
+                                   ".nycrc*", "codecov.y*ml", ".coveragerc", "phpunit.xml*", ".config/nextest.toml",
+                                   "nextest.toml"]),
     ("dependencies", ["package.json", "package-lock.json", "pnpm-lock.yaml", "pnpm-workspace.yaml", "yarn.lock",
                       "bun.lock", "bun.lockb", ".npmrc", ".yarnrc*", "pyproject.toml", "uv.lock", "poetry.lock",
                       "requirements*.txt", "Pipfile", "Pipfile.lock", "Cargo.toml", "Cargo.lock", "go.mod", "go.sum",
                       "Gemfile", "Gemfile.lock", "composer.json", "composer.lock", ".nvmrc", ".node-version",
-                      ".python-version", ".tool-versions", "rust-toolchain*"]),
+                      ".python-version", ".tool-versions", "rust-toolchain*", "pom.xml", "build.gradle", "build.gradle.kts",
+                      "settings.gradle", "settings.gradle.kts", "gradle.properties", "libs.versions.toml",
+                      "gradle-wrapper.properties"]),
     ("deployment and infrastructure", ["Dockerfile", "Dockerfile.*", "*.dockerfile", "docker-compose*.y*ml",
                                        "compose*.y*ml", "wrangler.toml", "wrangler.json", "wrangler.jsonc", "*.tf",
                                        "*.tfvars", "deploy/*", "*/deploy/*", "infra/*", "k8s/*", "helm/*",
                                        "fly.toml", "vercel.json", "netlify.toml", "Procfile"]),
-    ("secrets", [".env", ".env.*", "*.env", ".dev.vars*", "*.pem", "*.key", "*.p12", "*.pfx", "*secret*",
-                 "*credential*"]),
+    ("secrets", [".env", ".env.*", "*.env", ".dev.vars*", "*.pem", "*.p12", "*.pfx", "*secrets*", "secret.*",
+                 "*[._-]secret.*", "*credentials*", "credential.*", "id_rsa*", "id_ed25519*"]),
     ("database migrations and schemas", ["migrations/*", "*/migrations/*", "*.sql", "*.prisma", "schema.*",
                                          "*/schema.*", "alembic/*", "*/alembic/*"]),
     ("architecture decisions", ["docs/adr/*", "*/docs/adr/*", "adr/*", "docs/decisions/*"]),
 ]
 
-# Names that usually decide who may do what. Strong stems match anywhere
-# (AuthService.ts, useAuth.ts, authentication.py, oauth2.ts, password.ts);
-# common words need a separator around them. Repositories may exempt false hits.
+# Names that usually decide who may do what. A stem counts at the start of a
+# word: after a separator or at a camelCase step (AuthService.ts, useAuth.ts,
+# authentication.py, oauth2.ts, password.ts), never inside one (designer,
+# assignIn, avoidCollision, useAuthor). Common words need a separator on both
+# sides. Repositories may exempt false hits, and *.key files (often locale
+# files) are judged here, where they can be exempted, not as a core rule.
 NAME_LABEL = "authentication, permissions or secrets"
+WORD_START = r"(?:^|(?<=[/_.\-])|(?<=[a-z0-9])(?=[A-Z]))"
 NAME_STRONG = re.compile(
-    r"auth|passw(or)?d|jwt|oidc|saml|credential|secret|permission|rbac|webauthn|passkey|keymaster|"
-    r"crypto|signer|login|logout|signin|signup|csrf",
-    re.IGNORECASE,
+    WORD_START + r"(?i:auth(?!or)|passw(?:or)?d|jwt|oauth|oidc|saml|credential|secret(?!ar)|permission|rbac|"
+    r"webauthn|passkey|keymaster|crypto|signer|login|logout|signin|signup|csrf)"
 )
 NAME_WORD = re.compile(
-    r"(^|[/_.-])(acl|sso|cors|tokens?|polic(y|ies)|guards?|gates?|approvals?|signing|signatures?|"
-    r"middleware|sandbox)([/_.-]|$)",
+    r"(?:^|[/_.-])(?:acl|sso|cors|tokens?|polic(?:y|ies)|guards?|gates?|approvals?|signing|signatures?|"
+    r"middleware|sandbox)(?:[/_.-]|$)",
     re.IGNORECASE,
 )
+NAME_GLOBS = ["*.key"]
 
 
 def _glob_hit(path: str, globs: list[str]) -> bool:
@@ -178,9 +187,24 @@ def git(*args: str, ok_missing: bool = False) -> str | None:
     return p.stdout
 
 
+# Every byte as text, whatever the pull request's .gitattributes says: a
+# "*.test.js -diff" or textconv line would otherwise hide every test change.
+DIFF_FLAGS = ("--no-color", "--text", "--no-textconv", "--no-ext-diff")
+
+
+def merge_base(base: str, head: str) -> str:
+    return git("merge-base", base, head).strip()
+
+
+def content_at(rev: str, path: str) -> str | None:
+    """A file's bytes at a commit (no filters, no textconv), or None if absent."""
+    out = git("cat-file", "blob", f"{rev}:{path}", ok_missing=True)
+    return out
+
+
 def changes(base: str, head: str) -> list[Change]:
     """Files changed between the merge base of base and head, and head."""
-    out = git("diff", "--name-status", "-M", "--no-color", "-z", f"{base}...{head}")
+    out = git("diff", *DIFF_FLAGS, "--name-status", "-M", "-z", f"{base}...{head}")
     parts = out.split("\0")
     result: list[Change] = []
     i = 0
@@ -198,7 +222,7 @@ def changes(base: str, head: str) -> list[Change]:
 def hunks(base: str, head: str, change: Change) -> tuple[list[str], list[str]]:
     """Lines removed and added in one file; a rename is compared with its old path."""
     paths = [change.old_path, change.path] if change.old_path else [change.path]
-    out = git("diff", "-U0", "--no-color", "-M", f"{base}...{head}", "--", *paths)
+    out = git("diff", *DIFF_FLAGS, "-U0", "-M", f"{base}...{head}", "--", *paths)
     removed, added = [], []
     in_hunk = False
     for line in out.splitlines():
@@ -215,7 +239,7 @@ def hunks(base: str, head: str, change: Change) -> tuple[list[str], list[str]]:
 
 def policy_at(base: str) -> str | None:
     """The policy file as the base commit has it: never the pull request's copy."""
-    return git("show", f"{base}:{POLICY_PATH}", ok_missing=True)
+    return content_at(base, POLICY_PATH)
 
 
 # --- risk tier -----------------------------------------------------------------
@@ -257,7 +281,8 @@ def why_high(change: Change, policy: dict) -> str | None:
                 return label
         if _glob_hit(path, policy.get("high", [])):
             return "the repository's policy"
-        if (NAME_STRONG.search(path) or NAME_WORD.search(path)) and not _glob_hit(path, policy.get("not_high", [])):
+        named = NAME_STRONG.search(path) or NAME_WORD.search(path) or _glob_hit(path, NAME_GLOBS)
+        if named and not _glob_hit(path, policy.get("not_high", [])):
             return NAME_LABEL
     return None
 
@@ -278,40 +303,87 @@ def risk_tier(chs: list[Change], policy: dict, raise_to: str | None = None) -> R
 
 # --- test integrity -------------------------------------------------------------
 
+# How a test is switched off or narrowed, on a line the pull request adds.
+# Each is anchored to a test (a test function as the receiver, a test name as
+# the first argument, a test call's options) so that ordinary code that skips
+# rows or lists todos (iter.skip(1), { skip: 10 }, todo: "buy milk") is quiet.
+TEST_FN = r"\b(?:it|test|describe|suite|context|bench|specify)"
 SWITCHED_OFF = [
-    (re.compile(r"\.(skip|only|todo|fixme|failing|skipIf|runIf)\b\s*[(.`]"), "a test switched off or narrowed"),
-    (re.compile(r"(^|[^\w.$])(xit|xtest|xdescribe|xcontext|xsuite|fit|fdescribe|fcontext|ftest)\s*[(.]"), "a test switched off or narrowed"),
-    (re.compile(r"\b(skip|only|todo)\s*:"), "a test switched off or narrowed (test option)"),
-    (re.compile(r"\bt\.(skip|todo)\s*\("), "a test switched off at run time"),
-    (re.compile(r"\bmark\.(skip|skipif|xfail)\b|\bunittest\.(skip|skipIf|skipUnless|expectedFailure)\b|@expectedFailure\b"), "a test switched off or expected to fail"),
+    (re.compile(TEST_FN + r"(?:\.\w+)*\.(?:skip|only|todo|fixme|failing|skipIf|runIf)\b"), "a test switched off or narrowed"),
+    (re.compile(r"\.(?:skip|only|todo|fixme|failing)\s*\(\s*[\"'`]"), "a test switched off or narrowed"),
+    (re.compile(r"(?:^|[^\w.$])(?:xit|xtest|xdescribe|xcontext|xsuite|xspecify|fit|fdescribe|fcontext|ftest)\s*[(.]"), "a test switched off or narrowed"),
+    (re.compile(TEST_FN + r"(?:\.\w+)*\s*\(.*[{,]\s*(?:skip|only|todo)\s*:(?!\s*(?:false|0|undefined|null)\b)"), "a test switched off or narrowed (test option)"),
+    (re.compile(r"\bt\.(?:skip|todo)\s*\("), "a test switched off at run time"),
+    (re.compile(r"\bmark\.(?:skip|skipif|xfail)\b|\bunittest\.(?:skip|skipIf|skipUnless|expectedFailure)\b"), "a test switched off or expected to fail"),
+    (re.compile(r"^\s*@(?:skip|skipIf|skipUnless|expectedFailure|xfail)\b"), "a test switched off or expected to fail"),
     (re.compile(r"^\s*pytestmark\s*="), "a whole module's tests marked (pytestmark)"),
-    (re.compile(r"\b(pytest\.(skip|xfail)|self\.skipTest)\s*\(|\braise\s+(unittest\.)?SkipTest\b"), "a test switched off at run time"),
-    (re.compile(r"#\[\s*(ignore\b|cfg_attr\s*\(.*\bignore\b)"), "a Rust test ignored"),
-    (re.compile(r"\bt\.(Skip|SkipNow|Skipf)\s*\("), "a Go test skipped"),
-    (re.compile(r"@(Disabled|Ignore)\b"), "a JVM test disabled"),
+    (re.compile(r"^\s*__test__\s*=\s*False\b"), "a whole module or class excluded from collection (__test__ = False)"),
+    (re.compile(r"\b(?:pytest\.(?:skip|xfail|importorskip)|self\.skipTest)\s*\(|\braise\s+(?:unittest\.)?SkipTest\b"), "a test switched off at run time"),
+    (re.compile(r"#\[\s*(?:ignore\b|cfg_attr\s*\(.*\bignore\b)"), "a Rust test ignored"),
+    (re.compile(r"\bt\.(?:Skip|SkipNow|Skipf)\s*\("), "a Go test skipped"),
+    (re.compile(r"^\s*//\s*(?:go:build|\+build)\b.*\bignore\b"), "a Go test file excluded from the build"),
+    (re.compile(r"@(?:Disabled|Ignore)\b"), "a JVM test disabled"),
 ]
 CANNOT_FAIL = re.compile(
-    r"\bassert\s+(True|1)\b|\bassert(\.ok)?\s*\(\s*(true|1)\s*\)"
-    r"|expect\s*\(\s*(true|1)\s*\)\s*\.\s*(toBe|toEqual|toBeTruthy)"
-    r"|\bassertTrue\s*\(\s*(True|true)\s*\)|\bassert!\s*\(\s*true\s*\)"
+    r"\bassert\s+(?:True|1)\b|\bassert(?:\.ok)?\s*\(\s*(?:true|1)\s*\)"
+    r"|expect\s*\(\s*(?:true|1)\s*\)\s*\.\s*(?:toBe|toEqual|toBeTruthy)"
+    r"|\bassertTrue\s*\(\s*(?:True|true)\s*\)|\bassert!\s*\(\s*true\s*\)"
 )
 EARLY_RETURN = re.compile(r"^\s*return\s*;?\s*$")
-BLOCK_COMMENT_OPEN = re.compile(r"^\s*(/\*|\"\"\"|''')\s*$")
-TEST_DEF = re.compile(
-    r"^\s*(async\s+)?def\s+test\w*\s*\(|\b(it|test|bench)\s*(\.\w+)*\s*\(\s*[\"'`]|^\s*func\s+Test\w*\s*\(|#\[\s*test\s*\]"
-)
+# What makes a test run: counted in the whole file at the merge base and at the
+# head, so deleting a #[test], renaming class TestX to X or dropping its
+# TestCase base is a test lost, whatever else the change adds.
+TEST_DEFS = [
+    re.compile(r"^\s*(?:async\s+)?def\s+test\w*\s*\("),
+    re.compile(r"^\s*class\s+Test\w*"),
+    re.compile(r"^\s*class\s+\w+\s*\([^)]*\bTestCase\b"),
+    re.compile(TEST_FN + r"(?:\.\w+)*\s*\(\s*[\"'`]"),
+    re.compile(r"^\s*func\s+(?:Test|Benchmark|Fuzz)\w*\s*\("),
+    re.compile(r"#\[\s*(?:\w+::)*test\b"),
+    re.compile(r"@(?:Test|ParameterizedTest)\b"),
+]
 ASSERTION = re.compile(
-    r"\b(assert\w*|expect|should|t\.(Error|Errorf|Fatal|Fatalf|Fail)|require\.\w+|"
+    r"\b(?:assert\w*|expect|t\.(?:Error|Errorf|Fatal|Fatalf|Fail)|require\.\w+|"
     r"self\.assert\w*|assert_eq!|assert_ne!|assert!|debug_assert\w*!)\s*[(!.]"
-    r"|^\s*assert\s"
+    r"|\.should\b|^\s*assert\s"
 )
 
+C_LIKE = re.compile(r"\.(?:[cm]?[jt]sx?|go|rs|java|kts?|cs|swift|c|cc|cpp|h|hpp|php|scala|dart|groovy)$", re.IGNORECASE)
+HASH = re.compile(r"\.(?:py|pyi|rb|sh|bash|pl|r|ex|exs)$", re.IGNORECASE)
+BLOCK = re.compile(r"/\*.*?(?:\*/|\Z)", re.DOTALL)
+TRIPLE = re.compile(r"(?:\"\"\".*?(?:\"\"\"|\Z)|'''.*?(?:'''|\Z))", re.DOTALL)
 
-def _count(pattern: re.Pattern, lines: list[str]) -> int:
-    return sum(len(pattern.findall(line)) for line in lines if not line.lstrip().startswith(("//", "#", "*")))
+
+def code_only(path: str, text: str) -> list[str]:
+    """The file's lines with comments taken out, so a commented-out test is lost.
+
+    Line breaks inside a removed comment are kept, so the rest keep their shape.
+    A string holding // or # is cut short too, on both sides alike."""
+    def keep_lines(m: re.Match) -> str:
+        return "\n" * m.group(0).count("\n")
+
+    if C_LIKE.search(path):
+        text = BLOCK.sub(keep_lines, text)
+        return [re.sub(r"//.*", "", line) for line in text.splitlines()]
+    if HASH.search(path):
+        if path.lower().endswith((".py", ".pyi")):
+            text = TRIPLE.sub(keep_lines, text)
+        return [re.sub(r"#.*", "", line) for line in text.splitlines()]
+    return text.splitlines()
 
 
-def test_integrity(chs: list[Change], diff_of) -> Report:
+def tally(lines: list[str]) -> tuple[int, int]:
+    asserts = sum(len(ASSERTION.findall(line)) for line in lines)
+    defs = sum(len(p.findall(line)) for line in lines for p in TEST_DEFS)
+    return asserts, defs
+
+
+RUST_INLINE_TESTS = re.compile(r"#\[\s*cfg\s*\(\s*test\s*\)\s*\]")
+
+
+def test_integrity(chs: list[Change], diff_of, content_of) -> Report:
+    """diff_of(change) gives (removed, added) lines; content_of(side, path) the
+    file at the merge base ("base") or the head ("head"), or None."""
     rep = Report("test-integrity")
     for ch in chs:
         was_test = bool(ch.old_path and is_test(ch.old_path))
@@ -323,12 +395,17 @@ def test_integrity(chs: list[Change], diff_of) -> Report:
             what = "deleted" if ch.status == "D" else "changed"
             rep.findings.append((ch.path, f"an existing snapshot or fixture was {what}: check it was not regenerated to match broken output"))
             continue
-        if not now_test:
+        old_path = ch.old_path or ch.path
+        before = content_of("base", old_path) if ch.status != "A" else None
+        # Rust keeps unit tests beside the code, in #[cfg(test)] modules.
+        inline = (not now_test and ch.status != "D" and ch.path.endswith(".rs")
+                  and before is not None and bool(RUST_INLINE_TESTS.search(before)))
+        if not (now_test or inline):
             continue
         if ch.status == "D":
             rep.findings.append((ch.path, "an existing test file was deleted"))
             continue
-        removed, added = diff_of(ch)
+        _removed, added = diff_of(ch)
         existed = ch.status != "A"
         seen = set()
 
@@ -345,15 +422,16 @@ def test_integrity(chs: list[Change], diff_of) -> Report:
                 once("an assertion that cannot fail", line)
             if existed and EARLY_RETURN.search(line):
                 once("an early return added to a test file", line)
-            if existed and BLOCK_COMMENT_OPEN.search(line):
-                once("a block comment opened in a test file", line)
-        if existed:
-            lost = _count(ASSERTION, removed) - _count(ASSERTION, added)
-            if lost > 0:
-                rep.findings.append((ch.path, f"{lost} assertion{'s' if lost != 1 else ''} removed and not replaced"))
-            gone = _count(TEST_DEF, removed) - _count(TEST_DEF, added)
-            if gone > 0:
-                rep.findings.append((ch.path, f"{gone} test{'s' if gone != 1 else ''} removed or no longer collected"))
+        if existed and before is not None:
+            after = content_of("head", ch.path) or ""
+            a0, d0 = tally(code_only(old_path, before))
+            a1, d1 = tally(code_only(ch.path, after))
+            if a0 > a1:
+                lost = a0 - a1
+                rep.findings.append((ch.path, f"{lost} assertion{'s' if lost != 1 else ''} removed, commented out or switched off, and not replaced"))
+            if d0 > d1:
+                gone = d0 - d1
+                rep.findings.append((ch.path, f"{gone} test{'s' if gone != 1 else ''} removed, commented out or no longer collected"))
     return rep
 
 
@@ -426,7 +504,10 @@ def main(argv: list[str] | None = None) -> int:
             where = f"{args.base[:12]}:{POLICY_PATH}"
             rep = risk_tier(chs, load_policy(policy_at(args.base), where), args.raise_to)
         else:
-            rep = test_integrity(chs, lambda ch: hunks(args.base, args.head, ch))
+            mb = merge_base(args.base, args.head)
+            rev = {"base": mb, "head": args.head}
+            rep = test_integrity(chs, lambda ch: hunks(args.base, args.head, ch),
+                                 lambda side, path: content_at(rev[side], path))
     except GitError as e:
         print(f"::error title=Verification could not read the diff::{_msg(str(e))} "
               "(check out with fetch-depth: 0 so the base and the merge base are present)")
