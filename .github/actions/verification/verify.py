@@ -768,7 +768,8 @@ def live_statements(path: str, text: str, only: set[int] | None = None) -> list[
         if d:
             # An attribute alone on its line: take the declaration it marks.
             # Blank lines and comments (empty once scanned) may sit between.
-            while (ATTRIBUTE_ONLY.match(code[j]) or not code[j].strip()) and j + 1 < len(code) and j - i < 10:
+            # No line limit: the loop only passes attribute and blank lines.
+            while (ATTRIBUTE_ONLY.match(code[j]) or not code[j].strip()) and j + 1 < len(code):
                 j += 1
         else:
             depth = _depth(code[i])

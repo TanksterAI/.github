@@ -1326,6 +1326,11 @@ class TestIntegrity(Base):
                 {"tests/bl.rs": "#[test]\nfn keeps() {\n    assert!(ok());\n}\n",
                  "tests/bl2.rs": "#[test]\n\n// formats output\nfn formats_output() {\n    check_format(out());\n}\n"},
                 1, "- `tests/bl.rs`: 1 test removed", "moved to another test file"),
+            "many blank lines and attributes between #[test] and the function": (
+                {"tests/bl3.rs": "#[test]\n" + "\n" * 12 + "#[ignore = \"slow\"]\nfn denies_guest() {\n    check_denied(guest());\n}\n#[test]\nfn keeps() {\n    assert!(ok());\n}\n"},
+                {"tests/bl3.rs": "#[test]\nfn keeps() {\n    assert!(ok());\n}\n",
+                 "tests/bl4.rs": "#[test]\n" + "\n" * 12 + "#[ignore = \"slow\"]\nfn formats_output() {\n    check_format(out());\n}\n"},
+                1, "- `tests/bl3.rs`: 1 test removed", "moved to another test file"),
             "an assertion moved into an unused helper inside the test module": (
                 {"tests/a.rs": rs_a, "src/lib.rs": lib},
                 {"tests/a.rs": rs_a.replace("    assert_eq!(\n        check(guest()),\n        false\n    );\n", ""),
