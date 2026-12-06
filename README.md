@@ -483,30 +483,49 @@ the step. The risk tier never fails a run; it is there for a person or a
 ruleset to act on. If git cannot read the diff (a shallow clone, a missing
 commit), the step fails with git's message rather than reporting a low tier.
 
-A file's loss is excused only for the statements that reappear, the same once
-whitespace and trailing commas are ignored (string contents included, so
-statements that differ only in their strings stay different; a wrapped
-assertion, including one that opens a dict or object with `{`, is compared
-whole, not by its first line such as `expect(` or `assert x == {`, so a
-formatter re-wrapping a moved assertion still matches), as new live code (not in a comment or a
-string) in another test file of the same pull request that its runner runs (a
-collected name, a Rust file with a `#[cfg(test)]` module, or a JVM test source
-with `@Test`), each statement used once: those are a note, not a finding. New tests
-elsewhere never excuse a loss. If a file's scan ends inside an unclosed string
-or comment, that file is counted from its diff, each line as code alone, and a
-block comment opened in it is a finding; a change that makes a readable file
-unreadable to the scanner is itself a finding. A rename
-its runner no longer collects (`.test.js` to `.js`, `test_x.py` to
-`check_x.py`, `tests/a.rs` to `tests/common/a.rs`, a `_windows_test.go`
-suffix), an added or changed `//go:build` line on a Go test file that existed,
-or a new `#[cfg(...)]` on a Rust test, or on a module that holds tests (named
-`tests`, `*_test` and the like, a `cfg` naming `test`, or a `#[test]` inside),
-that existed (matched by name,
-comments ignored; a renamed test gaining one; a file-level `#![cfg]`), is a
-finding; a new test may be conditional from the start, and a feature or
-platform `cfg` on a production module is not a test condition. A single
-generic assertion line (`require.NoError(t, err)`) copied into any new test
-file can still excuse the loss of one such line.
+A file's loss is excused only for the statements that reappear as new live
+code (not in a comment or a string) in another test file of the same pull
+request, each statement used once: those are a note, not a finding. New tests
+elsewhere never excuse a loss.
+
+- **What counts as the same statement.** Two statements match when they are
+  the same once whitespace and trailing commas are ignored. String contents
+  count, so statements that differ only in their strings stay different. A
+  wrapped assertion is compared whole, not by a generic first line such as
+  `expect(` or `assert x == {`: lines are joined while a bracket (`(`, `[`
+  or `{`) stays open, a matcher is chained on the next line (`.toBe(false)`),
+  or a Python line ends in a backslash. A formatter re-wrapping a moved
+  assertion therefore still matches. A test attribute on a line of its own
+  (`#[test]`, `@Test`, `[Fact]`) is joined to the declaration it marks, so
+  two tests are told apart by their names.
+- **Where a move can land.** The destination is judged by name heuristics,
+  not by reading the runner's configuration: a name the usual runners
+  collect, a Rust file with a `#[cfg(test)]` module (and only inside that
+  module), or a JVM test source with `@Test`. A runner configured to skip a
+  matching file is not detected.
+- **Files the scanner cannot read.** If a file's scan ends inside an unclosed
+  string or comment, that file is counted from its diff, each line as code
+  alone, and a block comment opened in it is a finding. A change that makes
+  a readable file unreadable to the scanner is itself a finding.
+- **Conditions and renames.** These are findings:
+  - a rename its runner no longer collects (`.test.js` to `.js`,
+    `test_x.py` to `check_x.py`, `tests/a.rs` to `tests/common/a.rs`, a
+    `_windows_test.go` suffix);
+  - an added or changed `//go:build` line on a Go test file that existed;
+  - a new or changed `#[cfg(...)]` on a Rust test that existed, or on a
+    module that holds tests (named `tests`, `*_test` and the like, a `cfg`
+    naming `test`, or a `#[test]` inside), including an out-of-line
+    `mod tests;`. Tests are matched by name, comments are ignored, and `cfg`
+    values (`target_os = "linux"`) are compared;
+  - a renamed test gaining a condition (a test moved to another file is not
+    a rename);
+  - a file-level `#![cfg]`.
+
+  A new test may be conditional from the start, and a feature or platform
+  `cfg` on a production module is not a test condition.
+- **Known limit.** A single generic assertion line (`require.NoError(t, err)`)
+  copied into any new test file can still excuse the loss of one such line.
+
 Comments and literals are told apart by a small scanner that knows JS/TS
 regular expressions and template literals, Go raw strings, Rust strings and raw
 strings, and Python triple quotes, so `'/files/*'` or `/\/*$/` is not a comment,

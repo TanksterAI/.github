@@ -381,6 +381,16 @@ def js_template_end(text: str, i: int) -> tuple[int, bool]:
                     if not ok:
                         return n, False
                     continue
+                if text.startswith("//", k):  # a comment: its braces do not count
+                    e = text.find("\n", k)
+                    k = n if e < 0 else e
+                    continue
+                if text.startswith("/*", k):
+                    e = text.find("*/", k + 2)
+                    if e < 0:
+                        return n, False
+                    k = e + 2
+                    continue
                 if c in "\"'":
                     q, k = c, k + 1
                     while k < n and text[k] not in (q, "\n"):
@@ -398,7 +408,7 @@ def js_template_end(text: str, i: int) -> tuple[int, bool]:
     return n, False
 
 
-def scan(path: str, text: str) -> tuple[list[str], bool]:
+def scan(path: str, text: str, keep_strings: bool = False) -> tuple[list[str], bool]:
     """The file's lines as code alone, and whether the scan ended cleanly.
 
     Comments are removed and string, character and regular-expression
@@ -408,7 +418,9 @@ def scan(path: str, text: str) -> tuple[list[str], bool]:
     Python triple quotes. Quotes and every line break are kept, so test names
     stay recognisable (test('', ...)) and lines keep their places. "Clean" is
     false when the file ends inside an unclosed literal or comment: the scan
-    misread something, and the caller does not trust its counts."""
+    misread something, and the caller does not trust its counts. With
+    keep_strings, only comments are removed: literals stay as written (Rust
+    cfg values such as target_os = "linux" must be compared)."""
     c_like = bool(C_LIKE.search(path))
     hashed = bool(HASH.search(path))
     if not (c_like or hashed):
@@ -421,7 +433,10 @@ def scan(path: str, text: str) -> tuple[list[str], bool]:
     i, n = 0, len(text)
 
     def blank(start: int, end: int, open_q: str, close_q: str) -> None:
-        out.append(open_q + "\n" * text.count("\n", start, end) + close_q)
+        if keep_strings:
+            out.append(text[start:end])
+        else:
+            out.append(open_q + "\n" * text.count("\n", start, end) + close_q)
 
     def prev_significant() -> str:
         """The code just before here, up to its last line break, without
@@ -502,7 +517,7 @@ def scan(path: str, text: str) -> tuple[list[str], bool]:
             if ch == "'":
                 m = RUST_CHAR.match(text, i)
                 if m:
-                    out.append("''")
+                    out.append(m.group(0) if keep_strings else "''")
                     i = m.end()
                 else:  # a lifetime
                     out.append(ch)
@@ -592,17 +607,30 @@ RUST_TEST_ATTR = re.compile(r"#\[\s*(?:\w+::)*test\b")
 
 def _rust_mod_body(text: str, start: int) -> str:
     """The body of an inline module whose name ends at start ("" for mod x;).
-    Expects code_only text, so braces in strings and comments are gone."""
+    Expects text with comments removed; braces in strings and chars are
+    skipped."""
     k = start
     while k < len(text) and text[k].isspace():
         k += 1
     if k >= len(text) or text[k] != "{":
         return ""
-    depth = 0
-    for j in range(k, len(text)):
-        depth += {"{": 1, "}": -1}.get(text[j], 0)
-        if depth == 0:
-            return text[k:j + 1]
+    depth, j = 0, k
+    while j < len(text):
+        c = text[j]
+        if c == '"':  # a string (comments are already gone): skip it whole
+            j += 1
+            while j < len(text) and text[j] != '"':
+                j += 2 if text[j] == "\\" else 1
+        elif c == "'":
+            m = RUST_CHAR.match(text, j)
+            if m:
+                j = m.end()
+                continue
+        elif c in "{}":
+            depth += 1 if c == "{" else -1
+            if depth == 0:
+                return text[k:j + 1]
+        j += 1
     return text[k:]
 
 
@@ -612,9 +640,10 @@ def rust_test_conditions(text: str) -> dict[str, set[str]]:
     tests when its name has test or tests as a word (tests, unit_tests, not
     attestation), a cfg on it mentions test, or a test function is
     in its body; production modules (mod unix, mod serde_impl;) are not
-    tracked, so a feature or platform cfg on them is not a finding. Pass code
-    with comments removed (code_only), so a comment or a doc comment between
-    attributes changes nothing."""
+    tracked, so a feature or platform cfg on them is not a finding. Pass the
+    text with comments removed and literals kept (rust_code), so a comment or
+    a doc comment between attributes changes nothing and a changed cfg value
+    (target_os = "linux" to "windows") is seen."""
     out: dict[str, set[str]] = {}
     for m in RUST_ITEM.finditer(text):
         attrs, kind, name = m.group(1), m.group(2), m.group(3)
@@ -655,39 +684,70 @@ def _statement_key(text: str) -> str:
     return key.rstrip(";,")
 
 
-def live_statements(path: str, text: str) -> list[tuple[str, int, int]]:
+RUST_TEST_MODULE = re.compile(r"#\[\s*cfg\s*\(\s*test\s*\)\s*\]\s*(?:#\[[^\]]*\]\s*)*(?:pub(?:\([^)]*\))?\s+)?mod\s+\w+\s*\{")
+ATTRIBUTE_ONLY = re.compile(r"^\s*(?:#\[.*\]|@[\w.]+(?:\(.*\))?|\[\w+(?:\(.*\))?\])\s*$")
+
+
+def rust_test_module_lines(text: str) -> set[int]:
+    """The lines (0-based) inside #[cfg(test)] module bodies of a Rust
+    source file, from code_only text."""
+    lines: set[int] = set()
+    for m in RUST_TEST_MODULE.finditer(text):
+        body = _rust_mod_body(text, m.end() - 1)
+        first = text.count("\n", 0, m.start())
+        lines.update(range(first, first + body.count("\n") + 2))
+    return lines
+
+
+def live_statements(path: str, text: str, only: set[int] | None = None) -> list[tuple[str, int, int]]:
     """The file's live assertions and test definitions, each as (key,
-    assertions, tests). The key is the raw normalised text of the whole
-    statement: an assertion whose brackets stay open on its first line is
-    joined with the lines that close them, because formatters wrap long
-    assertions and their first lines (expect(, self.assertEqual() are the
-    same everywhere. The scan only decides what is live, so statements that
-    differ only inside their strings stay different."""
+    assertions, tests), from the lines in only when it is given. The key is
+    the raw text of the whole statement (see _statement_key):
+    - an assertion whose brackets stay open on its first line is joined with
+      the lines that close them, because formatters wrap long assertions and
+      their first lines (expect(, self.assertEqual(, assert x == {) are the
+      same everywhere;
+    - a line chained onto it (.toBe(false) on the next line), or a Python
+      line ending in a backslash, is joined too;
+    - a test attribute on a line of its own (#[test], @Test, [Fact]) is
+      joined with the declaration it marks, so two tests are told apart by
+      their names.
+    Assertions and tests are counted over every joined line. The scan only
+    decides what is live, so statements that differ only inside their
+    strings stay different."""
     raw = text.splitlines()
     code = code_only(path, text)
     out: list[tuple[str, int, int]] = []
     i = 0
     while i < len(code):
         a, d = tally([code[i]])
-        if not (a or d):
+        if not (a or d) or (only is not None and i not in only):
             i += 1
             continue
-        parts, j = [raw[i]], i
-        if not d:  # a test definition opens its body: keep its own line only
-            depth = _depth(code[i])
-            while depth > 0 and j + 1 < len(code) and j - i < 50:
+        j = i
+        if d:
+            # An attribute alone on its line: take the declaration it marks.
+            while ATTRIBUTE_ONLY.match(code[j]) and j + 1 < len(code) and j - i < 10:
                 j += 1
-                parts.append(raw[j])
-                depth += _depth(code[j])
-        out.append((_statement_key(" ".join(parts)), a, d))
+        else:
+            depth = _depth(code[i])
+            while j + 1 < len(code) and j - i < 50:
+                nxt = code[j + 1].lstrip()
+                if depth > 0 or code[j].rstrip().endswith("\\") or nxt.startswith((".", "?.")):
+                    j += 1
+                    depth += _depth(code[j])
+                else:
+                    break
+        a, d = tally(code[i:j + 1])
+        out.append((_statement_key(" ".join(raw[i:j + 1])), a, d))
         i = j + 1
     return out
 
 
-def live_test_lines(path: str, text: str) -> dict[str, int]:
+def live_test_lines(path: str, text: str, only: set[int] | None = None) -> dict[str, int]:
     """How often each live statement (see live_statements) occurs, by key."""
     out: dict[str, int] = {}
-    for key, _, _ in live_statements(path, text):
+    for key, _, _ in live_statements(path, text, only):
         out[key] = out.get(key, 0) + 1
     return out
 
@@ -702,6 +762,31 @@ def removed_statements(old_path: str, before: str, path: str, after: str) -> lis
             left[key] -= 1
         else:
             out.append((key, a, d))
+    return out
+
+
+def rust_code(path: str, text: str) -> str:
+    """Rust text with comments removed and literals kept."""
+    return "\n".join(scan(path, text, keep_strings=True)[0])
+
+
+def rust_condition_findings(old_path: str, before: str, path: str, after: str, added: list[str],
+                            moved_here: set[str]) -> list[tuple[str, str]]:
+    """New conditions on Rust tests, test modules or whole test files that
+    already existed, as (what, evidence). A new conditional test counts as a
+    rename only when a test it could replace is gone from this file and did
+    not land, unchanged in name, in another changed file (moved_here)."""
+    out: list[tuple[str, str]] = []
+    code0, code1 = rust_code(old_path, before), rust_code(path, after)
+    was, now = rust_test_conditions(code0), rust_test_conditions(code1)
+    gone_tests = {k for k in was if k.startswith("fn ")} - set(now) - moved_here
+    for item, conds in now.items():
+        if item in was and conds - was[item]:
+            out.append(("a Rust test compiled only under a condition", f"{item}: #[cfg({', '.join(sorted(conds - was[item]))})]"))
+        if item not in was and conds and item.startswith("fn ") and gone_tests:
+            out.append(("a Rust test renamed and compiled only under a condition", f"{item}: #[cfg({', '.join(sorted(conds))})]"))
+    if len(RUST_INNER_CFG.findall(code1)) > len(RUST_INNER_CFG.findall(code0)):
+        out.append(("a whole Rust test file compiled only under a condition", next((x for x in added if "#![" in x), "#![cfg(...)]")))
     return out
 
 
@@ -723,6 +808,14 @@ def test_integrity(chs: list[Change], diff_of, content_of) -> Report:
     # Where a moved test may land: live code (not a comment or a string) that is
     # new in a test file the runner collects, by normalised line.
     landed: dict[str, dict[str, int]] = {}
+    # Rust test functions at the head of each changed file, so a test moved
+    # to another file is not read as renamed in the one it left.
+    rust_heads: dict[str, set[str]] = {}
+    for ch in chs:
+        if ch.path.endswith(".rs") and ch.status != "D":
+            head = content_of("head", ch.path)
+            if head is not None:
+                rust_heads[ch.path] = {k for k in rust_test_conditions(rust_code(ch.path, head)) if k.startswith("fn ")}
     for ch in chs:
         was_test = bool(ch.old_path and is_test(ch.old_path))
         now_test = is_test(ch.path)
@@ -743,6 +836,12 @@ def test_integrity(chs: list[Change], diff_of, content_of) -> Report:
         inline = (not now_test and ch.path.endswith(".rs")
                   and any(t is not None and RUST_INLINE_TESTS.search(t) for t in (before, after)))
         if not (now_test or inline):
+            # A source file with no test marker may still declare an
+            # out-of-line test module (mod tests;) that gains a condition.
+            if ch.path.endswith(".rs") and before is not None and after is not None:
+                elsewhere_rs = set().union(*(v for k, v in rust_heads.items() if k != ch.path))
+                for what, line in rust_condition_findings(old_path, before, ch.path, after, diff_of(ch)[1], elsewhere_rs):
+                    rep.findings.append((ch.path, f"{what}: {line.strip()[:120]!r}"))
             continue
         if ch.status == "D":
             what = "a source file holding tests was deleted" if inline else "an existing test file was deleted"
@@ -750,8 +849,12 @@ def test_integrity(chs: list[Change], diff_of, content_of) -> Report:
             continue
         removed, added = diff_of(ch)
         if after is not None and runs_tests(ch.path, after):
-            fresh = live_test_lines(ch.path, after)
-            for key, k in (live_test_lines(old_path, before) if before is not None else {}).items():
+            # In a Rust source file only its #[cfg(test)] modules run as tests,
+            # so only statements inside them can receive a moved test.
+            only1 = rust_test_module_lines("\n".join(code_only(ch.path, after))) if inline else None
+            only0 = rust_test_module_lines("\n".join(code_only(old_path, before))) if inline and before is not None else None
+            fresh = live_test_lines(ch.path, after, only1)
+            for key, k in (live_test_lines(old_path, before, only0) if before is not None else {}).items():
                 if fresh.get(key):
                     fresh[key] = max(0, fresh[key] - k)
             landed[ch.path] = fresh
@@ -780,17 +883,9 @@ def test_integrity(chs: list[Change], diff_of, content_of) -> Report:
             if new_c:
                 once("a build constraint added or changed in a Go test file (it runs only where the constraint holds)", new_c[0])
         if ch.path.endswith(".rs"):
-            code0 = "\n".join(code_only(old_path, before))
-            code1 = "\n".join(code_only(ch.path, after or ""))
-            was, now = rust_test_conditions(code0), rust_test_conditions(code1)
-            gone_tests = {k for k in was if k.startswith("fn ")} - set(now)
-            for item, conds in now.items():
-                if item in was and conds - was[item]:
-                    once("a Rust test compiled only under a condition", f"{item}: #[cfg({', '.join(sorted(conds - was[item]))})]")
-                if item not in was and conds and item.startswith("fn ") and gone_tests:
-                    once("a Rust test renamed and compiled only under a condition", f"{item}: #[cfg({', '.join(sorted(conds))})]")
-            if len(RUST_INNER_CFG.findall(code1)) > len(RUST_INNER_CFG.findall(code0)):
-                once("a whole Rust test file compiled only under a condition", next((x for x in added if "#![" in x), "#![cfg(...)]"))
+            elsewhere_rs = set().union(*(v for k, v in rust_heads.items() if k != ch.path))
+            for what, line in rust_condition_findings(old_path, before, ch.path, after or "", added, elsewhere_rs):
+                once(what, line)
         lines0, ok0 = scan(old_path, before)
         lines1, ok1 = scan(ch.path, after or "")
         if ok0 and ok1:

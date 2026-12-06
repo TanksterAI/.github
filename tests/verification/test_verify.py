@@ -1270,6 +1270,77 @@ class TestIntegrity(Base):
         self.assertIn("- `test/obj.test.js`: 2 assertions removed", out)
         self.assertNotIn("moved to another test file", out)
 
+    def test_coderabbit_round_8_cases(self):
+        """Each case: (base files, head files, expected exit, text that must appear, text that must not)."""
+        rs_a = "#[test]\nfn deny() {\n    assert_eq!(\n        check(guest()),\n        false\n    );\n}\n#[test]\nfn allow() {\n    assert!(check(admin()));\n}\n"
+        lib = "pub fn f() -> bool { true }\n#[cfg(test)]\nmod tests {\n    #[test]\n    fn t() { assert!(super::f()); }\n}\n"
+        cases = {
+            "a comment with a brace inside a template placeholder": (
+                {"test/c.test.js": "test('c', () => {\n  expect(a).toBe(1);\n});\n"},
+                {"test/c.test.js": "const s = `x ${/* { */ value} y`;\ntest('c', () => {\n  expect(a).toBe(1);\n});\n"},
+                0, None, "scanner cannot close"),
+            "an assertion moved into a production helper beside a test module": (
+                {"tests/a.rs": rs_a, "src/lib.rs": lib},
+                {"tests/a.rs": rs_a.replace("    assert_eq!(\n        check(guest()),\n        false\n    );\n", ""),
+                 "src/lib.rs": lib.replace("pub fn f() -> bool { true }\n", "pub fn f() -> bool { true }\npub fn unused() {\n    assert_eq!(\n        check(guest()),\n        false\n    );\n}\n")},
+                1, "- `tests/a.rs`: 1 assertion removed", "moved to another test file"),
+            "a different Rust test whose attribute line matches": (
+                {"tests/g.rs": "#[test]\nfn denies_guest() {\n    check_denied(guest());\n}\n#[test]\nfn keeps() {\n    assert!(ok());\n}\n"},
+                {"tests/g.rs": "#[test]\nfn keeps() {\n    assert!(ok());\n}\n",
+                 "tests/h.rs": "#[test]\nfn formats_output() {\n    check_format(out());\n}\n"},
+                1, "- `tests/g.rs`: 1 test removed", "moved to another test file"),
+            "a matcher chained on the next line": (
+                {"test/m.test.js": "test('m', () => {\n  expect(result)\n    .toBe(false);\n  expect(k).toBe(1);\n});\n"},
+                {"test/m.test.js": "test('m', () => {\n  expect(k).toBe(1);\n});\n",
+                 "test/m2.test.js": "test('n', () => {\n  expect(result)\n    .toBe(true);\n});\n"},
+                1, "- `test/m.test.js`: 1 assertion removed", "moved to another test file"),
+            "a Python assertion continued with a backslash": (
+                {"tests/test_b.py": "def test_b():\n    assert \\\n        value == 3\n    assert ok\n"},
+                {"tests/test_b.py": "def test_b():\n    assert ok\n",
+                 "tests/test_b2.py": "def test_c():\n    assert \\\n        value == 4\n"},
+                1, "- `tests/test_b.py`: 1 assertion removed", "moved to another test file"),
+            "a wrapped statement with an inner assertion, moved": (
+                {"test/w.test.js": "test('w', () => {\n  expect(() => {\n    expect(read()).toBe(1);\n  }).not.toThrow();\n  expect(k).toBe(1);\n});\n"},
+                {"test/w.test.js": "test('w', () => {\n  expect(k).toBe(1);\n});\n",
+                 "test/w2.test.js": "describe('d', () => {\n  test('w', () => {\n    expect(() => {\n      expect(read()).toBe(1);\n    }).not.toThrow();\n  });\n});\n"},
+                0, "2 assertions moved", "removed"),
+            "an out-of-line tests module gaining a condition": (
+                {"src/lib.rs": "pub fn f() {}\nmod tests;\n"},
+                {"src/lib.rs": "pub fn f() {}\n#[cfg(windows)]\nmod tests;\n"},
+                1, "compiled only under a condition", None),
+            "a cfg value changed": (
+                {"tests/o.rs": '#[test]\n#[cfg(target_os = "linux")]\nfn o() {\n    assert!(f());\n}\n'},
+                {"tests/o.rs": '#[test]\n#[cfg(target_os = "windows")]\nfn o() {\n    assert!(f());\n}\n'},
+                1, "compiled only under a condition", None),
+            "a comment beside an unchanged cfg value": (
+                {"tests/o.rs": '#[test]\n#[cfg(target_os = "linux")] // flaky elsewhere\nfn o() {\n    assert!(f());\n}\n'},
+                {"tests/o.rs": '#[test]\n#[cfg(target_os = "linux")] // flaky on macOS, see the issue\nfn o() {\n    assert!(f());\n}\n'},
+                0, None, "condition"),
+            "a test moved to another file beside a new conditional test": (
+                {"tests/a2.rs": "#[test]\nfn old_case() {\n    assert!(f());\n}\n#[test]\nfn stays() {\n    assert!(g());\n}\n"},
+                {"tests/a2.rs": "#[test]\nfn stays() {\n    assert!(g());\n}\n#[test]\n#[cfg(unix)]\nfn unix_only() {\n    assert!(h());\n}\n",
+                 "tests/b2.rs": "#[test]\nfn old_case() {\n    assert!(f());\n}\n"},
+                0, None, "renamed"),
+        }
+        for name, (base, head, want, must, mustnt) in cases.items():
+            with self.subTest(name=name):
+                for path, text in base.items():
+                    self.r.write(path, text)
+                self.base = self.r.commit("before " + name)
+                for path, text in head.items():
+                    self.r.write(path, text)
+                code, out, _ = self.integrity("--enforce")
+                self.assertEqual(code, want, out)
+                if must:
+                    self.assertIn(must, out)
+                if mustnt:
+                    self.assertNotIn(mustnt, out)
+                self.r.git("reset", "-q", "--hard", self.base)
+                self.r.git("clean", "-qfd")
+                for path in base:
+                    self.r.remove(path)
+                self.base = self.r.commit("clean up " + name)
+
     def test_a_cfg_on_a_production_rust_module_is_not_a_test_condition(self):
         base = ("pub fn f() -> u8 { 1 }\nmod serde_impl;\npub mod unix {\n    pub fn g() {}\n}\nmod attestation {\n    pub fn h() {}\n}\n"
                 "#[cfg(test)]\nmod tests {\n    #[test]\n    fn t() { assert_eq!(super::f(), 1); }\n}\n")
