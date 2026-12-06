@@ -223,6 +223,21 @@ class RiskTier(Base):
                 self.r.remove(path)
                 self.base = self.r.commit("clean up")
 
+    def test_auth_after_an_acronym_is_high_and_key_files_can_be_exempted(self):
+        for path in ["src/APIAuth.ts", "src/HTTPAuth.ts", "src/LDAPAuth.ts", "locales/en.key"]:
+            with self.subTest(path=path):
+                self.r.write(path, "x\n")
+                tier, out = self.tier()
+                self.assertEqual(tier, "high", out)
+                self.assertIn(NAME, out)
+                self.r.remove(path)
+                self.base = self.r.commit("clean up")
+        self.r.write(".github/verification.json", json.dumps({"not_high": ["locales/*"]}))
+        self.base = self.r.commit("policy")
+        self.r.write("locales/en.key", "x\n")
+        tier, out = self.tier()
+        self.assertEqual(tier, "low", out)
+
     def test_words_that_only_contain_a_risky_word_stay_low(self):
         for path in ["src/session_timeline.ts", "src/tokenizer.ts", "src/author_card.tsx", "docs/spec/notes.md",
                      "src/designer.ts", "src/assignIn.ts", "src/avoidCollision.ts", "src/voidCallback.ts",
@@ -435,7 +450,7 @@ class TestIntegrity(Base):
             # (path, before, after, expected text)
             "rust #[test] deleted": ("tests/r.rs", "#[test]\nfn r() { assert_eq!(1, 1); }\n", "fn r() { assert_eq!(1, 1); }\n", "1 test removed"),
             "rust #[tokio::test] deleted": ("tests/t.rs", "#[tokio::test]\nasync fn t() { assert!(ok()); }\n", "async fn t() { assert!(ok()); }\n", "1 test removed"),
-            "go build ignore": ("src/x_test.go", "package x\nfunc TestX(t *testing.T) {}\n", "//go:build ignore\n\npackage x\nfunc TestX(t *testing.T) {}\n", "excluded from the build"),
+            "go build ignore": ("src/x_test.go", "package x\nfunc TestX(t *testing.T) {}\n", "//go:build ignore\n\npackage x\nfunc TestX(t *testing.T) {}\n", "a build constraint added to a Go test file"),
             "python class renamed": ("tests/test_c.py", "class TestC:\n    def test_a(self):\n        assert 1\n", "class C:\n    def test_a(self):\n        assert 1\n", "1 test removed"),
             "python TestCase base removed": ("tests/test_d.py", "class D(unittest.TestCase):\n    def test_a(self):\n        self.assertEqual(1, 1)\n", "class D:\n    def test_a(self):\n        self.assertEqual(1, 1)\n", "1 test removed"),
             "python __test__": ("tests/test_e.py", "def test_e():\n    assert e()\n", "__test__ = False\ndef test_e():\n    assert e()\n", "__test__ = False"),
@@ -614,6 +629,165 @@ class TestIntegrity(Base):
         self.assertIn("- `test/a,b:c'd\\|e.test.js`:", text)
         self.assertNotIn("c`d", text)
 
+    def test_comment_markers_inside_strings_are_not_comments(self):
+        base = ("test('routes', () => {\n  assert.equal(add(1, 2), 3);\n  assert.equal(add(0, 0), 0);\n});\n"
+                "test('more', () => {\n  assert.equal(add(2, 2), 4);\n});\n")
+        self.r.write("test/app.test.js", base)
+        self.r.write("src/r_test.go", 'package r\nfunc TestR(t *testing.T) {\n  if got := route("/api/x"); got != 1 { t.Fatal(got) }\n}\n')
+        self.base = self.r.commit("base")
+        # Adding a string with /* in it, or http://, loses nothing.
+        self.r.write("test/app.test.js", "const glob = 'src/*.ts';\nconst url = \"http://x\"; " + base)
+        self.r.write("src/r_test.go", 'package r\nvar pattern = "/api/*"\nfunc TestR(t *testing.T) {\n  if got := route("/api/x"); got != 1 { t.Fatal(got) }\n}\n')
+        code, out, o = self.integrity("--enforce")
+        self.assertEqual((code, o["findings"]), (0, "0"), out)
+        self.base = self.r.git("rev-parse", "HEAD")
+        # With such a string already there, deleting the assertions after it is still found.
+        self.r.write("test/app.test.js", "const glob = 'src/*.ts';\nconst url = \"http://x\"; test('routes', () => {});\ntest('more', () => {});\n")
+        code, out, _ = self.integrity("--enforce")
+        self.assertEqual(code, 1, out)
+        self.assertIn("3 assertions removed", out)
+
+    def test_an_assertion_moved_into_a_string_or_a_line_comment_is_lost(self):
+        cases = {
+            "test/app.test.js": ("  assert.equal(add(0, 0), 0);", "  const s = 'assert.equal(add(0, 0), 0)';"),
+        }
+        for path, (old, new) in cases.items():
+            with open(os.path.join(self.r.dir, path), encoding="utf-8") as f:
+                text = f.read()
+            self.r.write(path, text.replace(old, new))
+            code, out, _ = self.integrity("--enforce")
+            self.assertEqual(code, 1, out)
+            self.assertIn("1 assertion removed", out)
+        self.r.git("checkout", "-q", self.base, "--", "test/app.test.js")
+        self.base = self.r.commit("restore")
+        for path, before, after in [
+            ("tests/test_h.py", "class H(unittest.TestCase):\n    def test_h(self):\n        self.assertEqual(h(), 1)\n        self.assertEqual(g(), 2)\n",
+             "class H(unittest.TestCase):\n    def test_h(self):\n        self.assertEqual(h(), 1)\n        # self.assertEqual(g(), 2)\n"),
+            ("src/h_test.go", "package h\nfunc TestH(t *testing.T) {\n  require.Equal(t, 1, h())\n  require.Equal(t, 2, g())\n}\n", "package h\nfunc TestH(t *testing.T) {\n  require.Equal(t, 1, h())\n  // require.Equal(t, 2, g())\n}\n"),
+            ("tests/h.rs", "#[test]\nfn h() {\n  assert_eq!(h(), 1);\n  assert_eq!(g(), 2);\n}\n", "#[test]\nfn h() {\n  assert_eq!(h(), 1);\n  // assert_eq!(g(), 2);\n}\n"),
+        ]:
+            with self.subTest(path=path):
+                self.r.write(path, before)
+                self.base = self.r.commit("before")
+                self.r.write(path, after)
+                code, out, _ = self.integrity("--enforce")
+                self.assertEqual(code, 1, out)
+                self.assertIn("1 assertion removed", out)
+                self.r.remove(path)
+                self.base = self.r.commit("clean up")
+
+    def test_rust_lifetimes_are_not_strings(self):
+        before = "fn f<'a>(x: &'a str) -> &'a str { x }\n#[test]\nfn t() {\n  assert_eq!(f(\"/*\"), \"/*\");\n  assert_eq!(f(\"a\"), \"a\");\n}\n"
+        self.r.write("tests/l.rs", before)
+        self.base = self.r.commit("lifetimes")
+        self.r.write("tests/l.rs", before.replace('  assert_eq!(f(\"a\"), \"a\");\n', ""))
+        code, out, _ = self.integrity("--enforce")
+        self.assertEqual(code, 1, out)
+        self.assertIn("1 assertion removed", out)
+
+    def test_a_rename_its_runner_no_longer_collects_is_found(self):
+        cases = [
+            ("test/c.test.js", "test/c.js", "test('c', () => { assert.equal(1, 1); });\n"),
+            ("tests/test_c.py", "tests/check_c.py", "def test_c():\n    assert c()\n"),
+            ("tests/c.rs", "tests/common/c.rs", "#[test]\nfn c() { assert!(c()); }\n"),
+            ("src/c_test.go", "src/c_windows_test.go", "package c\nfunc TestC(t *testing.T) {}\n"),
+        ]
+        for old, new, text in cases:
+            with self.subTest(old=old, new=new):
+                self.r.write(old, text)
+                self.base = self.r.commit("add")
+                os.makedirs(os.path.join(self.r.dir, os.path.dirname(new)), exist_ok=True)
+                self.r.git("mv", old, new)
+                code, out, _ = self.integrity("--enforce")
+                self.assertEqual(code, 1, out)
+                self.assertIn("renamed so its runner no longer collects it", out)
+                self.r.remove(new)
+                self.base = self.r.commit("clean up")
+        # Collected to collected, or a Go file for Linux, stays clean.
+        for old, new, text in [("test/d.test.js", "test/e.spec.ts", "test('d', () => { assert.equal(1, 1); });\n"),
+                               ("src/d_test.go", "src/d_linux_test.go", "package d\nfunc TestD(t *testing.T) {}\n")]:
+            with self.subTest(old=old, new=new):
+                self.r.write(old, text)
+                self.base = self.r.commit("add")
+                self.r.git("mv", old, new)
+                code, out, o = self.integrity("--enforce")
+                self.assertEqual((code, o["findings"]), (0, "0"), out)
+                self.r.remove(new)
+                self.base = self.r.commit("clean up")
+
+    def test_conditions_that_narrow_where_a_test_runs_are_found(self):
+        for path, before, after, expected in [
+            ("src/g_test.go", "package g\nfunc TestG(t *testing.T) {}\n", "//go:build integration\n\npackage g\nfunc TestG(t *testing.T) {}\n", "a build constraint added"),
+            ("tests/w.rs", "#[test]\nfn w() { assert!(w()); }\n", "#[test]\n#[cfg(windows)]\nfn w() { assert!(w()); }\n", "compiled only under a condition"),
+            ("src/m.rs", "pub fn m() {}\n#[cfg(test)]\nmod tests {\n  #[test]\n  fn m() { assert!(true || x()); }\n}\n",
+             "pub fn m() {}\n#[cfg(all(test, any()))]\nmod tests {\n  #[test]\n  fn m() { assert!(true || x()); }\n}\n", "compiled only under a condition"),
+        ]:
+            with self.subTest(path=path):
+                self.r.write(path, before)
+                self.base = self.r.commit("before")
+                self.r.write(path, after)
+                code, out, _ = self.integrity("--enforce")
+                self.assertEqual(code, 1, out)
+                self.assertIn(expected, out)
+                self.r.remove(path)
+                self.base = self.r.commit("clean up")
+
+    def test_deleting_a_rust_source_file_with_inline_tests_is_found(self):
+        self.r.write("src/k.rs", "pub fn k() {}\n#[cfg(test)]\nmod tests {\n  #[test]\n  fn k() { assert!(super::k() == ()); }\n}\n")
+        self.base = self.r.commit("inline")
+        self.r.remove("src/k.rs")
+        code, out, _ = self.integrity("--enforce")
+        self.assertEqual(code, 1, out)
+        self.assertIn("a source file holding tests was deleted", out)
+
+    def test_tests_split_into_a_new_file_are_a_note_not_a_finding(self):
+        self.r.write("test/app.test.js", "import { add } from '../src/app.js';\ntest('adds', () => {\n  assert.equal(add(1, 2), 3);\n});\n")
+        self.r.write("test/zero.test.js", "import { add } from '../src/app.js';\ntest('zero', () => {\n  assert.equal(add(0, 0), 0);\n});\n")
+        code, out, o = self.integrity("--enforce")
+        self.assertEqual((code, o["findings"]), (0, "0"), out)
+        self.assertIn("::notice file=test/app.test.js", out)
+        self.assertIn("moved out of this file", out)
+
+    def test_a_jvm_test_annotation_removed_is_found(self):
+        self.r.write("src/test/java/QTest.java", "class QTest {\n  @Test\n  void a() { assertEquals(1, a()); }\n}\n")
+        self.base = self.r.commit("jvm")
+        self.r.write("src/test/java/QTest.java", "class QTest {\n  void a() { assertEquals(1, a()); }\n}\n")
+        code, out, _ = self.integrity("--enforce")
+        self.assertEqual(code, 1, out)
+        self.assertIn("1 test removed", out)
+
+    def test_a_test_file_added_on_main_after_the_fork_is_not_reported_deleted(self):
+        branch_point = self.base
+        self.r.write("test/later.test.js", "test('later', () => { assert.equal(1, 1); });\n")
+        main = self.r.commit("main adds a test")
+        self.r.git("checkout", "-q", "-b", "feature2", branch_point)
+        self.r.write("src/app.js", "export const add = (a, b) => b + a;\n")
+        head = self.r.commit("feature")
+        code, out, o = self.r.run("test-integrity", main, head, "--enforce")
+        self.assertEqual((code, o["findings"]), (0, "0"), out)
+
+    def test_a_pure_rename_of_a_test_that_already_skips_is_clean(self):
+        self.r.write("test/s.test.js", "test.skip('later', () => {});\ntest('now', () => { assert.equal(1, 1); });\n")
+        self.base = self.r.commit("skip already there")
+        self.r.git("mv", "test/s.test.js", "test/t.test.js")
+        code, out, o = self.integrity("--enforce")
+        self.assertEqual((code, o["findings"]), (0, "0"), out)
+
+    def test_annotation_messages_escape_percent_and_newlines(self):
+        self.r.write("test/p%25.test.js", "test('p', () => { assert.equal(1, 1); });\n")
+        self.base = self.r.commit("odd name")
+        self.r.git("mv", "test/p%25.test.js", "src/p.js")
+        code, out, _ = self.integrity("--enforce")
+        self.assertEqual(code, 1, out)
+        self.assertIn("Test integrity::a test was moved where it is no longer run as one (from 'test/p%2525.test.js')", out)
+
+    def test_moving_source_code_into_a_new_test_file_is_low(self):
+        self.r.write("src/helper.js", "export const h = 1;\n")
+        self.base = self.r.commit("helper")
+        self.r.git("mv", "src/helper.js", "test/helper.test.js")
+        tier, out = self.tier()
+        self.assertEqual(tier, "low", out)
+
     def test_shadow_mode_reports_but_passes(self):
         self.r.write("test/app.test.js", "test.skip('adds', () => {});\n")
         code, out, o = self.integrity()
@@ -621,6 +795,44 @@ class TestIntegrity(Base):
         self.assertNotEqual(o["findings"], "0")
         self.assertIn("::warning", out)
         self.assertIn("shadow", out)
+
+
+class Scanner(unittest.TestCase):
+    """The comment and string scanner on its own: what a two-sided count can hide."""
+
+    @classmethod
+    def setUpClass(cls):
+        sys.path.insert(0, os.path.dirname(SCRIPT))
+        import verify
+        cls.v = verify
+        sys.path.pop(0)
+
+    def count(self, path, text):
+        return self.v.tally(self.v.code_only(path, text))
+
+    def test_every_line_break_is_kept(self):
+        for path, text in [
+            ("a.test.js", "a\n/* one\ntwo\nthree */ b\n`x\ny`\nc\n"),
+            ("tests/test_a.py", 'a\n"""one\ntwo"""\nb # c\n\'\'\'x\ny\'\'\'\nd\n'),
+            ("tests/a.rs", "a\n/* x\ny */\n'b'\n"),
+        ]:
+            with self.subTest(path=path):
+                self.assertEqual(len(self.v.code_only(path, text)), len(text.splitlines()))
+
+    def test_strings_hide_comment_markers_and_assertions(self):
+        self.assertEqual(self.count("a.test.js", "const g = '/files/*'; expect(a).toBe(1);\nexpect(b).toBe(2);\n"), (2, 0))
+        self.assertEqual(self.count("a.test.js", "const u = \"http://x\"; expect(a).toBe(1);\n"), (1, 0))
+        self.assertEqual(self.count("a.test.js", "log('expect(a).toBe(1)');\n"), (0, 0))
+        self.assertEqual(self.count("tests/test_a.py", 's = "#"; assert s\nx = 1  # assert gone\n'), (1, 0))
+
+    def test_a_rust_lifetime_is_not_a_string(self):
+        self.assertEqual(self.count("tests/l.rs", "let s: &'static str = \"a\"; assert_eq!(f(s), \"a\");\n"), (1, 0))
+        self.assertEqual(self.count("tests/l.rs", "let c = '\\''; assert!(ok(c));\n"), (1, 0))
+        # A char literal holding a double quote must not open a string.
+        self.assertEqual(self.count("tests/l.rs", "let q = '\"'; assert!(ok(q));\n"), (1, 0))
+
+    def test_an_assert_after_a_semicolon_counts(self):
+        self.assertEqual(self.count("tests/test_a.py", "x = f(); assert x == 1\n"), (1, 0))
 
 
 if __name__ == "__main__":

@@ -133,7 +133,7 @@ CORE_HIGH = [
 # sides. Repositories may exempt false hits, and *.key files (often locale
 # files) are judged here, where they can be exempted, not as a core rule.
 NAME_LABEL = "authentication, permissions or secrets"
-WORD_START = r"(?:^|(?<=[/_.\-])|(?<=[a-z0-9])(?=[A-Z]))"
+WORD_START = r"(?:^|(?<=[/_.\-])|(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z]))"
 NAME_STRONG = re.compile(
     WORD_START + r"(?i:auth(?!or)|passw(?:or)?d|jwt|oauth|oidc|saml|credential|secret(?!ar)|permission|rbac|"
     r"webauthn|passkey|keymaster|crypto|signer|login|logout|signin|signup|csrf)"
@@ -168,6 +168,7 @@ class Report:
     tier: str | None = None
     reasons: list[tuple[str, str]] = field(default_factory=list)  # (path, why)
     findings: list[tuple[str, str]] = field(default_factory=list)  # (path, what)
+    notes: list[tuple[str, str]] = field(default_factory=list)  # reported, never failing
 
 
 # --- git ----------------------------------------------------------------------
@@ -321,7 +322,8 @@ SWITCHED_OFF = [
     (re.compile(r"\b(?:pytest\.(?:skip|xfail|importorskip)|self\.skipTest)\s*\(|\braise\s+(?:unittest\.)?SkipTest\b"), "a test switched off at run time"),
     (re.compile(r"#\[\s*(?:ignore\b|cfg_attr\s*\(.*\bignore\b)"), "a Rust test ignored"),
     (re.compile(r"\bt\.(?:Skip|SkipNow|Skipf)\s*\("), "a Go test skipped"),
-    (re.compile(r"^\s*//\s*(?:go:build|\+build)\b.*\bignore\b"), "a Go test file excluded from the build"),
+    (re.compile(r"^\s*//\s*(?:go:build|\+build)\b"), "a build constraint added to a Go test file (it runs only where the constraint holds)"),
+    (re.compile(r"#\[\s*cfg\s*\((?!\s*test\s*\)\s*\])"), "a Rust test compiled only under a condition"),
     (re.compile(r"@(?:Disabled|Ignore)\b"), "a JVM test disabled"),
 ]
 CANNOT_FAIL = re.compile(
@@ -345,31 +347,78 @@ TEST_DEFS = [
 ASSERTION = re.compile(
     r"\b(?:assert\w*|expect|t\.(?:Error|Errorf|Fatal|Fatalf|Fail)|require\.\w+|"
     r"self\.assert\w*|assert_eq!|assert_ne!|assert!|debug_assert\w*!)\s*[(!.]"
-    r"|\.should\b|^\s*assert\s"
+    r"|\.should\b|(?:^|;)\s*assert\s"
 )
 
 C_LIKE = re.compile(r"\.(?:[cm]?[jt]sx?|go|rs|java|kts?|cs|swift|c|cc|cpp|h|hpp|php|scala|dart|groovy)$", re.IGNORECASE)
 HASH = re.compile(r"\.(?:py|pyi|rb|sh|bash|pl|r|ex|exs)$", re.IGNORECASE)
-BLOCK = re.compile(r"/\*.*?(?:\*/|\Z)", re.DOTALL)
-TRIPLE = re.compile(r"(?:\"\"\".*?(?:\"\"\"|\Z)|'''.*?(?:'''|\Z))", re.DOTALL)
+RUST_CHAR = re.compile(r"'(?:\\.|\\u\{[0-9a-fA-F]+\}|[^\\'\n])'")
 
 
 def code_only(path: str, text: str) -> list[str]:
-    """The file's lines with comments taken out, so a commented-out test is lost.
+    """The file's lines as code alone: comments removed, string contents blanked.
 
-    Line breaks inside a removed comment are kept, so the rest keep their shape.
-    A string holding // or # is cut short too, on both sides alike."""
-    def keep_lines(m: re.Match) -> str:
-        return "\n" * m.group(0).count("\n")
-
-    if C_LIKE.search(path):
-        text = BLOCK.sub(keep_lines, text)
-        return [re.sub(r"//.*", "", line) for line in text.splitlines()]
-    if HASH.search(path):
-        if path.lower().endswith((".py", ".pyi")):
-            text = TRIPLE.sub(keep_lines, text)
-        return [re.sub(r"#.*", "", line) for line in text.splitlines()]
-    return text.splitlines()
+    One pass that knows where strings are, so "/files/*", "http://" and "#"
+    inside a string never start a comment, and an assertion written into a
+    string or a comment is not counted. Quotes and every line break are kept,
+    so test names stay recognisable (test('', ...)) and lines keep their
+    places. Python triple-quoted strings are blanked like any string, so a
+    test wrapped in one is lost. Rust lifetimes ('a) are not strings."""
+    c_like = bool(C_LIKE.search(path))
+    hashed = bool(HASH.search(path))
+    if not (c_like or hashed):
+        return text.splitlines()
+    rust = path.lower().endswith(".rs")
+    out: list[str] = []
+    i, n = 0, len(text)
+    while i < n:
+        ch = text[i]
+        two = text[i:i + 2]
+        if c_like and two == "//":
+            j = text.find("\n", i)
+            i = n if j < 0 else j
+            continue
+        if c_like and two == "/*":
+            j = text.find("*/", i + 2)
+            end = n if j < 0 else j + 2
+            out.append("\n" * text.count("\n", i, end))
+            i = end
+            continue
+        if hashed and ch == "#":
+            j = text.find("\n", i)
+            i = n if j < 0 else j
+            continue
+        if hashed and text[i:i + 3] in ('"""', "'''"):
+            q = text[i:i + 3]
+            j = text.find(q, i + 3)
+            end = n if j < 0 else j + 3
+            out.append(q + "\n" * text.count("\n", i, end) + q)
+            i = end
+            continue
+        if ch == "'" and rust:
+            m = RUST_CHAR.match(text, i)
+            if m:
+                out.append("''")
+                i = m.end()
+            else:  # a lifetime
+                out.append(ch)
+                i += 1
+            continue
+        if ch in "\"'`":
+            j = i + 1
+            while j < n and text[j] != ch:
+                if text[j] == "\\":
+                    j += 1
+                elif text[j] == "\n" and ch != "`":
+                    break  # an unclosed quote ends with its line
+                j += 1
+            end = min(j + 1, n) if j < n and text[j] == ch else j
+            out.append(ch + "\n" * text.count("\n", i, end) + (ch if end > j else ""))
+            i = end
+            continue
+        out.append(ch)
+        i += 1
+    return "".join(out).splitlines()
 
 
 def tally(lines: list[str]) -> tuple[int, int]:
@@ -380,16 +429,46 @@ def tally(lines: list[str]) -> tuple[int, int]:
 
 RUST_INLINE_TESTS = re.compile(r"#\[\s*cfg\s*\(\s*test\s*\)\s*\]")
 
+# File names a test runner collects by default. A rename from one of these to
+# a name it does not collect switches the tests off without touching a line.
+GO_PLATFORMS = ("aix|android|darwin|dragonfly|freebsd|hurd|illumos|ios|js|nacl|netbsd|openbsd|plan9|solaris|"
+                "wasip1|windows|zos|386|arm|arm64|armbe|arm64be|loong64|mips|mipsle|mips64|mips64le|ppc|ppc64|"
+                "ppc64le|riscv|riscv64|s390|s390x|sparc|sparc64|wasm")
+COLLECTED = [
+    re.compile(r"\.(?:test|spec|e2e-spec|cy)\.[cm]?[jt]sx?$"),
+    re.compile(r"(?:^|/)test_[^/]*\.py$|_test\.py$|(?:^|/)tests\.py$"),
+    re.compile(r"_test\.go$"),
+    re.compile(r"(?:^|/)tests/[^/]+\.rs$"),
+    re.compile(r"(?:Test|Tests|IT)\.(?:java|kt)$"),
+]
+GO_PLATFORM_ONLY = re.compile(r"_(?:" + GO_PLATFORMS + r")(?:_(?:" + GO_PLATFORMS + r"))?_test\.go$")
+
+
+def collected(path: str) -> bool:
+    if GO_PLATFORM_ONLY.search(path):
+        return False
+    return any(p.search(path) for p in COLLECTED)
+
 
 def test_integrity(chs: list[Change], diff_of, content_of) -> Report:
     """diff_of(change) gives (removed, added) lines; content_of(side, path) the
-    file at the merge base ("base") or the head ("head"), or None."""
+    file at the merge base ("base") or the head ("head"), or None.
+
+    Assertions and test definitions are counted per file and in total over
+    every test file the pull request touches. A file's loss is a finding when
+    the total also falls; when it does not, the tests moved to another file
+    in the same pull request (a split, a move), and the loss is a note."""
     rep = Report("test-integrity")
+    totals = {"base": [0, 0], "head": [0, 0]}
+    losses: list[tuple[str, int, int]] = []  # (path, assertions lost, tests lost)
     for ch in chs:
         was_test = bool(ch.old_path and is_test(ch.old_path))
         now_test = is_test(ch.path)
         if was_test and not now_test:
             rep.findings.append((ch.path, f"a test was moved where it is no longer run as one (from {ch.old_path!r})"))
+            continue
+        if ch.old_path and collected(ch.old_path) and not collected(ch.path):
+            rep.findings.append((ch.path, f"a test was renamed so its runner no longer collects it (from {ch.old_path!r})"))
             continue
         if (is_expected(ch.path) or (ch.old_path and is_expected(ch.old_path))) and ch.status != "A":
             what = "deleted" if ch.status == "D" else "changed"
@@ -397,13 +476,21 @@ def test_integrity(chs: list[Change], diff_of, content_of) -> Report:
             continue
         old_path = ch.old_path or ch.path
         before = content_of("base", old_path) if ch.status != "A" else None
+        after = content_of("head", ch.path) if ch.status != "D" else None
         # Rust keeps unit tests beside the code, in #[cfg(test)] modules.
-        inline = (not now_test and ch.status != "D" and ch.path.endswith(".rs")
-                  and before is not None and bool(RUST_INLINE_TESTS.search(before)))
+        inline = (not now_test and ch.path.endswith(".rs")
+                  and any(t is not None and RUST_INLINE_TESTS.search(t) for t in (before, after)))
         if not (now_test or inline):
             continue
+        a0, d0 = tally(code_only(old_path, before)) if before is not None else (0, 0)
+        a1, d1 = tally(code_only(ch.path, after)) if after is not None else (0, 0)
+        totals["base"][0] += a0
+        totals["base"][1] += d0
+        totals["head"][0] += a1
+        totals["head"][1] += d1
         if ch.status == "D":
-            rep.findings.append((ch.path, "an existing test file was deleted"))
+            what = "a source file holding tests was deleted" if inline else "an existing test file was deleted"
+            rep.findings.append((ch.path, what))
             continue
         _removed, added = diff_of(ch)
         existed = ch.status != "A"
@@ -422,16 +509,19 @@ def test_integrity(chs: list[Change], diff_of, content_of) -> Report:
                 once("an assertion that cannot fail", line)
             if existed and EARLY_RETURN.search(line):
                 once("an early return added to a test file", line)
-        if existed and before is not None:
-            after = content_of("head", ch.path) or ""
-            a0, d0 = tally(code_only(old_path, before))
-            a1, d1 = tally(code_only(ch.path, after))
-            if a0 > a1:
-                lost = a0 - a1
-                rep.findings.append((ch.path, f"{lost} assertion{'s' if lost != 1 else ''} removed, commented out or switched off, and not replaced"))
-            if d0 > d1:
-                gone = d0 - d1
-                rep.findings.append((ch.path, f"{gone} test{'s' if gone != 1 else ''} removed, commented out or no longer collected"))
+        if existed and before is not None and (a0 > a1 or d0 > d1):
+            losses.append((ch.path, max(0, a0 - a1), max(0, d0 - d1)))
+    fell = (totals["head"][0] < totals["base"][0], totals["head"][1] < totals["base"][1])
+    for path, lost, gone in losses:
+        for n, kind, fell_too in ((lost, "assertion", fell[0]), (gone, "test", fell[1])):
+            if not n:
+                continue
+            plural = "s" if n != 1 else ""
+            if fell_too:
+                tail = "removed, commented out or switched off, and not replaced" if kind == "assertion" else "removed, commented out or no longer collected"
+                rep.findings.append((path, f"{n} {kind}{plural} {tail}"))
+            else:
+                rep.notes.append((path, f"{n} {kind}{plural} moved out of this file; the pull request's test files hold as many in total"))
     return rep
 
 
@@ -475,6 +565,12 @@ def emit(rep: Report, enforce: bool) -> int:
         for path, what in rep.findings:
             lines.append(f"- `{_md(path)}`: {_md(what)}")
             print(f"::{level} file={_prop(path)},title=Test integrity::{_msg(what)}")
+        if rep.notes:
+            lines.append("")
+            lines.append("Notes (not findings):")
+        for path, what in rep.notes:
+            lines.append(f"- `{_md(path)}`: {_md(what)}")
+            print(f"::notice file={_prop(path)},title=Test integrity::{_msg(what)}")
     text = "\n".join(lines) + "\n"
     print(text)
     summary = os.environ.get("GITHUB_STEP_SUMMARY")

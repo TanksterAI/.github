@@ -483,10 +483,22 @@ the step. The risk tier never fails a run; it is there for a person or a
 ruleset to act on. If git cannot read the diff (a shallow clone, a missing
 commit), the step fails with git's message rather than reporting a low tier.
 
+Counts are netted over every test file the pull request touches: tests split
+into a new file, or moved between files, are a note, not a finding. A rename
+its runner no longer collects (`.test.js` to `.js`, `test_x.py` to
+`check_x.py`, `tests/a.rs` to `tests/common/a.rs`, a `_windows_test.go`
+suffix), an added `//go:build` line or a narrowing `#[cfg(...)]` is a finding.
+Comments and string literals are told apart by a small scanner, so `'/files/*'`
+in a string is not a comment, and an assertion moved into a string is lost.
+
 What it cannot see: these are pattern rules over text, not a parser or a test
-run. A test weakened by changing what it compares (`toBe(3)` to `toBe(4)`), a
-helper made to always pass, a mock that hides the behaviour, or a construct in
-a language it has no rule for will not be found. It narrows what a careless or
+run. A test weakened by changing what it compares (`toBe(3)` to `toBe(4)`, or
+`== 5` to `is not None`), an assertion wrapped in `if False:` or behind
+`testing.Short()`, a helper made to always pass, a mock that hides the
+behaviour, or a construct in a language it has no rule for will not be found.
+Refactors into `test.each`, `parametrize` or table-driven tests, or an
+extracted assertion helper, show as lost tests and need a reviewer to clear
+them. It narrows what a careless or
 gaming change can slip through, and it feeds the risk tier; it does not replace
 running the base commit's tests against the change, or a reviewer.
 
