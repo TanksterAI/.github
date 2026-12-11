@@ -1,0 +1,148 @@
+# Reusable golden-set evaluation harness.
+#
+# Checks out TanksterAI/eval-harness (private) and runs the shared
+# harness over its golden set: the code reviewer and News Brief cases
+# today, more adapters as they are added. The run is deterministic
+# replay and scoring, no model calls, so it is cheap and safe to run
+# on every pull request.
+#
+# The gate is reported, not enforced, unless fail-on-gate is true.
+# With the initial set the gate cannot pass yet (judged claims are
+# below the minimum of 20), and that is an insufficient-evidence
+# result, not a failure. Flip fail-on-gate to true once the set is
+# big enough for a gate decision to mean anything.
+#
+# Requires a fine-grained token with read access to
+# TanksterAI/eval-harness, passed as the ci-token secret. This is the
+# same pattern python-ci.yml uses for a private sibling repo. If the
+# checkout fails, the job degrades to a warning with a written
+# explanation instead of going red for a reason that has nothing to
+# do with the change under review.
+#
+# Depends on TanksterAI/eval-harness existing. Until that repo is
+# created, this workflow warns and skips the run.
+name: eval-harness
+
+on:
+  workflow_call:
+    inputs:
+      runs-on:
+        description: >-
+          Runner label. Empty (the default) follows the organisation's
+          CI_RUNNER variable, which moves CI onto the Cloud Build fallback
+          runner when the included Actions minutes run out, and means
+          ubuntu-latest when that variable is unset. A value here also
+          overrides light.
+        type: string
+        default: ""
+      light:
+        description: >-
+          Run on the Cloud Run light runner, which has no Docker, once the
+          organisation opens the light lane (CI_LIGHT_RUNNER is
+          tankster-light). Until then, or when runs-on is set, it changes
+          nothing. Nothing in this workflow needs Docker, and it sends far
+          less than the 64 MiB the light runner allows a job; false keeps
+          it off the lane anyway.
+        type: boolean
+        default: true
+      harness-ref:
+        description: >-
+          Ref of TanksterAI/eval-harness to run. Defaults to main until
+          the repo has a v1 tag; pin to a tag once one exists.
+        type: string
+        default: main
+      fail-on-gate:
+        description: >-
+          Fail the job when the harness gate fails. Defaults to false:
+          with the initial set the gate cannot pass yet.
+        type: boolean
+        default: false
+    secrets:
+      ci-token:
+        description: Fine-grained PAT with read access to TanksterAI/eval-harness.
+        required: false
+
+permissions:
+  contents: read
+
+jobs:
+  run:
+    name: Golden-set harness
+    # Light lane, run-bound so a light runner only ever takes a job of this
+    # run: see "Light lane" in the README.
+    runs-on: >-
+      ${{ inputs.runs-on
+      || (inputs.light && vars.CI_LIGHT_RUNNER == 'tankster-light'
+      && format('tankster-light-{0}-{1}', github.run_id, github.run_attempt))
+      || vars.CI_RUNNER || 'ubuntu-latest' }}
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - name: Check out the harness
+        id: harness
+        continue-on-error: true
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: TanksterAI/eval-harness
+          ref: ${{ inputs.harness-ref }}
+          token: ${{ secrets.ci-token }}
+          path: _eval-harness
+          persist-credentials: false
+
+      - name: Set up Python
+        if: steps.harness.outcome == 'success'
+        uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: "3.12"
+
+      - name: Run the harness
+        id: run
+        if: steps.harness.outcome == 'success'
+        working-directory: _eval-harness
+        run: |
+          set -euo pipefail
+          pip install -r requirements.txt
+          python3 harness.py
+
+      - name: Upload the report
+        if: always() && steps.harness.outcome == 'success'
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: harness-report
+          path: _eval-harness/runs/latest.json
+          retention-days: 30
+
+      - name: Summarise the run
+        if: always() && steps.harness.outcome == 'success'
+        working-directory: _eval-harness
+        run: |
+          python3 - <<'PY'
+          import json
+          r = json.load(open("runs/latest.json"))
+          c = r["combined"]
+          lines = [
+              f"Cases in the golden set: {c['cases_in_golden_set']}",
+              f"News Brief replay: {r['news_brief']['passed']}/{r['news_brief']['replay_cases_scored']} passed",
+              f"Code reviewer cases loaded: {r['ai_review']['cases_loaded']} (judged findings: {r['ai_review']['judged_findings']}, precision unmeasured)",
+              f"Judged claims: {c['judged_claims']}, true: {c['true_claims']}, precision: {c['precision']}",
+              f"Wilson lower bound (95%): {c['wilson_lower_95']}",
+              f"Gate: {'PASS' if c['gate_pass'] else 'FAIL'} - {c['gate_reason']}",
+          ]
+          with open("summary.md", "w") as f:
+              f.write("\n".join(lines) + "\n")
+          print("\n".join(lines))
+          PY
+          cat summary.md >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Enforce the gate
+        if: steps.harness.outcome == 'success' && inputs.fail-on-gate
+        working-directory: _eval-harness
+        run: |
+          python3 -c "import json, sys; sys.exit(0 if json.load(open('runs/latest.json'))['combined']['gate_pass'] else 1)"
+
+      - name: Report a skipped run
+        if: always() && steps.harness.outcome != 'success'
+        run: |
+          echo "::warning title=Harness run skipped::TanksterAI/eval-harness could not be checked out. Check that the repo exists and the ci-token secret has read access to it."
+          echo "Harness run skipped: TanksterAI/eval-harness could not be checked out. Check that the repo exists and the ci-token secret has read access to it." >> "$GITHUB_STEP_SUMMARY"
