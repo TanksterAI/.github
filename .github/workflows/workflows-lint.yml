@@ -15,6 +15,10 @@
 # fallback runner. A job that really must stay on a GitHub-hosted runner says
 # so with a `# hosted-only` comment on its runs-on line (or on the label).
 #
+# It keeps calls to this repository at @v1, so no caller edits a pin by hand.
+# The agent pipeline, which holds credentials, is the exception: it stays on
+# a SHA, and Renovate moves that SHA.
+#
 # And it keeps the light lane honest: a job that asks for a tankster-light
 # runner (Cloud Run, no Docker) must ask with the run-bound label and must
 # not need Docker. See "Light lane" in the README.
@@ -63,6 +67,13 @@ on:
         description: >-
           What to do about a job-level runs-on that hard-codes a
           GitHub-hosted Ubuntu runner instead of following CI_RUNNER:
+          error, warning or off.
+        type: string
+        default: error
+      ref-policy:
+        description: >-
+          What to do about a call to TanksterAI/.github that is not at @v1
+          (the agent pipeline is the exception: see the step's comment):
           error, warning or off.
         type: string
         default: error
@@ -144,6 +155,90 @@ jobs:
           fi
         env:
           POLICY: ${{ inputs.runner-policy }}
+
+      # Calls to this repository's shared workflows and actions use @v1, so a
+      # change ships by moving the tag and no caller edits a pin by hand. A
+      # full SHA with a '# v1' comment is also accepted, for repositories that
+      # pin everything to a SHA: Renovate moves it when the tag moves. The
+      # one exception is the agent pipeline (auto-merge-gate,
+      # claude-address-feedback, conflict-sweep): those jobs hold the Claude
+      # credentials and write permissions, so they must stay on a full commit
+      # SHA with a '# v1' comment (@v1 itself is refused there). When the tag
+      # moves, Renovate (default.json) opens the pull request that moves the
+      # SHA, and each repository reviews it. self-check.yml runs this exact
+      # script over tests/ref-guard.
+      - name: Shared workflows follow @v1
+        if: ${{ !cancelled() && inputs.ref-policy != 'off' }}
+        run: |
+          set -uo pipefail
+          case "${POLICY}" in
+            error|warning) ;;
+            *) echo "::error title=ref-policy::must be error, warning or off, not '${POLICY}'"; exit 1 ;;
+          esac
+          # TanksterAI/.github itself pins its own actions by SHA on purpose:
+          # a workflow called at @v1 must run the action from the same commit.
+          if [ "$(printf '%s' "${REPOSITORY}" | tr '[:upper:]' '[:lower:]')" = "tanksterai/.github" ]; then
+            echo "TanksterAI/.github publishes these workflows; its own pins are not checked."
+            exit 0
+          fi
+          if ! yq --header-preprocess=false -n '1' >/dev/null 2>&1; then
+            echo "::error title=ref-policy::needs yq v4 (mikefarah) on the runner"; exit 1
+          fi
+          agent='^\.github/workflows/(auto-merge-gate|claude-address-feedback|conflict-sweep)\.ya?ml$'
+          found=0
+          # Reads each job's uses: and each step's uses: as YAML, with its line
+          # and its line comment, so text inside a run: script (a heredoc, say)
+          # is never taken for a call.
+          # shellcheck disable=SC2016 # a yq program, not shell
+          query='.jobs // {} | .[] | ((select(has("uses")) | .uses), (.steps // [] | .[] | select(has("uses")) | .uses))
+            | [line, ., (line_comment // "")] | @tsv'
+          shopt -s nullglob
+          for file in .github/workflows/*.yml .github/workflows/*.yaml; do
+            if ! hits=$(yq --header-preprocess=false -r "${query}" "${file}"); then
+              echo "::warning file=${file},title=Unparsed workflow::yq could not read this file; actionlint reports why."
+              continue
+            fi
+            while IFS=$'\t' read -r line value comment; do
+              [ -n "${line}" ] || continue
+              # owner/repo/path@ref. GitHub matches the owner and repository
+              # without regard to case, so they are compared lower-cased and
+              # removed by position, not by spelling.
+              owner=${value%%/*}; rest=${value#*/}; repo=${rest%%/*}
+              [ "${rest}" != "${value}" ] && [ "${repo}" != "${rest}" ] || continue
+              if [ "$(printf '%s/%s' "${owner}" "${repo}" | tr '[:upper:]' '[:lower:]')" != "tanksterai/.github" ]; then
+                continue
+              fi
+              target=${rest#*/}
+              path=${target%@*}
+              ref=""
+              case "${target}" in *@*) ref=${target##*@} ;; esac
+              comment=$(printf '%s' "${comment}" | sed -E 's/^#//' | tr -d " \t")
+              if [[ "${path}" =~ ${agent} ]]; then
+                if [[ "${ref}" =~ ^[0-9a-f]{40}$ ]] && [ "${comment}" = "v1" ]; then
+                  continue
+                fi
+                msg="The agent pipeline's ${path} is called at @${ref:-(no ref)}. It holds the Claude credentials, so pin it to the full commit SHA that v1 points at, with a '# v1' comment: Renovate then opens the reviewed pull request that moves it when the tag moves (see 'Changing a workflow' in the TanksterAI/.github README)."
+              elif [ "${ref}" = "v1" ]; then
+                continue
+              elif [[ "${ref}" =~ ^[0-9a-f]{40}$ ]] && [ "${comment}" = "v1" ]; then
+                # A repository whose own rules pin everything to a SHA (one
+                # that publishes packages, say) may: Renovate moves this pin
+                # with the tag, so it still needs no hand edit.
+                continue
+              else
+                msg="${path} is called at @${ref:-(no ref)}. Call TanksterAI/.github at @v1 (or, where this repository pins everything to a SHA, at the full SHA that v1 points at with a '# v1' comment, which Renovate moves), so no pin needs a hand edit (see 'Changing a workflow' in the TanksterAI/.github README)."
+              fi
+              echo "::${POLICY} file=${file},line=${line},title=Shared workflow not at @v1::${msg}"
+              found=$((found + 1))
+            done <<< "${hits}"
+          done
+          echo "${found} reference(s) to TanksterAI/.github not at @v1"
+          if [ "${found}" -gt 0 ] && [ "${POLICY}" = "error" ]; then
+            exit 1
+          fi
+        env:
+          POLICY: ${{ inputs.ref-policy }}
+          REPOSITORY: ${{ github.repository }}
 
       # Jobs that ask for the light lane (a tankster-light label) must not
       # need Docker, and must ask with the run-bound label; and calls to the

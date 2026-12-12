@@ -138,6 +138,38 @@ jobs:
           fi
           echo "ok  $(wc -l < "${RUNNER_TEMP}/want") expected findings, no others"
 
+      # Runs the @v1 guard's own script, taken straight from
+      # workflows-lint.yml, over tests/ref-guard. It must report exactly the
+      # line after each expect-flag-next comment, and the error policy must
+      # fail on them. REPOSITORY is set to a caller's name, since the guard
+      # skips TanksterAI/.github itself.
+      - name: Run the @v1 guard over its fixtures
+        if: ${{ !cancelled() }}
+        working-directory: tests/ref-guard
+        run: |
+          set -euo pipefail
+          guard="${RUNNER_TEMP}/ref-guard.sh"
+          yq '.jobs.actionlint.steps[] | select(.name == "Shared workflows follow @v1") | .run' \
+            ../../.github/workflows/workflows-lint.yml > "${guard}"
+          test -s "${guard}"
+          export REPOSITORY=TanksterAI/ref-guard-fixtures
+          POLICY=warning bash "${guard}" > "${RUNNER_TEMP}/ref-out.txt"
+          # Shown defused, so the fixtures' findings do not annotate this PR.
+          sed 's/^::/: :/' "${RUNNER_TEMP}/ref-out.txt"
+          grep -oE 'file=[^,]+,line=[0-9]+' "${RUNNER_TEMP}/ref-out.txt" \
+            | sed -E 's/^file=([^,]+),line=/\1:/' | sort > "${RUNNER_TEMP}/ref-got"
+          grep -rnE '^[[:space:]]*#[[:space:]]*expect-flag-next[[:space:]]*$' .github/workflows \
+            | awk -F: '{ print $1 ":" $2 + 1 }' | sort > "${RUNNER_TEMP}/ref-want"
+          test -s "${RUNNER_TEMP}/ref-want"
+          diff -u "${RUNNER_TEMP}/ref-want" "${RUNNER_TEMP}/ref-got"
+          if POLICY=error bash "${guard}" > /dev/null; then
+            echo "::error::ref-policy error did not fail on references that are not at @v1"
+            exit 1
+          fi
+          # The publisher itself is skipped, even with every finding above.
+          REPOSITORY=TanksterAI/.github POLICY=error bash "${guard}" > /dev/null
+          echo "ok  $(wc -l < "${RUNNER_TEMP}/ref-want") expected findings, no others"
+
       # The light-lane lint's script, taken straight from workflows-lint.yml
       # like the guard above, against tests/light-lane: passing and failing
       # fixtures, a stand-in for the GitHub API, and the check that a closed

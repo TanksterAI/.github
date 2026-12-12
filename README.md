@@ -407,14 +407,14 @@ permissions:
 jobs:
   address-feedback:
     if: github.event_name == 'pull_request_review' || github.event_name == 'issue_comment'
-    uses: TanksterAI/.github/.github/workflows/claude-address-feedback.yml@v1
+    uses: TanksterAI/.github/.github/workflows/claude-address-feedback.yml@<sha-that-v1-points-at> # v1
     secrets:
       anthropic-api-key: ${{ secrets.ANTHROPIC_API_KEY }}
       claude-code-oauth-token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
 
   auto-merge-gate:
     if: github.event_name == 'pull_request' && contains(fromJSON('["opened","reopened","ready_for_review","labeled","unlabeled"]'), github.event.action)
-    uses: TanksterAI/.github/.github/workflows/auto-merge-gate.yml@v1
+    uses: TanksterAI/.github/.github/workflows/auto-merge-gate.yml@<sha-that-v1-points-at> # v1
 ```
 
 ## Runtime gate: does the app still work?
@@ -440,7 +440,7 @@ merge the moment the PR opened.
 ```yaml
 jobs:
   runtime:
-    uses: TanksterAI/.github/.github/workflows/runtime-gate.yml@<sha>
+    uses: TanksterAI/.github/.github/workflows/runtime-gate.yml@v1
     permissions: { contents: read, actions: read, pull-requests: write }
     with:
       mode: docker
@@ -762,19 +762,38 @@ consuming repo:
   baseline, or `rust-ci.yml`, whose release build is skipped on pull requests
   (unless `release-on-pr`) and so happens on the caller's push run.
 - **Schedules weekly at most** unless the job is the product.
-- **Reference this repository at `@v1`**, never by SHA: a SHA pin turns every
-  change into a pull request in every consuming repository.
+- **Reference this repository at `@v1`**, never by branch or by a bare SHA:
+  a hand-kept SHA pin turns every change into a pull request in every
+  consuming repository. A repository whose own rules pin everything to a SHA
+  (one that publishes packages, say) may use the full SHA that `v1` points
+  at with a `# v1` comment instead: Renovate moves it with the tag.
+  `workflows-lint.yml` fails any other reference (`ref-policy`). The one
+  exception is the agent pipeline (`auto-merge-gate`,
+  `claude-address-feedback`, `conflict-sweep`), which holds the Claude
+  credentials and write permissions. A caller pins it to the full SHA that
+  `v1` points at, with a `# v1` comment. The lint checks that shape (a full
+  40-character SHA and the exact `# v1` comment); it does not resolve `v1`,
+  so the first pin must be copied from `git rev-parse v1^{commit}`.
+  When the tag moves, Renovate opens the pull request that moves the SHA, in
+  the monthly "non-major (review)" group and never on automerge, so no one
+  edits the pin by hand and each repository still reviews the code its
+  credentials will run.
 
 ## Changing a workflow
 
 A change here lands on every consuming repo at once. Treat it accordingly:
 
-1. Open a PR. `workflows-lint.yml` runs actionlint and the light-lane lint
-   over the change, and `self-check.yml` runs their tests.
+1. Open a PR. `workflows-lint.yml` runs actionlint, the light-lane lint and
+   the `@v1` guard over the change, and `self-check.yml` runs their tests.
 2. Test against one consuming repo by pinning it to the branch
-   (`@my-branch` instead of `@v1`) and watching a real run go green.
+   (`@my-branch` instead of `@v1`) and watching a real run go green. The
+   `@v1` guard refuses a branch reference, so on that test branch also pass
+   `ref-policy: warning` to the repo's `workflows-lint` call; put both back
+   before the test branch is merged or deleted.
 3. Merge, then move the `v1` tag: run the `move-major-tag` workflow, or by
-   hand `git tag -f v1 && git push -f origin v1`.
+   hand `git tag -f v1 && git push -f origin v1`. Callers at `@v1` get the
+   change at once; the agent pipeline's callers get it when they merge the
+   Renovate pull request that moves their SHA.
 
 ## Visibility
 
