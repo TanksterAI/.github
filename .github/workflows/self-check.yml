@@ -191,6 +191,13 @@ jobs:
         if: ${{ !cancelled() }}
         run: python3 -m unittest discover -s tests/node-current -v
 
+      # The verification action's rules (risk tier, test integrity), each
+      # shown catching what it is for and passing what it should allow, on
+      # real git repositories.
+      - name: Test the verification rules
+        if: ${{ !cancelled() }}
+        run: python3 -m unittest discover -s tests/verification -v
+
   # The whole reusable workflow, as consumers get it, over this repository.
   workflows-lint:
     name: workflows-lint

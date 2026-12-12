@@ -448,6 +448,130 @@ jobs:
       gemini-api-key: ${{ secrets.GEMINI_API_KEY }}
 ```
 
+## Verification: risk tier and test integrity
+
+`.github/actions/verification` runs two deterministic checks on a pull
+request's diff, from git alone: no model and no network.
+
+- **Risk tier.** The tier is `high` when the pull request touches any of these:
+  - authentication, permissions or secrets;
+  - CI, agent or test-runner configuration (workflows, rulesets, `action.yml`, `.husky`, `CLAUDE.md`, `AGENTS.md`, `GEMINI.md`, `.mcp.json`, Renovate, CodeRabbit, vitest/jest/pytest/playwright/nextest config, any `conftest.py`);
+  - `.gitattributes` and `.gitmodules`, which can change what a diff shows;
+  - dependencies (at any depth, including `.npmrc`, Maven and Gradle) or deployment files;
+  - secrets files (`.env*`, keys, certificates);
+  - the verification policy itself;
+  - migrations or schemas;
+  - ADRs;
+  - an **existing** test, snapshot or fixture.
+
+  Otherwise it is `low`. The tier comes from the paths alone, so the agent that wrote a change cannot choose how much scrutiny it gets. A reviewer can raise the tier, never lower it.
+
+  A repository can add paths in `.github/verification.json` (`{"high": [...], "not_high": [...]}`). The file is read from the **base** commit, so a pull request cannot change the rules it is judged by, and a change to it is itself high. `not_high` only exempts false matches of the name rule, such as a `docs/auth.md`. It can never exempt tests, CI, agent config, dependencies, secrets, migrations or decisions.
+- **Test integrity.** The check reports any of these:
+  - a test switched off or narrowed (`skip`, `only`, `todo`, `skipIf`/`runIf`, `xfail`, `pytestmark`, `SkipTest`, `#[ignore]`, `t.Skip`, `@Disabled`, `x`/`f`-prefixed blocks);
+  - assertions or test definitions lost, counted over the whole file at the merge base and at the head with comments taken out: removed, commented out (`//`, `/* */`, `#`, `"""`), or no longer collected (`#[test]` deleted, `class TestX` renamed, a `TestCase` base dropped);
+  - a whole file or class switched off in one line (`//go:build ignore`, `__test__ = False`, `pytest.importorskip`);
+  - an assertion that cannot fail added (`assert True`, `expect(true).toBe(true)`);
+  - an early return or an opened block comment in an existing test file;
+  - a test file deleted, or moved where it is no longer run as a test (renames are compared with the old file);
+  - the same in Rust source files that keep tests in a `#[cfg(test)]` module.
+  - an existing snapshot or fixture changed, which an agent can regenerate to match broken output.
+
+It runs in shadow mode by default: it reports in the job summary and as
+annotations, and passes. With `enforce: "true"`, test-integrity findings fail
+the step. The risk tier never fails a run; it is there for a person or a
+ruleset to act on. Two errors fail the step even in shadow mode, because
+reporting past them would mislead: git cannot read the diff (a shallow clone,
+a missing commit), or the base commit's `.github/verification.json` is
+invalid. A policy silently ignored would tier every change as if the
+repository had none; fix the file on the base branch (an administrator can
+merge the fix past this check).
+
+Losses are counted per file, as the change in the file's totals. An
+assertion removed in one place and a different one added in the same file
+therefore net out: rewriting an assertion is the commonest edit to a test,
+and flagging each one would bury real findings. What the net count cannot
+see is the weakened-assertion case under "What it cannot see" below.
+
+A file's net loss is excused only for the statements that reappear as new live
+code (not in a comment or a string) in another test file of the same pull
+request. Each landed statement excuses one removal across the whole pull
+request, so two files losing the same line cannot both claim one copy. Those
+are a note, not a finding. New tests elsewhere never excuse a loss.
+
+- **What counts as the same statement.** Two statements match when they are
+  the same once whitespace and trailing commas are ignored. String contents
+  count, so statements that differ only in their strings stay different. A
+  wrapped assertion is compared whole, not by a generic first line such as
+  `expect(` or `assert x == {`: lines are joined while a bracket (`(`, `[`
+  or `{`) stays open, a matcher is chained on the next line (`.toBe(false)`),
+  or a Python line ends in a backslash. A formatter re-wrapping a moved
+  assertion therefore still matches. A test attribute on a line of its own
+  (`#[test]`, `@Test`, `[Fact]`) is joined to the declaration it marks, so
+  two tests are told apart by their names.
+- **Where a move can land.** The destination is judged by name heuristics,
+  not by reading the runner's configuration: a name the usual runners
+  collect, a Rust file with a `#[cfg(test)]` module (and only inside that
+  module), or a JVM test source with `@Test`. A runner configured to skip a
+  matching file is not detected.
+- **Files the scanner cannot read.** If a file's scan ends inside an unclosed
+  string or comment, that file is counted from its diff, each line as code
+  alone, and a block comment opened in it is a finding. A change that makes
+  a readable file unreadable to the scanner is itself a finding.
+- **Conditions and renames.** These are findings:
+  - a rename its runner no longer collects (`.test.js` to `.js`,
+    `test_x.py` to `check_x.py`, `tests/a.rs` to `tests/common/a.rs`, a
+    `_windows_test.go` suffix);
+  - an added or changed `//go:build` line on a Go test file that existed;
+  - a new or changed `#[cfg(...)]` on a Rust test that existed, or on a
+    module that holds tests (named `tests`, `*_test` and the like, a `cfg`
+    naming `test`, or a `#[test]` inside), including an out-of-line
+    `mod tests;`. Tests are matched by name, comments are ignored, and `cfg`
+    values (`target_os = "linux"`) are compared;
+  - a renamed test gaining a condition (a test moved to another file is not
+    a rename);
+  - a file-level `#![cfg]`.
+
+  A new test may be conditional from the start, and a feature or platform
+  `cfg` on a production module is not a test condition.
+- **Known limit.** A single generic assertion line (`require.NoError(t, err)`)
+  copied into any new test file can still excuse the loss of one such line.
+
+Comments and literals are told apart by a small scanner that knows JS/TS
+regular expressions and template literals, Go raw strings, Rust strings and raw
+strings, C# verbatim strings (`@"..."`), and Python triple quotes, so
+`'/files/*'` or `/\/*$/` is not a comment, and an assertion moved into a string
+is lost. C# `Assert.*` (including generic calls such as `Assert.Throws<T>(`)
+and `[Fact]` count. Its regex-versus-division decision reads only the text
+before the slash, not a parse: a regex placed where it cannot follow (after
+`if (value)`), a variable named like a keyword (`of / x`), a division that
+starts a new line, and a regex inside a template's `${}` can be misread
+(#45, #52).
+
+What it cannot see: these are pattern rules over text, not a parser or a test
+run. A test weakened by changing what it compares (`toBe(3)` to `toBe(4)`, or
+`== 5` to `is not None`), an assertion wrapped in `if False:` or behind
+`testing.Short()`, a helper made to always pass, a mock that hides the
+behaviour, or a construct in a language it has no rule for will not be found.
+Refactors into `test.each`, `parametrize` or table-driven tests, or an
+extracted assertion helper, show as lost tests and need a reviewer to clear
+them. It narrows what a careless or
+gaming change can slip through, and it feeds the risk tier; it does not replace
+running the base commit's tests against the change, or a reviewer.
+
+`tests/verification` runs every rule against real git repositories, catching
+what it is for and passing what it should allow. `self-check` runs those tests
+on every change to this repository.
+
+```yaml
+- uses: actions/checkout@<sha>
+  with: { fetch-depth: 0, persist-credentials: false }
+- uses: TanksterAI/.github/.github/actions/verification@<sha>
+  with:
+    base: ${{ github.event.pull_request.base.sha }}
+    head: ${{ github.event.pull_request.head.sha }}
+```
+
 ## Security tooling, and what is deliberately absent
 
 There is no CodeQL here and nothing uploads SARIF. Both require GitHub Code
