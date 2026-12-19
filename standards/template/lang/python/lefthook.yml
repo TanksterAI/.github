@@ -1,0 +1,12 @@
+# Managed by the Tankster AI standards sync (hash-tracked in .github/standards.lock).
+# Change it in TanksterAI/.github, standards/template/lang/python, not here.
+# Install the hooks once with: lefthook install
+pre-commit:
+  parallel: true
+  jobs:
+    - name: ruff-check
+      glob: "*.py"
+      run: ruff check {staged_files}
+    - name: ruff-format
+      glob: "*.py"
+      run: ruff format --check {staged_files}

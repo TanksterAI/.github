@@ -1,0 +1,13 @@
+# Managed by the Tankster AI standards sync (hash-tracked in .github/standards.lock).
+# Change it in TanksterAI/.github, standards/template/lang/node, not here.
+# Install the hooks once with: npx lefthook install
+pre-commit:
+  parallel: true
+  jobs:
+    - name: biome
+      glob: "*.{js,mjs,cjs,ts,mts,cts,jsx,tsx,json,jsonc,css}"
+      run: npx --no-install biome check --no-errors-on-unmatched --files-ignore-unknown=true {staged_files}
+pre-push:
+  jobs:
+    - name: check
+      run: npm run check --if-present

@@ -1,0 +1,12 @@
+# Managed by the Tankster AI standards sync (hash-tracked in .github/standards.lock).
+# Change it in TanksterAI/.github, standards/template/lang/rust, not here.
+# Install the hooks once with: lefthook install
+pre-commit:
+  jobs:
+    - name: fmt
+      glob: "*.rs"
+      run: cargo fmt --all -- --check
+pre-push:
+  jobs:
+    - name: clippy
+      run: cargo clippy --all-targets -- -D warnings

@@ -1,0 +1,138 @@
+// Checks on the real standards tree: manifest, template, assembled repositories.
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { readdirSync, readFileSync, lstatSync } from "node:fs";
+import { join } from "node:path";
+import { test } from "node:test";
+import { ALLOWED_PATHS, loadStandards, validateSettings } from "../sync.mjs";
+import { REAL_STANDARDS, exists, read, run, snapshot, tmp } from "./helpers.mjs";
+
+const TEMPLATE = join(REAL_STANDARDS, "template");
+const ASSEMBLE = join(TEMPLATE, "assemble.mjs");
+
+const walk = (dir, base = dir, out = []) => {
+  for (const n of readdirSync(dir).sort()) {
+    const p = join(dir, n);
+    if (lstatSync(p).isDirectory()) walk(p, base, out);
+    else out.push(p.slice(base.length + 1));
+  }
+  return out;
+};
+
+test("the real manifest loads, and every entry is in the allow-list", () => {
+  const { manifest, entries } = loadStandards(REAL_STANDARDS);
+  assert.ok(entries.length > 0);
+  for (const e of entries) assert.ok(ALLOWED_PATHS.includes(e.path), e.path);
+  assert.deepEqual(Object.keys(manifest.detect), ["node", "python", "rust"]);
+});
+
+test("no manifest entry, and nothing in the allow-list, is a workflow file", () => {
+  const { entries } = loadStandards(REAL_STANDARDS);
+  for (const p of [...entries.map((e) => e.path), ...ALLOWED_PATHS]) {
+    assert.ok(!/^\.github\/workflows(\/|$)/i.test(p), p);
+    assert.ok(!/\.ya?ml$/.test(p) || p === "lefthook.yml", `${p}: only lefthook.yml may be YAML`);
+  }
+});
+
+test("every file under template/ is either a manifest source or a layout entry", () => {
+  const { entries } = loadStandards(REAL_STANDARDS);
+  const layout = JSON.parse(readFileSync(join(TEMPLATE, "layout.json"), "utf8"));
+  const known = new Set([...entries.map((e) => e.source), ...layout.files.map((f) => f.from), "layout.json", "assemble.mjs", "README.md"]);
+  for (const f of walk(TEMPLATE)) assert.ok(known.has(f), `unreferenced template file ${f}`);
+  for (const f of known) assert.ok(exists(TEMPLATE, f), `missing ${f}`);
+});
+
+test("the template has no placeholders", () => {
+  const bad = /(?<!\$)\{\{|<[A-Z_ -]{3,}>|\bTODO\b|\bFIXME\b|YOUR[_-]|CHANGEME|\bREPO[_-]?NAME\b|\bxxx+\b/;
+  for (const f of walk(TEMPLATE)) {
+    if (f === "README.md") continue; // the README explains placeholders by name
+    assert.doesNotMatch(readFileSync(join(TEMPLATE, f), "utf8"), bad, f);
+  }
+});
+
+test("the template carries no secrets or private names", () => {
+  const bad = /ghp_|github_pat_|-----BEGIN|AKIA[0-9A-Z]{8}|api[_-]?key\s*[:=]|password\s*[:=]/i;
+  for (const f of walk(TEMPLATE)) assert.doesNotMatch(readFileSync(join(TEMPLATE, f), "utf8"), bad, f);
+});
+
+test("the shipped agent settings pass the hooks-only validator and carry nothing else", () => {
+  const text = read(TEMPLATE, "common/.claude/settings.json");
+  validateSettings(text);
+  assert.deepEqual(Object.keys(JSON.parse(text)), ["hooks"]);
+  assert.doesNotMatch(text, /permission|allow|deny|"env"|"model"|bypass/i);
+});
+
+test("every JSON file in the template parses", () => {
+  for (const f of walk(TEMPLATE).filter((p) => p.endsWith(".json"))) JSON.parse(readFileSync(join(TEMPLATE, f), "utf8"));
+});
+
+test("CI callers use the org workflows at @v1, nothing at a moving branch, and no quality-lane call", () => {
+  for (const lang of ["node", "python", "rust"]) {
+    const y = read(TEMPLATE, `lang/${lang}/.github/workflows/ci.yml`);
+    const uses = [...y.matchAll(/uses:\s*(\S+)/g)].map((m) => m[1]);
+    assert.ok(uses.length >= 3, lang);
+    for (const u of uses) assert.match(u, /^TanksterAI\/\.github\/\.github\/workflows\/[a-z-]+\.yml@v1$/, u);
+    assert.match(y, new RegExp(`${lang}-ci\\.yml@v1`));
+    assert.match(y, /ci-gate:/);
+    assert.match(y, /permissions:\n  contents: read/);
+    assert.doesNotMatch(y, /quality[a-z-]*\.yml/, "the quality lane stays off until its workflow exists");
+    assert.doesNotMatch(y, /runs-on:\s*ubuntu-latest\s*$/m, "runners follow CI_RUNNER");
+  }
+});
+
+test("AGENTS.md and CLAUDE.md tell agents the three required things", () => {
+  for (const f of ["common/AGENTS.md", "common/CLAUDE.md"]) {
+    const t = read(TEMPLATE, f);
+    assert.match(t, /check\.mjs --preflight/, f);
+    assert.match(t, /check\.mjs --fast/, f);
+    assert.match(t, /size limit/i, f);
+  }
+  assert.match(read(TEMPLATE, "common/CLAUDE.md"), /AGENTS\.md/);
+});
+
+test(".nvmrc is the single word node", () => {
+  assert.equal(read(TEMPLATE, "lang/node/.nvmrc"), "node\n");
+});
+
+for (const lang of ["node", "python", "rust"]) {
+  test(`${lang}: an assembled template repo is already in sync, with the quality lane off`, () => {
+    const out = join(tmp("std-asm-"), "repo");
+    const r = spawnSync(process.execPath, [ASSEMBLE, "--lang", lang, "--out", out], { encoding: "utf8" });
+    assert.equal(r.status, 0, r.stderr);
+    for (const f of [".editorconfig", "AGENTS.md", "CLAUDE.md", "CONTRIBUTING.md", ".claude/settings.json", ".github/PULL_REQUEST_TEMPLATE.md", ".github/quality.json", ".github/workflows/ci.yml", ".github/standards.lock", "lefthook.yml"]) {
+      assert.ok(exists(out, f), f);
+    }
+    assert.equal(exists(out, ".nvmrc"), lang === "node");
+    const c = run(["--target", out, "--lang", lang, "--check", "--json"]);
+    assert.equal(c.code, 0, c.stdout);
+    const lock = JSON.parse(read(out, ".github/standards.lock"));
+    assert.ok(Object.keys(lock.files).every((p) => !p.startsWith(".github/workflows/")));
+    assert.ok(!(".github/quality.json" in lock.files), "quality.json is a seed");
+    assert.equal(JSON.parse(read(out, ".github/quality.json")).trunk, true);
+    // the sync leaves the workflow it did not write alone
+    const before = snapshot(join(out, ".github", "workflows"));
+    run(["--target", out, "--lang", lang, "--write"]);
+    assert.deepEqual(snapshot(join(out, ".github", "workflows")), before);
+  });
+}
+
+test("assemble refuses a non-empty directory and an unknown language", () => {
+  const dir = tmp("std-asm-");
+  writeFileSyncSafe(dir);
+  assert.equal(spawnSync(process.execPath, [ASSEMBLE, "--lang", "node", "--out", dir]).status, 2);
+  assert.equal(spawnSync(process.execPath, [ASSEMBLE, "--lang", "cobol", "--out", join(dir, "x")]).status, 2);
+});
+
+function writeFileSyncSafe(dir) {
+  spawnSync("sh", ["-c", `echo x > "${dir}/f"`]);
+}
+
+test("sync against a real-looking node repo is a dry run that writes nothing", () => {
+  const repo = tmp("std-repo-");
+  spawnSync("sh", ["-c", `echo '{}' > package.json`], { cwd: repo });
+  const before = snapshot(repo);
+  const r = run(["--target", repo, "--json"]);
+  assert.equal(r.code, 0);
+  assert.deepEqual(r.json.languages, ["node"]);
+  assert.deepEqual(snapshot(repo), before);
+});

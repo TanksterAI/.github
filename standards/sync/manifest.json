@@ -1,0 +1,28 @@
+{
+  "version": 1,
+  "standards_version": "1",
+  "detect": {
+    "node": ["package.json"],
+    "python": ["pyproject.toml", "requirements.txt", "setup.py", "setup.cfg"],
+    "rust": ["Cargo.toml"]
+  },
+  "files": [
+    { "path": ".editorconfig", "source": "common/.editorconfig", "mode": "managed", "languages": "all" },
+    { "path": ".claude/settings.json", "source": "common/.claude/settings.json", "mode": "managed", "languages": "all" },
+    { "path": "AGENTS.md", "source": "common/AGENTS.md", "mode": "seed", "languages": "all" },
+    { "path": "CLAUDE.md", "source": "common/CLAUDE.md", "mode": "seed", "languages": "all" },
+    { "path": ".github/quality.json", "source": "common/quality.json", "mode": "seed", "languages": "all" },
+
+    { "path": "biome.shared.json", "source": "lang/node/biome.shared.json", "mode": "managed", "languages": ["node"] },
+    { "path": "biome.json", "source": "lang/node/biome.json", "mode": "seed", "languages": ["node"] },
+    { "path": "lefthook.yml", "source": "lang/node/lefthook.yml", "mode": "managed", "languages": ["node"] },
+
+    { "path": "ruff.shared.toml", "source": "lang/python/ruff.shared.toml", "mode": "managed", "languages": ["python"] },
+    { "path": "ruff.toml", "source": "lang/python/ruff.toml", "mode": "seed", "languages": ["python"] },
+    { "path": "lefthook.yml", "source": "lang/python/lefthook.yml", "mode": "managed", "languages": ["python"] },
+
+    { "path": "rustfmt.toml", "source": "lang/rust/rustfmt.toml", "mode": "managed", "languages": ["rust"] },
+    { "path": "clippy.toml", "source": "lang/rust/clippy.toml", "mode": "managed", "languages": ["rust"] },
+    { "path": "lefthook.yml", "source": "lang/rust/lefthook.yml", "mode": "managed", "languages": ["rust"] }
+  ]
+}

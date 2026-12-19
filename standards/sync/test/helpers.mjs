@@ -1,0 +1,136 @@
+// Shared fixtures for the sync tests: a throw-away standards tree, throw-away
+// target repositories, and a runner for the CLI. Everything lives in temp dirs.
+import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import {
+  lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, statSync, writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+
+export const HERE = dirname(fileURLToPath(import.meta.url));
+export const SYNC = join(HERE, "..", "sync.mjs");
+export const REAL_STANDARDS = join(HERE, "..", "..");
+
+export const sha256 = (buf) => createHash("sha256").update(buf).digest("hex");
+
+export function tmp(prefix = "std-sync-") {
+  return mkdtempSync(join(tmpdir(), prefix));
+}
+
+export function put(root, rel, content) {
+  const p = join(root, rel);
+  mkdirSync(dirname(p), { recursive: true });
+  writeFileSync(p, content);
+  return p;
+}
+
+export const read = (root, rel) => readFileSync(join(root, rel), "utf8");
+
+/** A recursive listing of path -> sha256 (symlinks marked). */
+export function snapshot(root) {
+  const out = {};
+  const walk = (dir) => {
+    for (const name of readdirSync(dir).sort()) {
+      const p = join(dir, name);
+      const st = lstatSync(p);
+      const rel = p.slice(root.length + 1);
+      if (st.isSymbolicLink()) out[rel] = "symlink";
+      else if (st.isDirectory()) walk(p);
+      else out[rel] = sha256(readFileSync(p));
+    }
+  };
+  walk(root);
+  return out;
+}
+
+export const exists = (root, rel) => {
+  try {
+    statSync(join(root, rel));
+    return true;
+  } catch {
+    return false;
+  }
+};
+
+export const GOOD_SETTINGS = {
+  hooks: {
+    SessionStart: [
+      { hooks: [{ type: "command", command: "[ -f standards/check/check.mjs ] && node standards/check/check.mjs --preflight || true" }] },
+    ],
+    Stop: [
+      { hooks: [{ type: "command", command: "[ -f standards/check/check.mjs ] && node standards/check/check.mjs --size-alarm || true" }] },
+    ],
+  },
+};
+
+/** A small standards tree: common files, a node set and a python set. */
+export function makeStandards() {
+  const root = tmp("std-src-");
+  const files = {
+    "template/common/.editorconfig": "root = true\n[*]\nindent_size = 2\n",
+    "template/common/quality.json": '{\n  "version": 1\n}\n',
+    "template/common/AGENTS.md": "# Agents\nRun the preflight.\n",
+    "template/common/claude-settings.json": JSON.stringify(GOOD_SETTINGS, null, 2) + "\n",
+    "template/lang/node/biome.shared.json": '{\n  "linter": { "enabled": true }\n}\n',
+    "template/lang/node/biome.json": '{\n  "extends": ["./biome.shared.json"]\n}\n',
+    "template/lang/node/lefthook.yml": "pre-commit:\n  jobs: []\n",
+    "template/lang/python/ruff.shared.toml": "line-length = 100\n",
+    "template/lang/python/ruff.toml": 'extend = "ruff.shared.toml"\n',
+    "template/lang/python/lefthook.yml": "pre-push:\n  jobs: []\n",
+  };
+  for (const [rel, content] of Object.entries(files)) put(root, rel, content);
+  const m = (path, source, mode, languages) => ({ path, source, mode, languages });
+  const manifest = {
+    version: 1,
+    standards_version: "7",
+    detect: { node: ["package.json"], python: ["pyproject.toml"], rust: ["Cargo.toml"] },
+    files: [
+      m(".editorconfig", "common/.editorconfig", "managed", "all"),
+      m(".claude/settings.json", "common/claude-settings.json", "managed", "all"),
+      m("AGENTS.md", "common/AGENTS.md", "seed", "all"),
+      m(".github/quality.json", "common/quality.json", "seed", "all"),
+      m("biome.shared.json", "lang/node/biome.shared.json", "managed", ["node"]),
+      m("biome.json", "lang/node/biome.json", "seed", ["node"]),
+      m("lefthook.yml", "lang/node/lefthook.yml", "managed", ["node"]),
+      m("ruff.shared.toml", "lang/python/ruff.shared.toml", "managed", ["python"]),
+      m("ruff.toml", "lang/python/ruff.toml", "seed", ["python"]),
+      m("lefthook.yml", "lang/python/lefthook.yml", "managed", ["python"]),
+    ],
+  };
+  put(root, "sync/manifest.json", JSON.stringify(manifest, null, 2) + "\n");
+  return root;
+}
+
+export function makeTarget(kind = "node") {
+  const root = tmp("std-tgt-");
+  if (kind === "node") put(root, "package.json", '{"private":true}\n');
+  if (kind === "python") put(root, "pyproject.toml", "[project]\nname = 'x'\n");
+  if (kind === "rust") put(root, "Cargo.toml", "[package]\nname = 'x'\n");
+  put(root, "README.md", "hello\n");
+  return root;
+}
+
+export function run(args, opts = {}) {
+  const r = spawnSync(process.execPath, [SYNC, ...args], {
+    encoding: "utf8",
+    cwd: opts.cwd ?? tmp("std-cwd-"),
+  });
+  let json = null;
+  if (args.includes("--json")) {
+    try {
+      json = JSON.parse(r.stdout);
+    } catch {
+      json = null;
+    }
+  }
+  return { code: r.status, stdout: r.stdout, stderr: r.stderr, json };
+}
+
+export const rewriteManifest = (standards, fn) => {
+  const p = join(standards, "sync", "manifest.json");
+  const m = JSON.parse(readFileSync(p, "utf8"));
+  fn(m);
+  writeFileSync(p, JSON.stringify(m, null, 2) + "\n");
+};

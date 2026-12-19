@@ -1,0 +1,12 @@
+{
+  "version": 1,
+  "comment": "Files only the new-repo template carries. The sync never writes any of these (workflows least of all).",
+  "files": [
+    { "to": "CONTRIBUTING.md", "from": "common/CONTRIBUTING.md", "languages": "all" },
+    { "to": ".github/PULL_REQUEST_TEMPLATE.md", "from": "common/PULL_REQUEST_TEMPLATE.md", "languages": "all" },
+    { "to": ".nvmrc", "from": "lang/node/.nvmrc", "languages": ["node"] },
+    { "to": ".github/workflows/ci.yml", "from": "lang/node/.github/workflows/ci.yml", "languages": ["node"] },
+    { "to": ".github/workflows/ci.yml", "from": "lang/python/.github/workflows/ci.yml", "languages": ["python"] },
+    { "to": ".github/workflows/ci.yml", "from": "lang/rust/.github/workflows/ci.yml", "languages": ["rust"] }
+  ]
+}
