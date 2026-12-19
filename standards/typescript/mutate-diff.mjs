@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Diff-scoped mutation testing: runs Stryker only on the files (or lines) a branch changed.
 //
-//   node .tankster/mutate-diff.mjs [--base origin/main] [--lines] [--print] [-- <stryker args>]
+//   node standards/typescript/mutate-diff.mjs [--base origin/main] [--lines] [--print] [-- <stryker args>]
 //
 // The changed set is everything that differs from the merge base with --base: commits on the
 // branch, uncommitted edits and new files. A file is mutated only if the `mutate` globs in
@@ -11,16 +11,25 @@
 //   --lines      narrow each file to its changed line ranges (file.ts:3-9), for a smaller run
 //   --print      print the Stryker --mutate list and stop (prints nothing if nothing changed)
 //
-// Nothing changed that Stryker mutates: the run is skipped and the script exits 0.
-// Anything after `--` goes to `stryker run` unchanged. The run is always incremental.
+// Nothing changed that Stryker mutates: the run is skipped and the script exits 0. With --lines,
+// a file whose only change is deleted lines has nothing left to mutate: it is skipped, and the
+// script says so. Anything after `--` goes to `stryker run` unchanged. The run is always
+// incremental, and uses the Stryker installed in the repository: it never lets npx fetch one.
+// It works from any directory inside the repository, and refuses a changed file whose name has a
+// comma, because Stryker's --mutate list is comma-separated.
 import { spawnSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
-import { matchesGlob } from "node:path";
+import { join, matchesGlob } from "node:path";
 
 const argv = process.argv.slice(2);
 const split = argv.indexOf("--");
 const own = split === -1 ? argv : argv.slice(0, split);
 const passthrough = split === -1 ? [] : argv.slice(split + 1);
+
+function fail(message) {
+  process.stderr.write(`mutate-diff: ${message}\n`);
+  process.exit(2);
+}
 
 let base = "origin/main";
 let lines = false;
@@ -30,6 +39,7 @@ for (let i = 0; i < own.length; i += 1) {
   if (arg === "--base") {
     const value = own[i + 1];
     if (!value) fail("--base needs a value");
+    if (value.startsWith("-")) fail(`the base ref must not start with "-": ${value}`);
     base = value;
     i += 1;
   } else if (arg === "--lines") {
@@ -41,21 +51,25 @@ for (let i = 0; i < own.length; i += 1) {
   }
 }
 
-function fail(message) {
-  process.stderr.write(`mutate-diff: ${message}\n`);
-  process.exit(2);
-}
-
+// Paths are read with -z and matched literally: no quoting of odd names, no pathspec magic.
 function git(args) {
-  const result = spawnSync("git", args, { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
-  if (result.status !== 0) {
-    fail(`git ${args.join(" ")} failed: ${(result.stderr || "").trim()}`);
+  const result = spawnSync("git", ["--literal-pathspecs", ...args], {
+    encoding: "utf8",
+    maxBuffer: 64 * 1024 * 1024,
+  });
+  if (result.error || result.status !== 0) {
+    fail(`git ${args.join(" ")} failed: ${(result.stderr || result.error?.message || "").trim()}`);
   }
   return result.stdout;
 }
+const names = (output) => output.split("\0").filter(Boolean);
+
+const top = spawnSync("git", ["rev-parse", "--show-toplevel"], { encoding: "utf8" });
+if (top.status !== 0) fail("not inside a git repository");
+process.chdir(top.stdout.trim());
 
 const configFile = "stryker.config.json";
-if (!existsSync(configFile)) fail(`${configFile} not found: run this from the repository root`);
+if (!existsSync(configFile)) fail(`${configFile} not found in the repository root`);
 const patterns = JSON.parse(readFileSync(configFile, "utf8")).mutate;
 if (!Array.isArray(patterns) || patterns.length === 0) fail(`${configFile} has no mutate globs`);
 const include = patterns.filter((p) => !p.startsWith("!"));
@@ -63,26 +77,39 @@ const exclude = patterns.filter((p) => p.startsWith("!")).map((p) => p.slice(1))
 const selected = (file) =>
   include.some((p) => matchesGlob(file, p)) && !exclude.some((p) => matchesGlob(file, p));
 
-const mergeBase = git(["merge-base", base, "HEAD"]).trim();
+const mergeBase = git(["merge-base", "--", base, "HEAD"]).trim();
 
 const changed = new Set(
-  git(["diff", "--name-only", "--diff-filter=d", mergeBase, "--"])
-    .split("\n")
-    .concat(git(["ls-files", "--others", "--exclude-standard"]).split("\n"))
-    .filter(Boolean)
-    .filter(selected),
+  [
+    ...names(
+      git(["diff", "--name-only", "--no-renames", "--diff-filter=ACMR", "-z", mergeBase, "--"]),
+    ),
+    ...names(git(["ls-files", "--others", "--exclude-standard", "-z"])),
+  ].filter(selected),
 );
 
+const commaNames = [...changed].filter((file) => file.includes(","));
+if (commaNames.length > 0) {
+  fail(`a comma in a file name cannot go in Stryker's --mutate list: ${commaNames.join(", ")}`);
+}
+
 function changedRanges(file) {
-  const tracked = git(["ls-files", "--", file]).trim() !== "";
+  const tracked = git(["ls-files", "-z", "--", file]) !== "";
   if (!tracked) return null; // a new file: the whole file
   const ranges = [];
-  for (const line of git(["diff", "-U0", mergeBase, "--", file]).split("\n")) {
+  let deletedOnly = false;
+  for (const line of git(["diff", "-U0", "--no-renames", mergeBase, "--", file]).split("\n")) {
     const hunk = /^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@/.exec(line);
     if (!hunk) continue;
     const start = Number(hunk[1]);
     const count = hunk[2] === undefined ? 1 : Number(hunk[2]);
     if (count > 0) ranges.push(`${file}:${start}-${start + count - 1}`);
+    else deletedOnly = true;
+  }
+  if (ranges.length === 0 && deletedOnly) {
+    process.stderr.write(
+      `mutate-diff: skipping ${file}: only deletions, no changed line to mutate\n`,
+    );
   }
   return ranges;
 }
@@ -102,10 +129,19 @@ if (targets.length === 0) {
   process.exit(0);
 }
 
-process.stdout.write(`mutate-diff: mutating ${targets.join(", ")}\n`);
-const stryker = spawnSync(
-  "npx",
-  ["stryker", "run", "--incremental", "--mutate", targets.join(","), ...passthrough],
-  { stdio: "inherit" },
+const stryker = join(
+  "node_modules",
+  ".bin",
+  process.platform === "win32" ? "stryker.cmd" : "stryker",
 );
-process.exit(stryker.status ?? 1);
+if (!existsSync(stryker)) {
+  fail("Stryker is not installed here: add @stryker-mutator/core and run npm ci");
+}
+
+process.stdout.write(`mutate-diff: mutating ${targets.join(", ")}\n`);
+const result = spawnSync(
+  stryker,
+  ["run", "--incremental", "--mutate", targets.join(","), ...passthrough],
+  { stdio: "inherit", shell: process.platform === "win32" },
+);
+process.exit(result.status ?? 1);

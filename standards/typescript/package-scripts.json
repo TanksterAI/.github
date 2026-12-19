@@ -19,10 +19,10 @@
         "test": "vitest run",
         "test:coverage": "vitest run --coverage",
         "test:mutation": "stryker run",
-        "test:mutation:diff": "node .tankster/mutate-diff.mjs --base origin/main",
+        "test:mutation:diff": "node standards/typescript/mutate-diff.mjs --base origin/main",
         "knip": "knip",
         "check": "npm run lint && npm run format:check && npm run typecheck && npm run test",
-        "check:full": "npm run check && npm run knip && npm run test:coverage && npm run test:mutation:diff"
+        "check:full": "npm run lint && npm run format:check && npm run typecheck && npm run knip && npm run test:coverage && npm run test:mutation:diff"
       },
       "devDependencies": [
         "@biomejs/biome",
@@ -46,10 +46,10 @@
         "test": "vitest run",
         "test:coverage": "vitest run --coverage",
         "test:mutation": "stryker run",
-        "test:mutation:diff": "node .tankster/mutate-diff.mjs --base origin/main",
+        "test:mutation:diff": "node standards/typescript/mutate-diff.mjs --base origin/main",
         "knip": "knip",
         "check": "npm run lint && npm run format:check && npm run typecheck && npm run test",
-        "check:full": "npm run check && npm run knip && npm run test:coverage && npm run test:mutation:diff"
+        "check:full": "npm run lint && npm run format:check && npm run typecheck && npm run knip && npm run test:coverage && npm run test:mutation:diff"
       },
       "devDependencies": [
         "@biomejs/biome",
@@ -75,10 +75,10 @@
         "test": "vitest run",
         "test:coverage": "vitest run --coverage",
         "test:mutation": "stryker run",
-        "test:mutation:diff": "node .tankster/mutate-diff.mjs --base origin/main",
+        "test:mutation:diff": "node standards/typescript/mutate-diff.mjs --base origin/main",
         "knip": "knip",
         "check": "npm run lint && npm run format:check && npm run typecheck && npm run test",
-        "check:full": "npm run check && npm run knip && npm run test:coverage && npm run test:mutation:diff"
+        "check:full": "npm run lint && npm run format:check && npm run typecheck && npm run knip && npm run test:coverage && npm run test:mutation:diff"
       },
       "devDependencies": [
         "@biomejs/biome",

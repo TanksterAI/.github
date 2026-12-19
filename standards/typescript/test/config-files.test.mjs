@@ -11,7 +11,9 @@ const walk = (dir) =>
     entry.isDirectory() ? walk(join(dir, entry.name)) : [join(dir, entry.name)],
   );
 const spawnFragment = (profile) =>
-  spawnSync("node", [join(std, "package-fragment.mjs"), profile], { encoding: "utf8" });
+  spawnSync("node", [join(std, "package-fragment.mjs"), profile], {
+    encoding: "utf8",
+  });
 const markdown = () => walk(std).filter((file) => file.endsWith(".md"));
 
 test("every shipped JSON config parses", () => {
@@ -28,8 +30,8 @@ test("every tool version is an exact version, never a range", () => {
 
 test("config files carry the pinned tool versions", () => {
   assert.ok(
-    readJson(join(std, "biome.json")).$schema.includes(`/${versions["@biomejs/biome"]}/`),
-    "biome.json schema URL",
+    readJson(join(std, "biome.shared.json")).$schema.includes(`/${versions["@biomejs/biome"]}/`),
+    "biome.shared.json schema URL",
   );
   assert.ok(
     readJson(join(std, "knip.json")).$schema.includes(`@${versions.knip}/`),
@@ -89,7 +91,7 @@ test("markdown never repeats a pinned version or a value read from the config fi
     values.set(value, `vitest coverage ${key}`);
   }
 
-  const biome = readJson(join(std, "biome.json"));
+  const biome = readJson(join(std, "biome.shared.json"));
   values.set(String(biome.formatter.lineWidth), "biome lineWidth");
 
   assert.ok(values.size >= 14, "the test reads real values");
@@ -107,12 +109,12 @@ test("markdown never repeats a pinned version or a value read from the config fi
 });
 
 test("markdown never repeats a lint rule, compiler option, or script command", () => {
-  const biome = readJson(join(std, "biome.json"));
+  const biome = readJson(join(std, "biome.shared.json"));
   const names = new Set();
   for (const group of Object.values(biome.linter.rules)) {
     if (typeof group === "object") for (const rule of Object.keys(group)) names.add(rule);
   }
-  for (const option of Object.keys(readJson(join(std, "tsconfig.base.json")).compilerOptions)) {
+  for (const option of Object.keys(readJson(join(std, "tsconfig.shared.json")).compilerOptions)) {
     if (option.length >= 8) names.add(option);
   }
   const commands = new Set();
@@ -148,6 +150,165 @@ test("every stub extends the managed files", () => {
   for (const name of readdirSync(join(std, "stubs"))) {
     const stub = readJson(join(std, "stubs", name));
     const extended = [stub.extends].flat().join(" ");
-    assert.match(extended, /\.tankster\/|astro\//, name);
+    assert.match(extended, /\.shared\.|astro\//, name);
+  }
+});
+
+const expand = (scripts, name, seen = []) => {
+  const command = scripts[name];
+  assert.equal(typeof command, "string", `script ${name} exists`);
+  return command.split("&&").flatMap((part) => {
+    const step = /^\s*npm run ([\w:-]+)\s*$/.exec(part)?.[1];
+    return step ? [step, ...expand(scripts, step, [...seen, name])] : [`$ ${part.trim()}`];
+  });
+};
+const steps = (scripts, name) =>
+  scripts[name].split("&&").map((part) => /^\s*npm run ([\w:-]+)/.exec(part)?.[1] ?? part.trim());
+
+test("check is the fast gate: lint, format:check, typecheck, test, in that order", () => {
+  for (const profile of ["node", "workers", "astro"]) {
+    const { scripts } = profileFragment(profile);
+    assert.deepEqual(
+      steps(scripts, "check"),
+      ["lint", "format:check", "typecheck", "test"],
+      profile,
+    );
+  }
+});
+
+test("check:full adds knip, coverage and the diff mutation run, and runs the tests once", () => {
+  for (const profile of ["node", "workers", "astro"]) {
+    const { scripts } = profileFragment(profile);
+    const all = expand(scripts, "check:full");
+    const testRuns = all.filter((step) => step === "test" || step === "test:coverage");
+    assert.deepEqual(testRuns, ["test:coverage"], `${profile}: tests run once, with coverage`);
+    for (const wanted of ["lint", "format:check", "typecheck", "knip", "test:mutation:diff"]) {
+      assert.ok(all.includes(wanted), `${profile}: check:full runs ${wanted}`);
+    }
+    assert.ok(!all.includes("test:mutation"), `${profile}: not the slow full mutation run`);
+  }
+});
+
+test("check and check:full are in the same order for the steps they share", () => {
+  const { scripts } = profileFragment("node");
+  const fast = steps(scripts, "check").filter((step) => step !== "test");
+  const full = expand(scripts, "check:full");
+  assert.deepEqual(
+    full.filter((step) => fast.includes(step)),
+    fast,
+  );
+});
+
+test("an unknown repo type, even an inherited property name, is a usage error", () => {
+  for (const name of ["constructor", "__proto__", "toString"]) {
+    const result = spawnFragment(name);
+    assert.equal(result.status, 2, name);
+    assert.match(result.stderr, /unknown repo type/, name);
+  }
+});
+
+test("the two Stryker examples carry the same thresholds", () => {
+  assert.deepEqual(
+    readJson(join(std, "stryker.config.command-runner.example.json")).thresholds,
+    readJson(join(std, "stryker.config.example.json")).thresholds,
+  );
+});
+
+test("the shipped Biome rules are read from overrides too", () => {
+  const biome = readJson(join(std, "biome.shared.json"));
+  const names = overrideRuleNames(biome);
+  assert.ok(names.size >= 3, [...names].join());
+  for (const file of markdown()) {
+    const text = readFileSync(file, "utf8");
+    for (const name of names) assert.ok(!text.includes(name), `${file} lists ${name}`);
+  }
+});
+
+function overrideRuleNames(biome) {
+  const names = new Set();
+  for (const override of biome.overrides ?? []) {
+    for (const group of Object.values(override.linter?.rules ?? {})) {
+      if (typeof group === "object") for (const rule of Object.keys(group)) names.add(rule);
+    }
+  }
+  return names;
+}
+
+const NUMBER_WORDS =
+  "one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|twenty|\\d+";
+const TOOLS =
+  "TypeScript|Vitest|Biome|Stryker|StrykerJS|knip|Astro|Wrangler|workerd|fast-check|lefthook|Node(?:\\.js)?";
+const COMMAND_WORDS =
+  "(?:npx(?: --no-install)?|biome|lefthook|stryker|vitest|knip|tsc|wrangler|astro)";
+
+/** Everything the owner's rule covers: markdown and the comments in shipped config files. */
+const documents = () =>
+  walk(std).filter(
+    (file) =>
+      !file.includes(`${join(std, "test")}/`) &&
+      !file.endsWith("versions.json") &&
+      /\.(md|ts|mjs|json)$/.test(file),
+  );
+
+test("no document states a count of the contract scripts", () => {
+  const pattern = new RegExp(
+    `\\b(?:${NUMBER_WORDS})\\b(?:\\s+[\\w:-]+){0,2}\\s+script(?:s| names?)\\b`,
+    "i",
+  );
+  for (const file of documents()) {
+    assert.doesNotMatch(readFileSync(file, "utf8"), pattern, `${file} states a script count`);
+  }
+});
+
+test("no document names a tool with a version, major-only included", () => {
+  const pattern = new RegExp(`\\b(?:${TOOLS})\\s+v?\\d+(?:\\.\\d+)*\\b`);
+  for (const file of documents()) {
+    const match = pattern.exec(readFileSync(file, "utf8"));
+    assert.equal(match, null, `${file} states a version: ${match?.[0]}`);
+  }
+});
+
+test("markdown holds no tool command lines or install sizes", () => {
+  const command = new RegExp(
+    `\\b${COMMAND_WORDS}\\s+(?:check|lint|format|install|run|test|--[\\w-]+)`,
+  );
+  const size = /(?:\d+|hundred|thousand)\s*(?:MB|GB)\b/i;
+  for (const file of markdown()) {
+    const text = readFileSync(file, "utf8");
+    assert.doesNotMatch(text, command, `${file} holds a tool command`);
+    assert.doesNotMatch(text, size, `${file} states a size`);
+  }
+});
+
+test("markdown never spells a threshold as a decimal or a word", () => {
+  const words = new Map([
+    [60, "sixty"],
+    [80, "eighty"],
+    [90, "ninety"],
+  ]);
+  const thresholds = Object.values(readJson(join(std, "stryker.config.example.json")).thresholds);
+  assert.ok(thresholds.length >= 3);
+  for (const file of markdown()) {
+    const text = readFileSync(file, "utf8");
+    for (const value of thresholds) {
+      assert.ok(!new RegExp(`\\b${value / 100}\\b`).test(text), `${file} has ${value / 100}`);
+      const word = words.get(value);
+      if (word) assert.ok(!new RegExp(`\\b${word}\\b`, "i").test(text), `${file} has ${word}`);
+    }
+  }
+});
+
+test("versions.json does not describe the markdown it no longer feeds", () => {
+  const text = readFileSync(join(std, "versions.json"), "utf8");
+  assert.doesNotMatch(text, /README/);
+});
+
+test("any ticket-shaped token in the shipped tree is flagged, whatever the team key", () => {
+  const ticket = /\b[A-Z]{2,6}-\d+\b/;
+  const allowed = /\b(?:UTF|SHA|ES|ISO|RFC|HTTP|TLS|AES|CVE)-\d+\b/;
+  for (const file of walk(std).filter((name) => !name.endsWith("config-files.test.mjs"))) {
+    if (file.includes("node_modules")) continue;
+    const text = readFileSync(file, "utf8").replace(new RegExp(allowed, "g"), "");
+    assert.doesNotMatch(text, ticket, `${file}: ticket-shaped token`);
   }
 });

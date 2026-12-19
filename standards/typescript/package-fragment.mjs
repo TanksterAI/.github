@@ -15,7 +15,7 @@ const read = (file) => JSON.parse(readFileSync(join(here, file), "utf8"));
 export function fragment(profile) {
   const { profiles } = read("package-scripts.json");
   const { tools } = read("versions.json");
-  const chosen = profiles[profile];
+  const chosen = Object.hasOwn(profiles, profile) ? profiles[profile] : undefined;
   if (!chosen)
     throw new Error(`unknown repo type ${profile}: use ${Object.keys(profiles).join(", ")}`);
   const aliases = chosen.aliases ?? {};

@@ -16,36 +16,40 @@ fails if any markdown file here restates a pinned version or a value read from t
 | ------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | [`versions.json`](versions.json)                                                                                               | Every pinned tool version, with its role.                                                                                                                                |
 | [`package-scripts.json`](package-scripts.json)                                                                                 | The npm scripts and dev dependencies per repo type. [`package-scripts.md`](package-scripts.md) explains them; `package-fragment.mjs` prints the `package.json` fragment. |
-| [`biome.json`](biome.json)                                                                                                     | Lint, format and import-order rules. Repos extend it.                                                                                                                    |
-| [`tsconfig.base.json`](tsconfig.base.json)                                                                                     | Strict compiler options for Node code.                                                                                                                                   |
-| [`tsconfig.bundler.json`](tsconfig.bundler.json)                                                                               | The same for bundled code (Workers, Astro, Vite).                                                                                                                        |
+| [`biome.shared.json`](biome.shared.json)                                                                                       | Lint, format and import-order rules. Managed: repos extend it.                                                                                                           |
+| [`tsconfig.shared.json`](tsconfig.shared.json)                                                                                 | Strict compiler options for Node code. Managed.                                                                                                                          |
+| [`tsconfig.bundler.shared.json`](tsconfig.bundler.shared.json)                                                                 | The same for bundled code (Workers, Astro, Vite). Managed.                                                                                                               |
 | [`vitest.config.example.ts`](vitest.config.example.ts), [`vitest.config.workers.example.ts`](vitest.config.workers.example.ts) | Vitest, with coverage thresholds. The second runs inside workerd.                                                                                                        |
 | [`fast-check.example.test.ts`](fast-check.example.test.ts), [`fast-check.example-subject.ts`](fast-check.example-subject.ts)   | A property-based test and the code it tests. Copy both, rename together.                                                                                                 |
 | [`stryker.config.example.json`](stryker.config.example.json)                                                                   | Stryker with the Vitest runner, incremental, with thresholds.                                                                                                            |
 | [`stryker.config.command-runner.example.json`](stryker.config.command-runner.example.json)                                     | Stryker for repos that test with `node:test`.                                                                                                                            |
-| [`mutate-diff.mjs`](mutate-diff.mjs)                                                                                           | Runs Stryker only on what a branch changed. No dependencies.                                                                                                             |
+| [`mutate-diff.mjs`](mutate-diff.mjs)                                                                                           | Runs Stryker only on what a branch changed. No dependencies. Managed.                                                                                                    |
 | [`knip.json`](knip.json)                                                                                                       | Unused files, exports and dependencies.                                                                                                                                  |
-| [`stubs/`](stubs)                                                                                                              | The thin files a repo keeps at its root that extend the managed ones.                                                                                                    |
+| [`stubs/`](stubs)                                                                                                              | The thin seed files a repo keeps at its root that extend the managed ones.                                                                                               |
 | [`test/`](test)                                                                                                                | Tests proving all of the above.                                                                                                                                          |
 
 Node is always the latest Current release: `.nvmrc` holds `node`.
 
 ## Adopting it in a repository
 
+Files whose name has `.shared.` are **managed**: copied unchanged to the repo root, never edited
+there. Everything else the repo owns. This is the convention of the standards sync, so the sync
+can take over the copying without moving anything.
+
 1. Set `"type": "module"` in `package.json` and `node` in `.nvmrc`. The configs assume ES modules
    and erasable TypeScript syntax (no enums, namespaces or constructor parameter properties).
    Node runs the code with type stripping, so this is a runtime rule too.
-2. Copy `biome.json`, `tsconfig.base.json` and, for Workers and Astro, `tsconfig.bundler.json`
-   into `.tankster/` (as `biome.base.json` for the first). Treat `.tankster/` as managed: do not
-   edit it, change this directory and copy again. It is kept in step by hand until the
-   standards-sync work lands.
+2. Copy `biome.shared.json`, `tsconfig.shared.json` and, for Workers and Astro,
+   `tsconfig.bundler.shared.json` to the repo root, and `mutate-diff.mjs` to
+   `standards/typescript/mutate-diff.mjs`. Change them here and copy again, never in the repo.
 3. Copy the stubs from `stubs/` to the repo root: `biome.json`, and the `tsconfig` stub for your
-   repo type as `tsconfig.json`. Local choices go in the stubs, never in `.tankster/`.
+   repo type as `tsconfig.json`. Local choices go in the stubs, never in the managed files.
 4. Merge the fragment for your repo type into `package.json`
-   (`node standards/typescript/package-fragment.mjs <type>`), keeping the eight script names.
+   (`node standards/typescript/package-fragment.mjs <type>`), keeping the script names listed
+   under `required` in `package-scripts.json`.
 5. Copy the Vitest config (the Workers one for Workers) to `vitest.config.ts`, the Stryker example
-   to `stryker.config.json`, `knip.json` as is and `mutate-diff.mjs` to `.tankster/`. Set the
-   coverage thresholds to what the repo measures today, rounded down, and only raise them.
+   to `stryker.config.json` and `knip.json` as is. Set the coverage thresholds to what the repo
+   measures today, rounded down, and only raise them.
 6. Run `npm run format` once and commit the result on its own. Then run `npm run check` and fix
    what it finds. A repo with a large backlog adopts in steps: scripts first, strict rules per
    directory through Biome overrides, then raise the floors.
@@ -55,14 +59,14 @@ Node is always the latest Current release: `.nvmrc` holds `node`.
 ## The checks, and when they run
 
 `check` takes seconds and runs before every push and in CI. `check:full` takes minutes and runs
-before a PR that changes behaviour, and in CI when minutes allow. Full mutation testing is the
-slowest: run it on a schedule or on demand, never on every PR; use the diff-scoped run otherwise.
+before a PR that changes behaviour, and in CI when minutes allow. It is `check` without the plain
+test step, plus unused-code detection, coverage (which runs the tests) and the diff-scoped
+mutation run, so the tests run once. Full mutation testing is the slowest: run it on a schedule or
+on demand, never on every PR.
 
-Pre-commit formats and lints staged files only (`biome check --staged`). Pre-push runs `npm run
-check`. The hook runner and its config belong to the cross-language standards. Installing hooks
-needs an explicit `npx lefthook install` in the repo's bootstrap, because repos that install with
-`ignore-scripts=true` never run a `prepare` script. The shared `node-ci` workflow already calls
-scripts by these names.
+Git hooks, the hook runner and the cross-language runner that calls these scripts belong to the
+cross-language standards; this directory only fixes the script names they call. The shared
+`node-ci` workflow already calls scripts by these names.
 
 ## Mutation testing on a diff
 
@@ -74,7 +78,10 @@ Options (`--base`, `--lines`, `--print`, and pass-through arguments after `--`) 
 the top of the script. The `test:mutation:diff` script runs it.
 
 It covers commits, uncommitted edits and new files, runs Stryker incrementally, and exits 0 doing
-nothing when no mutable source changed. Keep the incremental file out of git and cache it in CI.
+nothing when no mutable source changed. It works from any directory in the repository, uses the
+Stryker installed there and never lets `npx` fetch a package, and refuses (exit 2) a base ref that
+looks like an option or a changed file with a comma in its name. Under `--lines`, a file whose only
+change is deleted lines is skipped and the script says so. Keep the incremental file out of git and cache it in CI.
 Stryker does not notice a changed dependency, environment variable or snapshot, so run the full
 `test:mutation` now and then. Leave generated and vendored code out of `mutate`.
 
@@ -96,9 +103,10 @@ its official Vitest runner. `mutate-diff.mjs` is a thin wrapper that only choose
   relying on a high floor for Durable Object code.
 - Use the bundler tsconfig, because Wrangler bundles the code.
 
-**Astro.** TypeScript 7 has no JavaScript API yet and Astro's own checker needs one, so `typescript` is
-an alias for the TypeScript 6 build and the native compiler sits beside it as `@typescript/native`
-(see the astro profile in `package-scripts.json`: `tsc` is the native one, `tsc6` the old one).
+**Astro.** The native compiler has no JavaScript API yet and Astro's own checker needs one, so
+`typescript` is an alias for the previous major's build and the native compiler sits beside it as
+`@typescript/native` (see the astro profile in `package-scripts.json`: `tsc` is the native one;
+`tsc6` is a binary the alias installs, not a script name).
 The tests prove Astro's own checker works on this pairing and still catches errors in frontmatter. Move
 to plain `typescript` once `@astrojs/check` supports it. The Astro stub extends Astro's strictest
 config first and the bundler config second, and adds `DOM` to `lib`. Biome reads only the
@@ -114,9 +122,9 @@ repos that will not have a mutation gate.
 ## What this deliberately leaves off
 
 - **ESLint and Prettier.** Biome does both with one binary and one config, and ESLint's type-aware
-  rules would tie every repo to TypeScript 6 while the aim is the native compiler. Lost with that:
+  rules would tie every repo to the previous compiler major while the aim is the native compiler. Lost with that:
   plugins such as extra React rules, and import boundary rules.
-- **The Stryker TypeScript checker.** It uses the TypeScript API, which TypeScript 7 lacks. The
+- **The Stryker TypeScript checker.** It uses the TypeScript API, which the native compiler lacks. The
   cost is a few more mutants that fail to compile; Stryker reports them as such.
 - **A ban on console logging.** Workers log structured lines with the console on purpose.
 - **Complexity limits and Biome's all-rules preset.** Too noisy to adopt across existing repos in
@@ -143,6 +151,8 @@ node standards/typescript/test/run.mjs                # everything
 node standards/typescript/test/run.mjs biome stryker  # some files
 ```
 
-The tools install once into a temporary directory (several hundred MB with workerd and Astro),
-never into this repository, and each fixture project links to it. It needs network access to the
-npm registry. Each file in `test/` is named for what it proves.
+The pinned tools install once per run into a fresh private temporary directory (created with
+`mkdtemp`, removed afterwards), never into this repository, and each fixture project links to it.
+There is no lockfile, so the tools' own dependencies are whatever the registry serves that day:
+acceptable for tests, not for a product repo. It needs network access to the npm registry. Each
+file in `test/` is named for what it proves.

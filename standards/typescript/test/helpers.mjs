@@ -4,13 +4,12 @@
 // versions. They are installed once into a temporary directory, never into this
 // repository, and every fixture gets a symlink to that install.
 import { spawnSync } from "node:child_process";
-import { createHash } from "node:crypto";
 import {
   cpSync,
-  existsSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  rmSync,
   symlinkSync,
   writeFileSync,
 } from "node:fs";
@@ -52,28 +51,40 @@ export function run(command, args, options = {}) {
     encoding: "utf8",
     maxBuffer: 64 * 1024 * 1024,
     ...options,
-    env: { ...inherited, CI: "1", NO_COLOR: "1", FORCE_COLOR: "0", ...options.env },
+    env: {
+      ...inherited,
+      CI: "1",
+      NO_COLOR: "1",
+      FORCE_COLOR: "0",
+      ...options.env,
+    },
   });
   const out = `${result.stdout ?? ""}${result.stderr ?? ""}`;
   return { status: result.status, out };
 }
 
-/** Installs `dependencies` (exact versions) once into a temporary directory and returns it. */
+/** Directories this process created; removed when it exits. */
+const owned = [];
+process.on("exit", () => {
+  for (const dir of owned) rmSync(dir, { recursive: true, force: true });
+});
+
+/**
+ * Installs `dependencies` (exact versions) into a fresh private directory and returns it. The
+ * directory comes from mkdtemp (mode 0700, unpredictable name), so another user of a shared
+ * machine cannot plant a node_modules for the tests to run.
+ */
 function installTools(label, dependencies) {
-  const key = createHash("sha256").update(JSON.stringify(dependencies)).digest("hex").slice(0, 12);
-  const dir = join(tmpdir(), `tankster-ts-standards-${label}-${key}`);
-  if (!existsSync(join(dir, ".ready"))) {
-    mkdirSync(dir, { recursive: true });
-    writeFileSync(
-      join(dir, "package.json"),
-      `${JSON.stringify({ name: "tools", private: true, type: "module", dependencies }, null, 2)}\n`,
-    );
-    const install = run("npm", ["install", "--ignore-scripts", "--no-audit", "--no-fund"], {
-      cwd: dir,
-    });
-    if (install.status !== 0) throw new Error(`tool install failed:\n${install.out}`);
-    writeFileSync(join(dir, ".ready"), "");
-  }
+  const dir = mkdtempSync(join(tmpdir(), `tankster-ts-standards-${label}-`));
+  owned.push(dir);
+  writeFileSync(
+    join(dir, "package.json"),
+    `${JSON.stringify({ name: "tools", private: true, type: "module", dependencies }, null, 2)}\n`,
+  );
+  const install = run("npm", ["install", "--ignore-scripts", "--no-audit", "--no-fund"], {
+    cwd: dir,
+  });
+  if (install.status !== 0) throw new Error(`tool install failed:\n${install.out}`);
   return dir;
 }
 
@@ -139,14 +150,14 @@ export const WORKERS_TSCONFIG_STUB = stub("tsconfig.workers.json");
 export const ASTRO_TSCONFIG_STUB = stub("tsconfig.astro.json");
 
 /**
- * A Node repository adopted the way README.md says: the managed base files under .tankster/,
+ * A Node repository adopted the way README.md says: the managed `*.shared.*` files at the root,
  * thin stubs that extend them, and the scripts from package-scripts.md.
  */
 export function makeAdoptedNodeProject(extra = {}) {
   const fragment = profileFragment("node");
   return makeProject("node-repo", {
-    ".tankster/biome.base.json": copy("biome.json"),
-    ".tankster/tsconfig.base.json": copy("tsconfig.base.json"),
+    "biome.shared.json": copy("biome.shared.json"),
+    "tsconfig.shared.json": copy("tsconfig.shared.json"),
     "biome.json": BIOME_STUB,
     "tsconfig.json": TSCONFIG_STUB,
     "vitest.config.ts": copy("vitest.config.example.ts"),
@@ -160,9 +171,9 @@ export function makeAdoptedNodeProject(extra = {}) {
 /** A Cloudflare Workers repository adopted the same way: bundler tsconfig and the Workers config. */
 export function makeAdoptedWorkerProject(extra = {}) {
   return makeProject("worker-repo", {
-    ".tankster/biome.base.json": copy("biome.json"),
-    ".tankster/tsconfig.base.json": copy("tsconfig.base.json"),
-    ".tankster/tsconfig.bundler.json": copy("tsconfig.bundler.json"),
+    "biome.shared.json": copy("biome.shared.json"),
+    "tsconfig.shared.json": copy("tsconfig.shared.json"),
+    "tsconfig.bundler.shared.json": copy("tsconfig.bundler.shared.json"),
     "biome.json": BIOME_STUB,
     "tsconfig.json": WORKERS_TSCONFIG_STUB,
     "vitest.config.ts": copy("vitest.config.workers.example.ts"),
@@ -178,9 +189,9 @@ export function makeAdoptedAstroProject(extra = {}) {
   return makeProject(
     "astro-repo",
     {
-      ".tankster/biome.base.json": copy("biome.json"),
-      ".tankster/tsconfig.base.json": copy("tsconfig.base.json"),
-      ".tankster/tsconfig.bundler.json": copy("tsconfig.bundler.json"),
+      "biome.shared.json": copy("biome.shared.json"),
+      "tsconfig.shared.json": copy("tsconfig.shared.json"),
+      "tsconfig.bundler.shared.json": copy("tsconfig.bundler.shared.json"),
       "biome.json": BIOME_STUB,
       "tsconfig.json": ASTRO_TSCONFIG_STUB,
       "vitest.config.ts": copy("vitest.config.example.ts"),
@@ -192,6 +203,11 @@ export function makeAdoptedAstroProject(extra = {}) {
 }
 
 function packageJson(name, profile) {
-  const body = { name, private: true, type: "module", ...profileFragment(profile) };
+  const body = {
+    name,
+    private: true,
+    type: "module",
+    ...profileFragment(profile),
+  };
   return `${JSON.stringify(body, null, 2)}\n`;
 }

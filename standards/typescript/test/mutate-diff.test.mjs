@@ -1,5 +1,15 @@
 import assert from "node:assert/strict";
-import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
+import {
+  appendFileSync,
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { copy, makeAdoptedNodeProject, run } from "./helpers.mjs";
@@ -11,7 +21,9 @@ const git = (dir, ...args) =>
 
 /** An adopted project with main committed and a feature branch checked out. */
 function branchedProject() {
-  const dir = makeAdoptedNodeProject({ "mutate-diff.mjs": copy("mutate-diff.mjs") });
+  const dir = makeAdoptedNodeProject({
+    "standards/typescript/mutate-diff.mjs": copy("mutate-diff.mjs"),
+  });
   git(dir, "add", ".");
   assert.equal(git(dir, "commit", "-q", "-m", "chore: baseline").status, 0);
   git(dir, "checkout", "-q", "-b", "feature");
@@ -19,7 +31,9 @@ function branchedProject() {
 }
 
 const print = (dir, ...args) =>
-  run("node", ["mutate-diff.mjs", "--base", "main", "--print", ...args], { cwd: dir });
+  run("node", ["standards/typescript/mutate-diff.mjs", "--base", "main", "--print", ...args], {
+    cwd: dir,
+  });
 
 test("lists only changed files that the stryker config mutates", () => {
   const dir = branchedProject();
@@ -62,7 +76,7 @@ test("without --print it runs a diff-scoped, incremental Stryker run", () => {
   const dir = branchedProject();
   const file = join(dir, "src", "clamp.ts");
   writeFileSync(file, readFileSync(file, "utf8").replace("Math.min(", "Math.min(  "));
-  const result = run("node", ["mutate-diff.mjs", "--base", "main"], {
+  const result = run("node", ["standards/typescript/mutate-diff.mjs", "--base", "main"], {
     cwd: dir,
     timeout: 5 * 60_000,
   });
@@ -74,16 +88,138 @@ test("without --print it runs a diff-scoped, incremental Stryker run", () => {
 
 test("without a change it skips Stryker and says so", () => {
   const dir = branchedProject();
-  const result = run("node", ["mutate-diff.mjs", "--base", "main"], { cwd: dir });
+  const result = run("node", ["standards/typescript/mutate-diff.mjs", "--base", "main"], {
+    cwd: dir,
+  });
   assert.equal(result.status, 0, result.out);
   assert.match(result.out, /no .*to mutate/i);
 });
 
 test("an unknown base ref is an error, not a silent full run", () => {
   const dir = branchedProject();
-  const result = run("node", ["mutate-diff.mjs", "--base", "does-not-exist", "--print"], {
-    cwd: dir,
-  });
+  const result = run(
+    "node",
+    ["standards/typescript/mutate-diff.mjs", "--base", "does-not-exist", "--print"],
+    {
+      cwd: dir,
+    },
+  );
   assert.notEqual(result.status, 0);
   assert.match(result.out, /does-not-exist/);
+});
+
+const script = "standards/typescript/mutate-diff.mjs";
+
+test("a non-ASCII file name is mutated, never silently skipped", () => {
+  const dir = branchedProject();
+  writeFileSync(join(dir, "src", "é.ts"), "export const accent = 1;\n");
+  const result = print(dir);
+  assert.equal(result.status, 0, result.out);
+  assert.deepEqual(result.out.trim().split(","), ["src/é.ts"]);
+  git(dir, "add", ".");
+  git(dir, "commit", "-qm", "feat: accent");
+  assert.deepEqual(print(dir).out.trim().split(","), ["src/é.ts"], "committed too");
+});
+
+test("a changed tracked non-ASCII file is listed with --lines too", () => {
+  const dir = branchedProject();
+  writeFileSync(join(dir, "src", "é.ts"), "export const accent = 1;\n");
+  git(dir, "add", ".");
+  git(dir, "commit", "-qm", "chore: add accent");
+  git(dir, "checkout", "-q", "-b", "next");
+  appendFileSync(join(dir, "src", "é.ts"), "export const more = 2;\n");
+  const result = run("node", [script, "--base", "feature", "--print", "--lines"], { cwd: dir });
+  assert.equal(result.out.trim(), "src/é.ts:2-2", result.out);
+});
+
+test("a renamed file is listed under its new name", () => {
+  const dir = branchedProject();
+  git(dir, "mv", "src/clamp.ts", "src/renamed.ts");
+  git(dir, "commit", "-qm", "refactor: rename");
+  assert.equal(print(dir).out.trim(), "src/renamed.ts");
+});
+
+test("a file whose only change is deleted lines is skipped with a printed reason under --lines", () => {
+  const dir = branchedProject();
+  const file = join(dir, "src", "clamp.ts");
+  const lines = readFileSync(file, "utf8").split("\n");
+  writeFileSync(file, `${lines.slice(0, -3).join("\n")}\n`);
+  const result = print(dir, "--lines");
+  assert.equal(result.status, 0, result.out);
+  assert.match(result.out, /src\/clamp\.ts/);
+  assert.match(result.out, /only deletions/i);
+});
+
+test("a base ref that starts with a dash is refused before git sees it", () => {
+  const dir = branchedProject();
+  for (const base of ["--help", "-h", "--output=/tmp/x"]) {
+    const result = run("node", [script, "--base", base, "--print"], { cwd: dir });
+    assert.equal(result.status, 2, `${base}: ${result.out}`);
+    assert.match(result.out, /must not start with/i, base);
+    assert.doesNotMatch(result.out, /usage:/i, base);
+  }
+});
+
+test("it works from a subdirectory and resolves paths from the repository root", () => {
+  const dir = branchedProject();
+  appendFileSync(join(dir, "src", "clamp.ts"), "// tracked change\n");
+  writeFileSync(join(dir, "src", "added.ts"), "export const added = 1;\n");
+  const result = run("node", [join(dir, script), "--base", "main", "--print"], {
+    cwd: join(dir, "test"),
+  });
+  assert.equal(result.status, 0, result.out);
+  assert.deepEqual(result.out.trim().split(","), ["src/added.ts", "src/clamp.ts"]);
+});
+
+test("a changed file with a comma in its name is refused loudly", () => {
+  const dir = branchedProject();
+  writeFileSync(join(dir, "src", "a,b.ts"), "export const comma = 1;\n");
+  const result = print(dir);
+  assert.equal(result.status, 2, result.out);
+  assert.match(result.out, /comma/i);
+  assert.match(result.out, /a,b\.ts/);
+});
+
+test("it fails, not skips, when git cannot read the diff", () => {
+  const dir = branchedProject();
+  appendFileSync(join(dir, "src", "clamp.ts"), "// x\n");
+  writeFileSync(join(dir, ".git", "index"), "not an index");
+  const result = print(dir);
+  assert.notEqual(result.status, 0, result.out);
+  assert.doesNotMatch(result.out, /no changed source files/);
+});
+
+/** A PATH directory whose npx records a call instead of fetching anything. */
+function npxTrap() {
+  const bin = mkdtempSync(join(tmpdir(), "npx-trap-"));
+  const marker = join(bin, "called");
+  writeFileSync(join(bin, "npx"), `#!/bin/sh\necho "$@" > "${marker}"\nexit 0\n`);
+  chmodSync(join(bin, "npx"), 0o755);
+  return { bin, marker };
+}
+
+test("without a local Stryker it fails clearly and never lets npx fetch a package", () => {
+  const dir = branchedProject();
+  rmSync(join(dir, "node_modules"));
+  mkdirSync(join(dir, "node_modules"));
+  appendFileSync(join(dir, "src", "clamp.ts"), "// x\n");
+  const { bin, marker } = npxTrap();
+  const result = run("node", [script, "--base", "main"], {
+    cwd: dir,
+    env: { PATH: `${bin}:${process.env.PATH}` },
+  });
+  assert.equal(existsSync(marker), false, "npx was called");
+  assert.equal(result.status, 2, result.out);
+  assert.match(result.out, /stryker is not installed/i);
+});
+
+test("with a local Stryker it never goes through npx", () => {
+  const dir = branchedProject();
+  appendFileSync(join(dir, "src", "clamp.ts"), "// x\n");
+  const { bin, marker } = npxTrap();
+  const result = run("node", [script, "--base", "main", "--", "--help"], {
+    cwd: dir,
+    env: { PATH: `${bin}:${process.env.PATH}` },
+  });
+  assert.equal(existsSync(marker), false, `npx was called: ${result.out}`);
 });

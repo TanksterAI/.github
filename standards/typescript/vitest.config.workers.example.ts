@@ -3,7 +3,7 @@ import { defineConfig } from "vitest/config";
 
 // Cloudflare Workers repositories: copy to vitest.config.ts. Tests run inside workerd with the
 // bindings from wrangler.jsonc. This plugin replaces @cloudflare/vitest-pool-workers, which is
-// deprecated and does not support Vitest 5.
+// deprecated and does not support the current Vitest.
 export default defineConfig({
   plugins: [
     cloudflareTest({

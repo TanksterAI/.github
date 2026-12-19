@@ -1,6 +1,6 @@
 # npm scripts every TypeScript repo exposes
 
-Every TypeScript repository has the same eight script names, so a person, an agent, a git hook
+Every TypeScript repository has the same required script names (the `required` list), so a person, an agent, a git hook
 and CI all type the same thing. The commands behind them are written down once, in
 [`package-scripts.json`](package-scripts.json), per repo type (`node`, `workers`, `astro`). The
 exact-pinned dev dependencies come from [`versions.json`](versions.json). Nothing here repeats
@@ -24,14 +24,15 @@ node standards/typescript/package-fragment.mjs node     # or workers, astro
 | `check`         | `lint`, `format:check`, `typecheck`, `test`: the fast gate, run by the pre-push hook | any step fails                         |
 
 Also defined for every repo type: `knip` (unused files, exports and dependencies),
-`test:mutation:diff` (Stryker on what changed against the base branch) and `check:full` (`check`,
-then `knip`, coverage and the diff-scoped mutation run).
+`test:mutation:diff` (Stryker on what changed against the base branch) and `check:full` (`check` without
+the plain `test` step, plus `knip`, coverage and the diff-scoped mutation run, so the tests run
+once).
 
 Rules for the scripts:
 
 - `lint` and `format:check` split the work of one Biome pass, because formatting and import order
   are not lint rules. Between them nothing is skipped, and they do not overlap.
-- Keep the eight names exact. Add scripts of your own beside them, never instead of them.
+- Keep the required names exact. Add scripts of your own beside them, never instead of them.
 - CI calls these scripts and nothing else, so a passing `npm run check` locally means a passing
   check in CI.
 - Dependencies are pinned exactly: no `^`, no `~`.

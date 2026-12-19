@@ -1,5 +1,5 @@
 {
-  "extends": "./.tankster/tsconfig.bundler.json",
+  "extends": "./tsconfig.bundler.shared.json",
   "compilerOptions": {
     "types": ["./worker-configuration.d.ts", "@cloudflare/vitest-plugin/types"]
   },

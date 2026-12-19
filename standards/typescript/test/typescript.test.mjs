@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { cpSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { cpSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -43,9 +43,9 @@ for (const [file, code, why] of rejected) {
 
 test("the bundler variant (Workers, Astro, Vite) compiles the fixture and allows extensionless imports", () => {
   const dir = makeAdoptedNodeProject({
-    ".tankster/tsconfig.bundler.json": copy("tsconfig.bundler.json"),
+    "tsconfig.bundler.shared.json": copy("tsconfig.bundler.shared.json"),
     "tsconfig.json": JSON.stringify({
-      extends: "./.tankster/tsconfig.bundler.json",
+      extends: "./tsconfig.bundler.shared.json",
       compilerOptions: { types: ["node"] },
       include: ["src", "test"],
     }),
@@ -78,27 +78,32 @@ test("the same config compiles under the TypeScript 6 alias Astro repos use", ()
 
   const api = run("node", ["-e", "console.log(require('typescript').version)"], { cwd: alias });
   assert.match(api.out.trim(), /^6\.0\./, "the TS API stays on 6.x");
-  const native = run(join(alias, "node_modules", ".bin", "tsc"), ["-v"], { cwd: alias });
+  const native = run(join(alias, "node_modules", ".bin", "tsc"), ["-v"], {
+    cwd: alias,
+  });
   assert.ok(native.out.includes(versions.typescript), `tsc is the native one: ${native.out}`);
-  const six = run(join(alias, "node_modules", ".bin", "tsc6"), ["-v"], { cwd: alias });
+  const six = run(join(alias, "node_modules", ".bin", "tsc6"), ["-v"], {
+    cwd: alias,
+  });
   assert.match(six.out, /Version 6\.0\./, six.out);
 
-  mkdirSync(join(alias, ".tankster"));
-  cpSync(join(fixtures, "node-repo", "src"), join(alias, "src"), { recursive: true });
+  cpSync(join(fixtures, "node-repo", "src"), join(alias, "src"), {
+    recursive: true,
+  });
   writeFileSync(
     join(alias, "tsconfig.json"),
     JSON.stringify({
-      extends: "./.tankster/tsconfig.base.json",
+      extends: "./tsconfig.shared.json",
       compilerOptions: { types: ["node"] },
       include: ["src"],
     }),
   );
-  cpSync(copy("tsconfig.base.json").copy, join(alias, ".tankster", "tsconfig.base.json"));
-  cpSync(copy("tsconfig.bundler.json").copy, join(alias, ".tankster", "tsconfig.bundler.json"));
+  cpSync(copy("tsconfig.shared.json").copy, join(alias, "tsconfig.shared.json"));
+  cpSync(copy("tsconfig.bundler.shared.json").copy, join(alias, "tsconfig.bundler.shared.json"));
   writeFileSync(
     join(alias, "tsconfig.bundler.json"),
     JSON.stringify({
-      extends: "./.tankster/tsconfig.bundler.json",
+      extends: "./tsconfig.bundler.shared.json",
       compilerOptions: { types: ["node"] },
       include: ["src"],
     }),

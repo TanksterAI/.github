@@ -1,12 +1,12 @@
 import assert from "node:assert/strict";
-import { cpSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { cpSync, readdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import {
+  BIOME_STUB,
   bin,
   copy,
   fixtures,
-  here,
   makeAdoptedNodeProject,
   makeProject,
   run,
@@ -18,8 +18,11 @@ const biome = (dir, ...args) => run(bin("biome"), args, { cwd: dir });
 const script = (dir, name) => run("npm", ["run", "--silent", name], { cwd: dir });
 
 test("the shared config is accepted by Biome and is itself formatted", () => {
-  const dir = makeProject("", { "biome.json": copy("biome.json") });
-  const result = biome(dir, "check", "biome.json");
+  const dir = makeProject("", {
+    "biome.json": BIOME_STUB,
+    "biome.shared.json": copy("biome.shared.json"),
+  });
+  const result = biome(dir, "check", "biome.shared.json");
   assert.equal(result.status, 0, result.out);
 });
 
@@ -93,7 +96,7 @@ test("test files may use non-null assertions, production code may not", () => {
 });
 
 test("standards files exist next to the config", () => {
-  assert.ok(readFileSync(join(std, "biome.json"), "utf8").includes("$schema"));
+  assert.ok(readFileSync(join(std, "biome.shared.json"), "utf8").includes("$schema"));
 });
 
 test("format:check also enforces import order, and format puts it right", () => {
@@ -115,22 +118,26 @@ test("lint and format:check do not overlap: lint ignores formatting", () => {
   assert.notEqual(script(dir, "format:check").status, 0);
 });
 
-test("the files this directory ships follow the standard they define", () => {
-  // Everything except the fixtures that are wrong on purpose.
+test("every file this directory ships follows the standard it defines", () => {
+  // The whole tree, stubs and good fixtures included, except what is wrong on purpose.
   const dir = makeProject("", {
-    "biome.json": copy("biome.json"),
-    "files/placeholder": "",
+    "biome.json": BIOME_STUB,
+    "biome.shared.json": copy("biome.shared.json"),
   });
-  for (const name of readdirSync(std).filter(
-    (n) => /\.(json|ts|mjs)$/.test(n) && n !== "biome.json",
-  )) {
-    cpSync(join(std, name), join(dir, "files", name));
-  }
-  for (const name of readdirSync(here).filter((n) => /\.mjs$/.test(n))) {
-    cpSync(join(here, name), join(dir, "files", "test", name));
-  }
+  const skipped = [join(fixtures, "bad"), "node_modules"];
+  cpSync(std, join(dir, "files"), {
+    recursive: true,
+    filter: (source) => !skipped.some((part) => source === part || source.includes("node_modules")),
+  });
+  // A file named biome.json would be read as a nested Biome config, so the stub is renamed.
+  renameSync(
+    join(dir, "files", "stubs", "biome.json"),
+    join(dir, "files", "stubs", "biome.stub.json"),
+  );
   const result = biome(dir, "check", "files");
   assert.equal(result.status, 0, result.out);
+  const checked = /Checked (\d+) files?/.exec(result.out)?.[1];
+  assert.ok(Number(checked) > 40, `Biome looked at the tree: ${result.out}`);
 });
 
 test("the pre-commit command checks only staged files", () => {
@@ -150,7 +157,10 @@ test("the pre-commit command checks only staged files", () => {
 });
 
 test("the stubs are formatted like everything else", () => {
-  const dir = makeProject("", { "biome.json": copy("biome.json") });
+  const dir = makeProject("", {
+    "biome.json": BIOME_STUB,
+    "biome.shared.json": copy("biome.shared.json"),
+  });
   for (const name of readdirSync(join(std, "stubs"))) {
     // A file named biome.json would be read as a nested Biome config, so it is renamed.
     cpSync(

@@ -1,5 +1,5 @@
 {
-  "$comment": "Exact versions the TypeScript baseline is verified against. Every tool is pinned exactly; README.md lists the same numbers and test/config-files.test.mjs keeps the two in step. verifiedWith lists versions the repo's own toolchain brings, which the Astro tests install to prove the baseline works beside them; the baseline does not pin them.",
+  "$comment": "Exact versions the TypeScript baseline is verified against. Every tool is pinned exactly. No markdown or config comment may repeat these numbers: test/config-files.test.mjs enforces it. verifiedWith lists versions the repo's own toolchain brings, which the Astro tests install to prove the baseline works beside them; the baseline does not pin them.",
   "node": "latest Current (.nvmrc: node)",
   "tools": {
     "@biomejs/biome": "2.6.11",
