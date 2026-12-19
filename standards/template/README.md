@@ -16,7 +16,9 @@ assemble.mjs       builds one language's tree
 
 Which file goes where, and which are managed or seeded, is `../sync/manifest.json` and `layout.json`; this page does
 not list them. The lefthook file, the check script and the pull request limits are not under this directory: the
-manifest takes them from the standards tree, where they have one owner.
+manifest takes them from the standards tree, where they have one owner. So are the language configs: the TypeScript,
+Rust and Python files come from their own directories of the standards tree, never from a copy here. The Rust set
+carries a minimal crate (the layout names it), so the sync has a manifest to append the lint tables to.
 
 There are no placeholders: nothing has to be edited before use. A test fails on any `{{`, `<NAME>`, `TODO` or similar.
 
@@ -37,16 +39,27 @@ There are no placeholders: nothing has to be edited before use. A test fails on 
 If a caller adds the quality action, what it needs from the checkout is in the description of
 `.github/actions/quality/action.yml`; follow that, and none of the callers here use the action yet.
 
-Node CI expects the npm scripts `lint`, `typecheck`, `test` and `build` (the shared defaults). Add them with the
-first commit, or pass an empty string for a stage the repo does not have yet.
+The npm scripts a Node repository must define are the `required` list in
+`standards/typescript/package-scripts.json`, and the assembler writes a `package.json` from that file's
+fragment for the chosen repo type, so a new repo already has them. The shared node workflow runs the lint,
+typecheck and test stages with those names. The caller passes an empty build command, because the baseline
+does not require a build script: give the stage a command only when the repository builds something.
+
+Rust CI reads the toolchain channel from `standards/rust/versions.toml` in a small job of the caller itself and
+passes it to the shared Rust workflow, so the pin is written once and there is no `rust-toolchain.toml`.
+The shared workflow installs only the formatter and the linter; a coverage run needs one more toolchain component,
+named in the `components` list of that file's toolchain table, which the repository adds where it measures coverage.
 
 ## Building a template from it
 
 ```sh
 node standards/template/assemble.mjs --lang node --out /tmp/template-node
+node standards/template/assemble.mjs --lang node --profile workers --out /tmp/template-workers
 ```
 
-The output directory must be empty. It writes the template files and then runs the sync into the same
+`--profile` is the repo type the TypeScript baseline defines (a Node library by default, a Cloudflare Workers
+service or an Astro site); it picks the `package.json` fragment, the `tsconfig.json` and Vitest stubs, and is
+recorded in the lock so later syncs keep it. The output directory must be empty. It writes the template files and then runs the sync into the same
 directory, so the lock is there.
 
 ## Marking a repository as a template (owner only)

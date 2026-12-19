@@ -170,7 +170,7 @@ test("language detection: node, python, several, none, and --lang", () => {
   assert.deepEqual(j.languages, ["node", "python"]);
   assert.equal(j.files.filter((f) => f.path === "lefthook.yml").length, 1, "one source wins per path");
   assert.equal(j.files.find((f) => f.path === "lefthook.yml").source, "lang/node/lefthook.yml");
-  assert.ok(j.files.some((f) => f.path === "ruff.shared.toml"));
+  assert.ok(j.files.some((f) => f.path === "scripts/mutmut-diff.py"));
   const bare = makeTarget("none");
   const n = run(args(std, bare, "--json")).json;
   assert.deepEqual(n.languages, []);

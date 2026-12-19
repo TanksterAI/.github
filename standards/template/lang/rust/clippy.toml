@@ -1,4 +1,0 @@
-# Shared Tankster AI clippy settings. Managed by the standards sync.
-allow-unwrap-in-tests = true
-allow-expect-in-tests = true
-allow-panic-in-tests = true

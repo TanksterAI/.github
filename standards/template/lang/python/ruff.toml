@@ -1,2 +1,0 @@
-# Repo-owned. The shared rules come from ruff.shared.toml (managed by the standards sync).
-extend = "ruff.shared.toml"

@@ -76,8 +76,8 @@ export function makeStandards() {
     "template/lang/node/biome.shared.json": '{\n  "linter": { "enabled": true }\n}\n',
     "template/lang/node/biome.json": '{\n  "extends": ["./biome.shared.json"]\n}\n',
     "template/lang/node/lefthook.yml": "pre-commit:\n  jobs: []\n",
-    "template/lang/python/ruff.shared.toml": "line-length = 100\n",
-    "template/lang/python/ruff.toml": 'extend = "ruff.shared.toml"\n',
+    "template/lang/python/mutmut-diff.py": "print('diff')\n",
+    "template/lang/python/test_properties.py": "def test_x():\n    pass\n",
     "template/lang/python/lefthook.yml": "pre-push:\n  jobs: []\n",
   };
   for (const [rel, content] of Object.entries(files)) put(root, rel, content);
@@ -94,8 +94,8 @@ export function makeStandards() {
       m("biome.shared.json", "lang/node/biome.shared.json", "managed", ["node"]),
       m("biome.json", "lang/node/biome.json", "seed", ["node"]),
       m("lefthook.yml", "lang/node/lefthook.yml", "managed", ["node"]),
-      m("ruff.shared.toml", "lang/python/ruff.shared.toml", "managed", ["python"]),
-      m("ruff.toml", "lang/python/ruff.toml", "seed", ["python"]),
+      m("scripts/mutmut-diff.py", "lang/python/mutmut-diff.py", "managed", ["python"]),
+      m("tests/test_properties.py", "lang/python/test_properties.py", "seed", ["python"]),
       m("lefthook.yml", "lang/python/lefthook.yml", "managed", ["python"]),
     ],
   };
@@ -136,30 +136,89 @@ export const rewriteManifest = (standards, fn) => {
 };
 
 // ---- upstream standards files -------------------------------------------------------------
-// Some managed sources live outside template/ (the check script, its schema, the lefthook file,
-// the pull request limits). Where the checkout does not have them yet, tests that load the real
-// manifest run against a temporary copy of the tree with pinned stand-ins (test/fixtures/upstream).
+// Some managed sources live outside template/ (the check script and its schema, the lefthook file,
+// the pull request limits, and each language's config files). Where the checkout does not have
+// them yet, tests that load the real manifest run against a temporary copy of the tree with pinned
+// stand-ins (fixtures/upstream, laid out like the standards tree). The heads of the branches that
+// ship them are read too, when reachable (see headsTree).
 import { cpSync, existsSync } from "node:fs";
 
 export const FIXTURES = join(HERE, "fixtures", "upstream");
 export const STAND_IN_CHECK = "// stand-in for the check script; the real one ships in the standards tree\n";
 
+/** Files the template assembler and the tests read from the standards tree without syncing them. */
+export const REFERENCE_FILES = ["typescript/versions.json", "typescript/package-scripts.json", "typescript/package-fragment.mjs"];
+
+/** Standards directory -> the branch that ships it. */
+export const HEAD_BRANCHES = {
+  check: "standards/check-and-hooks",
+  "pr-policy": "standards/trunk-xp",
+  typescript: "standards/typescript",
+  rust: "standards/rust",
+  python: "standards/python",
+};
+
+/** Every source file a manifest entry names (an entry may name one per profile). */
+export const sourcesOf = (e) => (e.profile_sources ? Object.values(e.profile_sources) : [e.source]);
+
 /** The real manifest entries whose source is read from the standards root, not template/. */
 export const upstreamEntries = () =>
   JSON.parse(readFileSync(join(REAL_STANDARDS, "sync", "manifest.json"), "utf8")).files.filter((f) => f.root === "standards");
 
-export const upstreamMissing = () => upstreamEntries().filter((f) => !existsSync(join(REAL_STANDARDS, f.source)));
+export const upstreamSources = () => [...new Set(upstreamEntries().flatMap(sourcesOf))];
+export const upstreamMissing = () => upstreamSources().filter((s) => !existsSync(join(REAL_STANDARDS, s)));
 
-/** REAL_STANDARDS when it is complete, otherwise a copy of it with stand-ins for the missing sources. */
+const fixtureFor = (source) => {
+  const from = join(FIXTURES, source);
+  return existsSync(from) ? readFileSync(from) : source === "check/check.mjs" ? STAND_IN_CHECK : null;
+};
+
+/** REAL_STANDARDS when it is complete, otherwise a copy of it with the pinned stand-ins. */
 export function realStandards() {
   const missing = upstreamMissing();
-  if (missing.length === 0) return REAL_STANDARDS;
+  const reference = REFERENCE_FILES.filter((s) => !existsSync(join(REAL_STANDARDS, s)));
+  if (missing.length === 0 && reference.length === 0) return REAL_STANDARDS;
   const copy = tmp("std-real-");
   cpSync(REAL_STANDARDS, copy, { recursive: true, filter: (s) => !s.includes(`${join("sync", "test")}`) });
-  for (const f of missing) {
-    const base = f.source.split("/").pop();
-    const from = join(FIXTURES, base);
-    put(copy, f.source, existsSync(from) ? readFileSync(from) : STAND_IN_CHECK);
+  for (const source of [...missing, ...reference]) {
+    const content = fixtureFor(source);
+    if (content === null) throw new Error(`no pinned stand-in for ${source}: add it to fixtures/upstream`);
+    put(copy, source, content);
   }
   return copy;
+}
+
+const git = (...args) => spawnSync("git", ["-C", REAL_STANDARDS, ...args], { encoding: "buffer" });
+
+/** True when every branch in HEAD_BRANCHES is a ref of this checkout. */
+export const headsReachable = () =>
+  Object.values(HEAD_BRANCHES).every((b) => git("rev-parse", "--verify", "--quiet", `origin/${b}^{commit}`).status === 0);
+
+/** A file as it is on the branch head that ships it, or null. */
+export function headFile(source) {
+  const branch = HEAD_BRANCHES[source.split("/")[0]];
+  if (!branch) return null;
+  const r = git("show", `origin/${branch}:standards/${source}`);
+  return r.status === 0 ? r.stdout : null;
+}
+
+/**
+ * A copy of the standards tree whose standards-root sources are the current branch heads when
+ * they are all reachable, and the pinned fixtures otherwise. Returns { dir, from, missing }:
+ * `missing` lists sources a reachable head does not have (the test that uses it fails on it).
+ */
+export function headsTree() {
+  const copy = tmp("std-heads-");
+  cpSync(REAL_STANDARDS, copy, { recursive: true, filter: (s) => !s.includes(`${join("sync", "test")}`) });
+  const reachable = headsReachable();
+  const missing = [];
+  for (const source of [...upstreamSources(), ...REFERENCE_FILES]) {
+    const content = reachable ? headFile(source) : fixtureFor(source);
+    if (content === null) {
+      missing.push(source);
+      continue;
+    }
+    put(copy, source, content);
+  }
+  return { dir: copy, from: reachable ? "heads" : "fixtures", missing };
 }

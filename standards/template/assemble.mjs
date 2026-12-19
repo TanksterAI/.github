@@ -1,16 +1,17 @@
 #!/usr/bin/env node
 // Builds a new repository's initial tree for one language from the template parts:
 //
-//   node standards/template/assemble.mjs --lang node|python|rust --out <empty dir>
+//   node standards/template/assemble.mjs --lang node|python|rust [--profile <type>] --out <empty dir>
 //
-// It writes the template-only files (layout.json), then runs the standards sync into
-// the same directory, so the result already carries .github/standards.lock and starts
-// in sync. The owner turns the result into the GitHub template repository (see README).
+// It writes the template-only files (layout.json), for a Node repo the package.json the
+// TypeScript baseline defines for the chosen repo type (node, workers or astro; node by
+// default), then runs the standards sync into the same directory, so the result already
+// carries .github/standards.lock and starts in sync. The owner turns the result into the GitHub template repository (see README).
 // Zero dependencies; refuses a directory that already has files in it.
-import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve, sep } from "node:path";
-import { fileURLToPath } from "node:url";
-import { apply, plan } from "../sync/sync.mjs";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import { apply, loadStandards, plan, profileNames } from "../sync/sync.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const standards = resolve(here, "..");
@@ -29,6 +30,18 @@ const lang = arg("--lang");
 const out = arg("--out");
 if (!["node", "python", "rust"].includes(lang)) fail("--lang must be one of node, python, rust");
 if (!out) fail("--out <directory> is required");
+const requested = arg("--profile");
+let manifest;
+try {
+  ({ manifest } = loadStandards(standards));
+} catch (e) {
+  fail(e.message);
+}
+const known = profileNames(manifest, lang);
+if (requested !== null && !known.includes(requested)) fail(`--profile ${JSON.stringify(requested)} is not a profile of ${lang}${known.length ? ` (${known.join(", ")})` : ""}`);
+const profile = requested ?? known[0] ?? null;
+const fragmentScript = join(standards, "typescript", "package-fragment.mjs");
+if (lang === "node" && !existsSync(fragmentScript)) fail("standards/typescript/package-fragment.mjs is missing from the standards checkout; it ships with the TypeScript baseline. Nothing was written.");
 const outDir = resolve(out);
 if (existsSync(outDir) && readdirSync(outDir).length > 0) fail(`${outDir} is not empty`);
 mkdirSync(outDir, { recursive: true });
@@ -44,6 +57,17 @@ for (const f of layout.files) {
   copyFileSync(from, to);
 }
 
-const p = plan({ standardsDir: standards, targetDir: outReal, langs: [lang] });
-const changed = apply(p);
+// A Node repo's package.json is the baseline's own fragment for the repo type: its scripts and exact-pinned
+// dev dependencies are written in the TypeScript standards and only read here.
+if (lang === "node") {
+  const { fragment } = await import(pathToFileURL(fragmentScript).href);
+  writeFileSync(join(outReal, "package.json"), `${JSON.stringify({ private: true, type: "module", ...fragment(profile) }, null, 2)}\n`);
+}
+
+let changed;
+try {
+  changed = apply(plan({ standardsDir: standards, targetDir: outReal, langs: [lang], profile }));
+} catch (e) {
+  fail(e.message);
+}
 process.stdout.write(`assembled ${lang} template in ${outReal}\n  synced: ${changed.join(", ")}\n`);

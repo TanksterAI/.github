@@ -7,6 +7,8 @@
     { "to": ".nvmrc", "from": "lang/node/.nvmrc", "languages": ["node"] },
     { "to": ".github/workflows/ci.yml", "from": "lang/node/.github/workflows/ci.yml", "languages": ["node"] },
     { "to": ".github/workflows/ci.yml", "from": "lang/python/.github/workflows/ci.yml", "languages": ["python"] },
-    { "to": ".github/workflows/ci.yml", "from": "lang/rust/.github/workflows/ci.yml", "languages": ["rust"] }
+    { "to": ".github/workflows/ci.yml", "from": "lang/rust/.github/workflows/ci.yml", "languages": ["rust"] },
+    { "to": "Cargo.toml", "from": "lang/rust/Cargo.toml", "languages": ["rust"] },
+    { "to": "src/lib.rs", "from": "lang/rust/src/lib.rs", "languages": ["rust"] }
   ]
 }

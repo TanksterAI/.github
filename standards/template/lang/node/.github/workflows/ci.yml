@@ -21,9 +21,12 @@ permissions:
 jobs:
   ci:
     uses: TanksterAI/.github/.github/workflows/node-ci.yml@v1
-    # Expects npm scripts: lint, typecheck, test, build (see standards/template/README.md).
+    # The npm scripts a repository defines are listed in standards/typescript/package-scripts.json
+    # (the assembled package.json already has them). The build stage is left empty: give it a
+    # command only for a repository that builds something.
     with:
       timeout-minutes: 20
+      build: ""
 
   security:
     uses: TanksterAI/.github/.github/workflows/security.yml@v1

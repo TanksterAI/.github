@@ -101,8 +101,8 @@ test("no two files in the manifest target the same path", () => {
   }
 });
 
-test("no template-only layout entry targets a path the sync manages", () => {
-  const managed = new Set(MANIFEST.files.map((f) => f.path));
+test("no template-only layout entry targets a path the sync manages, except one it only appends to", () => {
+  const managed = new Set(MANIFEST.files.filter((f) => f.mode !== "append-if-absent").map((f) => f.path));
   for (const f of LAYOUT.files) assert.ok(!managed.has(f.to), `${f.to} is in both the layout and the manifest`);
 });
 
@@ -116,7 +116,7 @@ test("the lefthook file has one owner: the check script's own file, for every la
 });
 
 test("the shipped lefthook file calls the one check script, --fast before a commit and --full before a push", () => {
-  const y = readFileSync(join(FIXTURES, "lefthook.yml"), "utf8");
+  const y = readFileSync(join(FIXTURES, "check", "lefthook.yml"), "utf8");
   assert.match(y, /pre-commit:[\s\S]*node standards\/check\/check\.mjs --fast[\s\S]*pre-push:[\s\S]*node standards\/check\/check\.mjs --full/);
   if (upstreamMissing().length === 0) assert.equal(readFileSync(join(REAL_STANDARDS, "check", "lefthook.yml"), "utf8"), y, "fixture is pinned to the real file");
 });
@@ -151,7 +151,7 @@ function validate(schema, v, at = "$") {
   return out;
 }
 
-const SCHEMA = json(FIXTURES, "quality.schema.json");
+const SCHEMA = json(FIXTURES, "check/quality.schema.json");
 
 test("the schema fixture is the real one when the real one is present", () => {
   if (upstreamMissing().length > 0) return;
@@ -248,7 +248,7 @@ test("the real tree works end to end with the stand-ins where the sources are no
   const w = run(["--standards", std, "--target", tgt, "--write", "--json"]);
   assert.equal(w.code, 0, w.stderr);
   assert.ok(upstreamEntries().length >= 4, "the real manifest has standards-root entries");
-  for (const e of upstreamEntries()) assert.ok(exists(tgt, e.path), e.path);
+  for (const e of upstreamEntries().filter((f) => f.languages === "all")) assert.ok(exists(tgt, e.path), e.path);
   assert.ok(exists(tgt, "lefthook.yml"));
 });
 

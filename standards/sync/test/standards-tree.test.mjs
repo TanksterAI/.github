@@ -38,7 +38,7 @@ test("no manifest entry, and nothing in the allow-list, is a workflow file", () 
 test("every file under template/ is either a manifest source or a layout entry", () => {
   const { entries } = loadStandards(STD);
   const layout = JSON.parse(readFileSync(join(TEMPLATE, "layout.json"), "utf8"));
-  const known = new Set([...entries.filter((e) => e.root === "template").map((e) => e.source), ...layout.files.map((f) => f.from), "layout.json", "assemble.mjs", "README.md"]);
+  const known = new Set([...entries.filter((e) => e.root === "template").flatMap((e) => [...e.variants.values()].map((v) => v.source)), ...layout.files.map((f) => f.from), "layout.json", "assemble.mjs", "README.md"]);
   for (const f of walk(TEMPLATE)) assert.ok(known.has(f), `unreferenced template file ${f}`);
   for (const f of known) assert.ok(exists(TEMPLATE, f), `missing ${f}`);
 });
@@ -70,9 +70,11 @@ test("every JSON file in the template parses", () => {
 test("CI callers use the org workflows at @v1, nothing at a moving branch, and no quality-lane call", () => {
   for (const lang of ["node", "python", "rust"]) {
     const y = read(TEMPLATE, `lang/${lang}/.github/workflows/ci.yml`);
-    const uses = [...y.matchAll(/uses:\s*(\S+)/g)].map((m) => m[1]);
-    assert.ok(uses.length >= 3, lang);
-    for (const u of uses) assert.match(u, /^TanksterAI\/\.github\/\.github\/workflows\/[a-z-]+\.yml@v1$/, u);
+    // job-level calls are org workflows at @v1; the only step a caller may have is the pinned checkout
+    const calls = [...y.matchAll(/^    uses:\s*(\S+)\s*$/gm)].map((m) => m[1]);
+    assert.ok(calls.length >= 3, lang);
+    for (const u of calls) assert.match(u, /^TanksterAI\/\.github\/\.github\/workflows\/[a-z-]+\.yml@v1$/, u);
+    for (const m of y.matchAll(/^\s+- uses:\s*(.*)$/gm)) assert.match(m[1], /^actions\/checkout@[0-9a-f]{40} # v\d+\.\d+\.\d+$/, m[1]);
     assert.match(y, new RegExp(`${lang}-ci\\.yml@v1`));
     assert.match(y, /ci-gate:/);
     assert.match(y, /permissions:\n  contents: read/);
