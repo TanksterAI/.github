@@ -29,7 +29,14 @@ case "${method} ${p}" in
     [ -f "$FAKE_DIR/$r.ignorewrite" ] && exit 0
     jq -s '.[0] * .[1]' "$FAKE_DIR/$r.rs.json" "$input" > "$FAKE_DIR/$r.tmp" && mv "$FAKE_DIR/$r.tmp" "$FAKE_DIR/$r.rs.json"
     exit 0 ;;
-  "GET repos/acme/"[!/]*) r=$(echo "$p" | cut -d/ -f3); out=$(jq -c --arg n "acme/$r" '.[] | select(.full_name == $n)' "$FAKE_DIR/repos.json"); [ -n "$out" ] || { echo "gh: Not Found (HTTP 404)" >&2; exit 1; } ;;
+  "GET repos/acme/"*/*) echo "fake gh: no route for ${method} ${p}" >&2; exit 1 ;;
+  "GET repos/acme/"*|"GET repos/elsewhere/"*)
+    # One repository: from repos.json, matched without regard to case (as GitHub does), with its
+    # owner. moved.json lists names GitHub would redirect to another owner.
+    r=$(echo "$p" | cut -d/ -f3 | tr '[:upper:]' '[:lower:]')
+    if [ -f "$FAKE_DIR/moved.json" ] && out=$(jq -ce --arg n "$r" '.[$n] // empty' "$FAKE_DIR/moved.json"); then :;
+    else out=$(jq -c --arg n "acme/$r" '.[] | select((.full_name | ascii_downcase) == $n) | . + {owner: {login: (.full_name | split("/")[0])}}' "$FAKE_DIR/repos.json"); fi
+    [ -n "$out" ] || { echo "gh: Not Found (HTTP 404)" >&2; exit 1; } ;;
   *) echo "fake gh: no route for ${method} ${p}" >&2; exit 1 ;;
 esac
 if [ -n "$jqf" ]; then echo "$out" | jq -r "$jqf"; else echo "$out"; fi

@@ -47,23 +47,14 @@ on:
     branches: [main]
     paths:
       - settings.yml
-  # A REPOSITORY EVENT, for one repository (added 2026-12-19). GitHub cannot
-  # trigger Actions on an org-level event, so the org webhook's receiver (the
-  # repo-settings-hook Worker) sends repository_dispatch with
-  # client_payload.repo when a repository is created, transferred in,
-  # unarchived or changes visibility. Such a run applies settings and the
-  # review-gate ruleset to that one repository, as the schedule would, and
-  # never prunes. The receiver's token can only start this; it writes nothing.
-  repository_dispatch:
-    types: [repository-event]
   schedule:
     # Weekly (Monday) since Oct 2026, and still worth having. The two drift sources this file
     # cannot see as events are a NEW repository appearing and someone editing
     # a setting in the UI. Both are organisation-level webhook events, and
     # GitHub Actions can only be triggered by events in its OWN repository --
     # so catching them needs an org webhook plus a receiver firing
-    # repository_dispatch, not a trigger. That receiver is the repo-settings-hook
-    # Worker (see the repository_dispatch trigger above); the clock stays as the
+    # a workflow run, not a trigger. That receiver is the repo-settings-hook
+    # Worker (see workflow_dispatch below); the clock stays as the
     # fallback for anything it misses (a UI edit, the receiver down). Nightly cost three VMs a night for drift that is rare (a new
     # repository, a setting changed in the UI); run it by hand after either,
     # or wait for Monday.
@@ -71,6 +62,18 @@ on:
     # Observed jitter on this cron has been up to six hours. Do not read
     # "0 4" as a promise, and do not bother staggering these by minutes.
     - cron: "0 4 * * 1"
+  # A REPOSITORY EVENT, for one repository (added 2026-12-19). GitHub cannot
+  # trigger Actions on an org-level event, so the org webhook's receiver (the
+  # repo-settings-hook Worker, TanksterAI/repo-settings-hook) starts this
+  # workflow with `repo` set when a repository is created, transferred in,
+  # unarchived or changes visibility, with dry-run false and rulesets apply.
+  #
+  # Its token is a GitHub App installed on this repository only, with Actions:
+  # write and nothing else. Not repository_dispatch: that needs Contents: write
+  # here, which could push tags (callers pin this repository's workflows at
+  # v1). Actions: write could start this workflow any way, so a run started by
+  # that App (vars.REPO_SETTINGS_HOOK_LOGIN) is held to one repository and
+  # never prunes, whatever its inputs say.
   workflow_dispatch:
     inputs:
       repo:
@@ -129,9 +132,10 @@ jobs:
           # editing the policy and merging it IS the decision. Only a hand-run
           # defaults to reporting, so nobody discovers the blast radius by
           # causing it.
-          DRY_RUN: ${{ (github.event_name == 'schedule' || github.event_name == 'push' || github.event_name == 'repository_dispatch') && 'false' || inputs.dry-run }}
+          DRY_RUN: ${{ (github.event_name == 'schedule' || github.event_name == 'push') && 'false' || inputs.dry-run }}
           # One repository (a repository event, or a hand-run naming one), or empty for all.
-          ONE_REPO: ${{ github.event.client_payload.repo || inputs.repo }}
+          ONE_REPO: ${{ inputs.repo }}
+          HOOK_LOGIN: ${{ vars.REPO_SETTINGS_HOOK_LOGIN || 'tankster-repo-settings-hook[bot]' }}
         run: |
           set -euo pipefail
 
@@ -159,13 +163,20 @@ jobs:
           echo "dependabot alerts: ${WANT_ALERTS} | security updates: ${WANT_FIXES}"
           echo
 
+          if [ "${GITHUB_TRIGGERING_ACTOR}" = "${HOOK_LOGIN}" ] && [ -z "${ONE_REPO}" ]; then
+            echo "::error::a run started by the repository-event receiver must name one repository"
+            exit 1
+          fi
           if [ -n "${ONE_REPO}" ]; then
-            # A name only: GitHub's own characters, no owner, no path. The
-            # payload comes from a webhook receiver, so it is checked here too.
+            # A name only: GitHub's own characters, no owner, no path. It can
+            # come from a webhook receiver, so it is checked here too.
             case "${ONE_REPO}" in
               */*|.|..|*[!A-Za-z0-9._-]*) echo "::error::not a repository name: '${ONE_REPO}'"; exit 1 ;;
             esac
-            repos=$(gh api "repos/${ORG}/${ONE_REPO}" --jq 'select(.archived == false) | .full_name')
+            # The owner is checked too: GitHub follows a renamed or transferred
+            # repository's redirect, so a stale name could otherwise land on a
+            # repository outside the org.
+            repos=$(gh api "repos/${ORG}/${ONE_REPO}" --jq 'select(.archived == false and ((.owner.login | ascii_downcase) == (env.ORG | ascii_downcase))) | .full_name')
           else
             repos=$(gh api --paginate "orgs/${ORG}/repos?type=all&per_page=100" \
               --jq '.[] | select(.archived == false) | .full_name')
@@ -296,7 +307,7 @@ jobs:
     name: Prune merged branches
     # Never for one repository: a repository event is about settings, and a
     # deleted branch is not undone by rerunning anything.
-    if: github.event_name != 'repository_dispatch' && (github.event_name != 'workflow_dispatch' || inputs.repo == '')
+    if: github.event_name != 'workflow_dispatch' || (inputs.repo == '' && github.triggering_actor != (vars.REPO_SETTINGS_HOOK_LOGIN || 'tankster-repo-settings-hook[bot]'))
     runs-on: ${{ vars.CI_RUNNER || 'ubuntu-latest' }}
     timeout-minutes: 30
     # Checkout of this private repository only; every API call uses
@@ -372,8 +383,12 @@ jobs:
     # ORG_ADMIN_TOKEN (Administration: write), never GITHUB_TOKEN.
     permissions:
       contents: read
+    # One group per scope: GitHub keeps only one pending run per group and
+    # cancels the rest, so a burst of repository events in one group would
+    # drop rulesets runs. The ruleset writes are idempotent, so a one-repo run
+    # overlapping the full one is harmless.
     concurrency:
-      group: rulesets-${{ github.repository }}
+      group: rulesets-${{ github.repository }}-${{ inputs.repo || 'all' }}
       cancel-in-progress: false
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -387,7 +402,7 @@ jobs:
           REQUESTED: ${{ inputs.rulesets }}
         run: |
           set -euo pipefail
-          # Schedule, push and a repository event apply: editing settings.yml IS the decision, the
+          # Schedule and push apply: editing settings.yml IS the decision, the
           # same rule as the reconcile job. A hand-run follows its input,
           # which defaults to dry-run.
           if [ "${EVENT}" = "workflow_dispatch" ]; then
@@ -407,7 +422,8 @@ jobs:
           GH_TOKEN: ${{ secrets.ORG_ADMIN_TOKEN }}
           ORG: ${{ github.repository_owner }}
           MODE: ${{ steps.mode.outputs.mode }}
-          ONE_REPO: ${{ github.event.client_payload.repo || inputs.repo }}
+          ONE_REPO: ${{ inputs.repo }}
+          HOOK_LOGIN: ${{ vars.REPO_SETTINGS_HOOK_LOGIN || 'tankster-repo-settings-hook[bot]' }}
         run: |
           set -euo pipefail
           if [ -z "${GH_TOKEN}" ]; then
@@ -416,4 +432,8 @@ jobs:
             exit 1
           fi
           command -v yq >/dev/null || { echo "::error::yq not found on runner"; exit 1; }
+          if [ "${GITHUB_TRIGGERING_ACTOR}" = "${HOOK_LOGIN}" ] && [ -z "${ONE_REPO}" ]; then
+            echo "::error::a run started by the repository-event receiver must name one repository"
+            exit 1
+          fi
           bash scripts/reconcile-rulesets.sh --org "${ORG}" ${ONE_REPO:+--repo "${ONE_REPO}"} --mode "${MODE}" --policy settings.yml

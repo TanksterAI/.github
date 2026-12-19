@@ -50,7 +50,7 @@ policy=settings.yml
 while [ $# -gt 0 ]; do
   case "$1" in
     --org) org="${2:-}"; shift 2 || fail_usage "--org needs a value" ;;
-    --repo) one="${2:-}"; shift 2 || fail_usage "--repo needs a value" ;;
+    --repo) [ -n "${2:-}" ] || fail_usage "--repo needs a repository name"; one="$2"; shift 2 ;;
     --mode) mode="${2:-}"; shift 2 || fail_usage "--mode needs a value" ;;
     --policy) policy="${2:-}"; shift 2 || fail_usage "--policy needs a value" ;;
     -h|--help) sed -n '2,38p' "$0"; exit 0 ;;
@@ -106,7 +106,9 @@ read_stale() {
 }
 
 if [ -n "${one}" ]; then
-  if ! gh api "repos/${org}/${one}" --jq 'select(.archived == false) | .full_name' > "${work}/repos"; then
+  # The owner is checked: GitHub follows a renamed or transferred repository's
+  # redirect, so a stale name could otherwise land outside the org.
+  if ! ORG="${org}" gh api "repos/${org}/${one}" --jq 'select(.archived == false and ((.owner.login | ascii_downcase) == (env.ORG | ascii_downcase))) | .full_name' > "${work}/repos"; then
     echo "::error title=reconcile-rulesets::could not read ${org}/${one}"
     exit 1
   fi

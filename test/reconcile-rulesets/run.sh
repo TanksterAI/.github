@@ -80,7 +80,17 @@ check "500 on list exits 1" "[ $rc = 1 ] && grep -q 'could not list rulesets' \"
 setup
 out=$(bash "$root/scripts/reconcile-rulesets.sh" --org acme --repo two --mode apply --policy "$FAKE_DIR/settings.yml")
 check "--repo writes only that repository" "[ \"\$(cat \"$FAKE_DIR/puts.log\" | tr '\n' ' ')\" = 'two ' ]"
-check "--repo reports no other repository" "! echo \"\$out\" | grep -q 'acme/one'"
+check "--repo reports that repository and no other" "echo \"\$out\" | grep -q 'acme/two' && ! echo \"\$out\" | grep -q 'acme/one'"
+setup
+out=$(bash "$root/scripts/reconcile-rulesets.sh" --org acme --repo TWO --mode dry-run --policy "$FAKE_DIR/settings.yml")
+check "--repo matches the name without regard to case" "echo \"\$out\" | grep -q 'would set acme/two'"
+if bash "$root/scripts/reconcile-rulesets.sh" --org acme --repo missing --mode apply --policy "$FAKE_DIR/settings.yml" > "$FAKE_DIR/o" 2>&1; then rc=0; else rc=$?; fi
+check "--repo on a missing repository fails and writes nothing" "[ $rc = 1 ] && grep -q 'could not read acme/missing' \"$FAKE_DIR/o\" && [ ! -f \"$FAKE_DIR/puts.log\" ]"
+echo '{"gone":{"full_name":"elsewhere/gone","archived":false,"owner":{"login":"elsewhere"}}}' > "$FAKE_DIR/moved.json"
+if bash "$root/scripts/reconcile-rulesets.sh" --org acme --repo gone --mode apply --policy "$FAKE_DIR/settings.yml" > "$FAKE_DIR/o" 2>&1; then rc=0; else rc=$?; fi
+check "--repo never follows a transfer out of the org" "[ $rc = 1 ] && [ ! -f \"$FAKE_DIR/puts.log\" ] && ! grep -q elsewhere/gone \"$FAKE_DIR/o\""
+if bash "$root/scripts/reconcile-rulesets.sh" --org acme --repo "" --mode apply --policy "$FAKE_DIR/settings.yml" > "$FAKE_DIR/o" 2>&1; then rc=0; else rc=$?; fi
+check "--repo with an empty name is bad usage, never every repository" "[ $rc = 2 ] && [ ! -f \"$FAKE_DIR/puts.log\" ]"
 setup
 if bash "$root/scripts/reconcile-rulesets.sh" --org acme --repo old --mode apply --policy "$FAKE_DIR/settings.yml" > "$FAKE_DIR/o" 2>&1; then rc=0; else rc=$?; fi
 check "--repo on an archived repository writes nothing and fails" "[ $rc = 1 ] && [ ! -f \"$FAKE_DIR/puts.log\" ]"
