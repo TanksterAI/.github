@@ -106,6 +106,16 @@ body-line waiver (its prefix is `waive_body_prefix` in the same file) is ignored
 in enforce; in the advisory lane it still waives, with its reason printed, and a
 label without a reason waives with a note saying enforce would not.
 
+What counts as a reason is measured on the text as written: invisible characters
+(zero-width, control, spaces) do not count toward the length, and a reason made of one
+repeated character or word is refused. The thresholds are in `limits.json`. A reason
+line inside a code fence, an HTML comment or an indented block is ignored, since a
+reviewer does not read those as prose.
+
+Known gaps, tracked as follow-ups: a repository can loosen its own config in two
+steps (the first change is judged by the old base, the second by the new one), and
+the coverage figures are supplied by the calling workflow, not measured here.
+
 The caller must subscribe to `labeled`, `unlabeled` and `edited` as well as the
 defaults, so a waiver added (or removed) after the first run re-evaluates:
 

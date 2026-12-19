@@ -14,6 +14,7 @@
   "waive_body_prefix": "no-test-needed:",
   "waiver_reason_prefix": "waiver-reason:",
   "min_waiver_reason_chars": 10,
+  "min_waiver_reason_distinct_chars": 4,
   "placeholder_reasons": ["todo", "tbd", "fixme", "xxx", "reason", "none", "n/a", "na", "waiver", "why", "wip"],
   "exempt_authors": ["renovate[bot]", "dependabot[bot]", "tankster-standards-sync[bot]"],
   "exclude": {

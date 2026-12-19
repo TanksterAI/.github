@@ -42,6 +42,7 @@ import re
 import subprocess
 import sys
 import time
+import unicodedata
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 DEFAULT_LIMITS = os.path.join(HERE, "limits.json")
@@ -86,26 +87,74 @@ def clean(text: object, limit: int = 80) -> str:
     return s if len(s) <= limit else s[: limit - 1] + "…"
 
 
-def waiver_reason(body: str, prefix: str, min_chars: int, placeholders: set[str]) -> tuple[str | None, str]:
-    """The first usable `waiver-reason: <text>` line of a pull request body, or (None, why not).
-    Usable: at least min_chars non-space characters, and not a template placeholder
-    (`<reason>`, `TODO`, ...). The text is data; callers print it only through clean()."""
-    problem = "no waiver-reason line"
+INVISIBLE_CATEGORIES = ("Cc", "Cf", "Zs", "Zl", "Zp")
+
+
+def meaningful(text: str) -> str:
+    """The text with control, format (zero-width), separator and whitespace characters removed."""
+    return "".join(c for c in text if unicodedata.category(c) not in INVISIBLE_CATEGORIES and not c.isspace())
+
+
+def strip_hidden(body: str) -> str:
+    """The pull request body without what a reviewer does not read as prose: fenced code blocks
+    (an unterminated one runs to the end), HTML comments (an unterminated one too) and
+    lines indented four spaces or a tab."""
+    kept, fence = [], None
     for line in body.splitlines():
+        m = re.match(r" {0,3}(`{3,}|~{3,})", line)
+        if fence is None:
+            if m:
+                fence = m.group(1)[0]
+                continue
+            kept.append(line)
+        elif m and m.group(1)[0] == fence:
+            fence = None
+    text = "\n".join(kept)
+    text = re.sub(r"<!--.*?(?:-->|\Z)", "", text, flags=re.DOTALL)
+    return "\n".join(ln for ln in text.splitlines() if not ln.startswith(("    ", "\t")))
+
+
+def waiver_reason(body: str, prefix: str, min_chars: int, placeholders: set[str],
+                  min_distinct: int = 1) -> tuple[str | None, str]:
+    """The first usable `waiver-reason: <text>` line of a pull request body, or (None, why not).
+    Usable: at least min_chars meaningful characters (measured on the original text, so zero-width and
+    other invisible characters do not count), at least min_distinct different ones, not one repeated
+    word, and not a template placeholder (`<reason>`, `TODO`, ...). Lines inside code fences, HTML
+    comments and indented blocks are ignored. The text is data; callers print it only through clean()."""
+    problem = "no waiver-reason line"
+    for line in strip_hidden(body).splitlines():
         s = line.strip()
         if not s.lower().startswith(prefix.lower()):
             continue
-        text = clean(s[len(prefix):].strip(), 300)
-        bare = re.sub(r"[^a-z/]", "", text.lower())
-        if not text:
+        raw = s[len(prefix):].strip()
+        text = clean(raw, 300)
+        bare = re.sub(r"[^a-z/]", "", raw.lower())
+        solid = meaningful(raw)
+        if not solid:
             problem = "the waiver-reason line is empty"
-        elif re.fullmatch(r"<[^<>]*>", text) or bare in placeholders:
+        elif re.fullmatch(r"<[^<>]*>", raw) or bare in placeholders:
             problem = "the waiver-reason line is a placeholder"
-        elif len(re.sub(r"\s", "", text)) < min_chars:
-            problem = f"the waiver-reason line is under {min_chars} characters"
+        elif len(solid) < min_chars:
+            problem = f"the waiver-reason line is under {min_chars} meaningful characters"
+        elif len(set(solid.lower())) < min_distinct:
+            problem = f"the waiver-reason line has fewer than {min_distinct} different characters"
+        elif is_repeated(raw):
+            problem = "the waiver-reason line repeats one word or character"
         else:
             return text, ""
     return None, problem
+
+
+def is_repeated(raw: str) -> bool:
+    """One word said again and again, or a short unit repeated to fill the space."""
+    ws = [w.lower() for w in re.split(r"\s+", "".join(c for c in raw if unicodedata.category(c) != "Cf")) if w]
+    if len(ws) > 1 and len(set(ws)) == 1:
+        return True
+    solid = meaningful(raw).lower()
+    for size in range(1, len(solid) // 2 + 1):
+        if len(solid) % size == 0 and solid == solid[:size] * (len(solid) // size):
+            return True
+    return False
 
 
 def glob_re(pattern: str) -> re.Pattern:
@@ -317,12 +366,14 @@ def run_checks(ctx: dict) -> Findings:
         return f
 
     lane = ctx.get("lane", "enforce")
-    for key in ("waiver_reason_prefix", "min_waiver_reason_chars", "placeholder_reasons"):
+    for key in ("waiver_reason_prefix", "min_waiver_reason_chars", "min_waiver_reason_distinct_chars",
+                "placeholder_reasons"):
         if key not in cfg:
             raise PolicyError(f"limits file is missing {key}")
     reason_prefix = str(cfg["waiver_reason_prefix"])
     reason, reason_problem = waiver_reason(ctx["body"], reason_prefix, int(cfg["min_waiver_reason_chars"]),
-                                           {str(w).lower() for w in cfg["placeholder_reasons"]})
+                                           {str(w).lower() for w in cfg["placeholder_reasons"]},
+                                           int(cfg["min_waiver_reason_distinct_chars"]))
 
     def waived(rule: str) -> bool:
         label = waive_labels.get(rule)
@@ -340,7 +391,7 @@ def run_checks(ctx: dict) -> Findings:
             return True
         prefix = cfg.get("waive_body_prefix", "")
         if rule == "tests-with-change" and prefix:
-            for line in ctx["body"].splitlines():
+            for line in strip_hidden(ctx["body"]).splitlines():
                 s = line.strip()
                 if s.lower().startswith(prefix.lower()) and s[len(prefix):].strip():
                     if lane == "enforce":
@@ -464,6 +515,23 @@ def parse_labels(raw: str | None) -> set[str]:
         return {x.strip().lower() for x in raw.split(",") if x.strip()}
 
 
+def md_inert(text: str) -> str:
+    """Make text render as plain text in markdown: no links, images, code, emphasis or HTML."""
+    out = []
+    for c in text:
+        if c == "&":
+            out.append("&amp;")
+        elif c == "<":
+            out.append("&lt;")
+        elif c == ">":
+            out.append("&gt;")
+        elif c in "\\`*_{}[]()#+!|~":
+            out.append("\\" + c)
+        else:
+            out.append(c)
+    return "".join(out)
+
+
 def emit(findings: Findings, lane: str, as_json: bool, effective: str) -> None:
     gha = os.environ.get("GITHUB_ACTIONS") == "true"
     lines = []
@@ -489,7 +557,7 @@ def emit(findings: Findings, lane: str, as_json: bool, effective: str) -> None:
             with open(summary, "a", encoding="utf-8") as fh:
                 fh.write(f"### PR policy ({lane})\n\n")
                 for ln in lines:
-                    fh.write(f"- {ln.replace('|', '/')}\n")
+                    fh.write(f"- {md_inert(ln)}\n")
         except OSError:
             pass
     if as_json:
@@ -596,6 +664,8 @@ def main(argv: list[str] | None = None) -> int:
     except Exception as e:  # any failure is "could not run", never a traceback
         msg = f"pr-policy: could not run the checks: {clean(e, 200)}"
         print(msg, file=sys.stderr)
+        if effective == "advisory" and env.get("GITHUB_ACTIONS") == "true":
+            print(f"::warning title=pr-policy could not run::{msg}")
         # A broken check must never make an advisory lane red, but must not pass an enforced one.
         return 2 if effective == "enforce" else 0
     emit(findings, effective, "--json" in argv, effective)

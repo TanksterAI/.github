@@ -448,7 +448,8 @@ class TestsWithChange(Base):
             self.assertNotIn("\x1b", out)
             self.assertNotIn("\x07", out)
             self.assertNotIn("\r", out)
-            self.assertIn("reason: ok?[31m", out)
+        self.assertIn("reason: ok?[31m", p.stdout)
+        self.assertIn("reason: ok?\\[31m", text)
         for ln in p.stdout.splitlines():
             self.assertFalse(ln.startswith("::error"), ln)
 
@@ -704,7 +705,8 @@ class InjectionGuard(Base):
 
 
 class DocsHoldNoConfig(unittest.TestCase):
-    """Config lives once, in limits.json; the markdown points to it and never restates a value."""
+    """Config lives once, in limits.json; the markdown points to it and never restates a value.
+    A guard, not proof: it catches digits (including 400.0) and the exact strings, not spelled-out numbers."""
 
     def markdown_files(self):
         docs = os.path.join(os.path.dirname(os.path.dirname(ROOT)), "docs", "trunk-based-and-xp.md")
@@ -739,10 +741,80 @@ class DocsHoldNoConfig(unittest.TestCase):
                 text = fh.read()
             for n in numbers:
                 token = re.escape(f"{n:g}" if isinstance(n, float) else str(n))
-                self.assertIsNone(re.search(rf"(?<![\w.]){token}(?![\w.])", text),
+                # also catches 400.0 and a number ending a sentence; a digit-dot-digit neighbour is not a match
+                self.assertIsNone(re.search(rf"(?<![\w])(?<!\d\.){token}(?:\.0+)?(?!\w|\.\d)", text),
                                   f"{os.path.basename(path)} restates the limits.json number {n}")
             for v in strings:
                 self.assertNotIn(v, text, f"{os.path.basename(path)} restates the limits.json value {v!r}")
+
+
+class WaiverReasonHardening(Base):
+    """What counts as a reason: meaningful text, measured on the original characters."""
+
+    def waive_rc(self, body, lane="enforce"):
+        h = self.r.commit({"src/app.ts": lines(5)})
+        rc, d, p = self.r.check(self.base, h, "--labels", "no-test-needed", lane=lane, env={"PR_BODY": body})
+        return rc, d, p
+
+    def test_unicode_and_invisible_filler_does_not_count(self):
+        for text in ("а" * 12, "\u200b" * 12, "\u200b\u200d\u2060\ufeff" * 4, "\u3000" * 12, "x" + "\u200b" * 12):
+            rc, d, _ = self.waive_rc(f"waiver-reason: {text}")
+            self.assertEqual(rc, 1, repr(text))
+            self.assertEqual(d["waived"], [])
+
+    def test_repeated_character_or_word_does_not_count(self):
+        for text in ("xxxxxxxxxx", "..........", "todo todo todo", "okay okay okay", "ab" * 8, "a b a b a b a b"):
+            rc, d, _ = self.waive_rc(f"waiver-reason: {text}")
+            self.assertEqual(rc, 1, text)
+
+    def test_real_text_in_another_script_counts(self):
+        rc, d, _ = self.waive_rc("waiver-reason: \u0447\u0438\u0441\u0442\u043e\u0435 \u043f\u0435\u0440\u0435\u0438\u043c\u0435\u043d\u043e\u0432\u0430\u043d\u0438\u0435")
+        self.assertEqual(rc, 0, d)
+
+    def test_thresholds_live_in_limits_json(self):
+        limits = load_json(os.path.join(ROOT, "limits.json"))
+        self.assertIn("min_waiver_reason_distinct_chars", limits)
+        with open(SCRIPT, encoding="utf-8") as fh:
+            src = fh.read()
+        self.assertIn("min_waiver_reason_distinct_chars", src)
+
+    def test_reason_line_hidden_from_reviewers_does_not_count(self):
+        good = "waiver-reason: pure type rename, no behaviour"
+        bodies = {
+            "fence": f"Summary\n\n```\n{good}\n```\n",
+            "tilde fence": f"~~~\n{good}\n~~~\n",
+            "unterminated fence": f"```\n{good}\n",
+            "multi-line comment": f"<!--\nfill in:\n{good}\n-->\n",
+            "comment same line start": f"x <!-- a\n{good} -->\n",
+            "indented": f"para\n\n    {good}\n",
+            "tab indented": f"para\n\n\t{good}\n",
+        }
+        for name, body in bodies.items():
+            rc, d, _ = self.waive_rc(body)
+            self.assertEqual(rc, 1, name)
+        rc, d, _ = self.waive_rc(f"```\ncode\n```\n\n<!-- note -->\n{good}\n")
+        self.assertEqual(rc, 0, d)
+
+    def test_summary_renders_reason_as_inert_text(self):
+        h = self.r.commit({"src/app.ts": lines(5)})
+        summary = os.path.join(self.r.dir, "summary.md")
+        body = "waiver-reason: see [x](http://evil.example) ![i](http://e/i.png) `code` <b>hi</b> &amp; _a_ *b*"
+        rc, d, _ = self.r.check(self.base, h, "--labels", "no-test-needed",
+                                env={"PR_BODY": body, "GITHUB_STEP_SUMMARY": summary})
+        self.assertEqual(rc, 0, d)
+        with open(summary, encoding="utf-8") as fh:
+            text = fh.read()
+        for bad in ("[x](", "![", "`code`", "<b>", "&amp;", " _a_", " *b*"):
+            self.assertNotIn(bad, text, bad)
+        self.assertIn("evil.example", text)
+
+    def test_advisory_could_not_run_emits_a_warning_annotation(self):
+        p = self.r.check("deadbeef" * 5, "cafebabe" * 5, lane="advisory", raw=True, env={"GITHUB_ACTIONS": "true"})
+        self.assertEqual(p.returncode, 0)
+        self.assertTrue(any(ln.startswith("::warning") and "could not run" in ln for ln in p.stdout.splitlines()),
+                        (p.stdout, p.stderr))
+        p = self.r.check("deadbeef" * 5, "cafebabe" * 5, lane="enforce", raw=True, env={"GITHUB_ACTIONS": "true"})
+        self.assertEqual(p.returncode, 2)
 
 
 class WorkflowFile(unittest.TestCase):
