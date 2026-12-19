@@ -5,6 +5,8 @@ import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';
 import { mkdtempSync } from 'node:fs';
+import * as helpers from './helpers.mjs';
+const { realSeed, realLimits } = helpers;
 import { tmpdir } from 'node:os';
 
 const HERE = join(dirname(fileURLToPath(import.meta.url)), '..');
@@ -26,6 +28,9 @@ test('validator rejects what the schema forbids', () => {
   assert.ok(check.validateQuality({ version: 1, floors: { coverage_lines: 101 } }).length);
   assert.ok(check.validateQuality({ version: 1, skip: ['nope'] }).length);
   assert.ok(check.validateQuality({ version: 1, lint_scope: 'some' }).length);
+  assert.ok(check.validateQuality({ version: 1, trunk: 'yes' }).length);
+  assert.ok(check.validateQuality({ version: 1, lint_profile: '' }).length);
+  assert.deepEqual(check.validateQuality({ version: 1, lint_profile: 'repo', trunk: false }), []);
   assert.deepEqual(check.validateQuality({ version: 1 }), []);
 });
 
@@ -33,8 +38,9 @@ test('lefthook.yml calls check.mjs for pre-commit (--fast) and pre-push (--full)
   const y = readFileSync(join(HERE, 'lefthook.yml'), 'utf8');
   assert.match(y, /pre-commit:/);
   assert.match(y, /pre-push:/);
-  assert.match(y, /check\.mjs --fast/);
-  assert.match(y, /check\.mjs --full/);
+  assert.match(y, /standards\/check\/check\.mjs --fast/);
+  assert.match(y, /standards\/check\/check\.mjs --full/);
+  assert.doesNotMatch(y, /scripts\/check\.mjs/);
   assert.doesNotMatch(y, /curl|wget|npm (install|ci)/);
 });
 
@@ -57,11 +63,96 @@ test('agent-hook.md documents the SessionStart and Stop hooks and writes no sett
   assert.match(md, /--preflight/);
   assert.match(md, /--size-alarm/);
   assert.match(md, /PreToolUse/);
+  assert.match(md, /standards\/check\/check\.mjs/);
+  assert.doesNotMatch(md, /scripts\/check\.mjs/, 'one canonical path');
   const stray = ['.claude/settings.json', '.claude/settings.local.json'].filter((p) => existsSync(join(ROOT, p)));
   assert.deepEqual(stray, [], 'this change must not ship agent settings');
 });
 
 test('only the agreed paths exist under standards/check', () => {
   const names = readdirSync(HERE).sort();
-  assert.deepEqual(names, ['agent-hook.md', 'check.mjs', 'lefthook.yml', 'quality.example.json', 'quality.schema.json', 'test']);
+  assert.deepEqual(names, ['README.md', 'agent-hook.md', 'check.mjs', 'lefthook.yml', 'quality.example.json', 'quality.schema.json', 'test']);
+});
+
+// ---- the repository template's seed must pass this validator
+
+test('the seeded quality.json from the repository template validates (copy kept in fixtures)', () => {
+  const seed = JSON.parse(realSeed().text);
+  assert.deepEqual(check.validateQuality(seed), []);
+});
+
+test('the seed as it stands in the template branch validates (read from git; skipped when not reachable)', (t) => {
+  const { real } = realSeed();
+  if (real === null) return t.skip('template branch not reachable from this checkout');
+  assert.deepEqual(check.validateQuality(JSON.parse(real)), []);
+  assert.deepEqual(JSON.parse(real), JSON.parse(realSeed().text), 'the fixture copy is stale: refresh it');
+});
+
+test('the real seed runs through check.mjs without an invalid-config error', () => {
+  const { makeRepo, makeTools, run, TS_PKG } = helpers;
+  const dir = makeRepo({ 'package.json': TS_PKG, '.github/quality.json': realSeed().text });
+  const r = run(dir, [], { bin: makeTools(['npm']).bin });
+  assert.notEqual(r.code, 2, r.all);
+  assert.doesNotMatch(r.all, /invalid/);
+});
+
+test('the schema default for advisory equals the code default, so there is one stated value', () => {
+  const schema = JSON.parse(readFileSync(join(HERE, 'quality.schema.json'), 'utf8'));
+  assert.deepEqual(schema.properties.advisory.default, check.withDefaults({}).advisory);
+  assert.deepEqual(schema.properties.skip.default, check.withDefaults({}).skip);
+  assert.equal(schema.properties.strict_missing.default, check.withDefaults({}).strict_missing);
+  assert.equal(schema.properties.lint_scope.default, check.withDefaults({}).lint_scope);
+});
+
+// ---- no hard-coded configuration in markdown (or the action's text)
+
+function configValues() {
+  const read = (f) => JSON.parse(readFileSync(join(HERE, f), 'utf8'));
+  const example = read('quality.example.json');
+  const schema = read('quality.schema.json');
+  const limits = JSON.parse(realLimits().text);
+  const numbers = new Set([limits.max_changed_lines, check.DEFAULT_LIMIT, ...Object.values(example.floors || {})].filter((n) => Number.isFinite(n)));
+  // list-shaped values: "a", "b" lists of steps, defaults, and the example's own arrays
+  const lists = [];
+  const add = (a) => { if (Array.isArray(a) && a.length) lists.push(a); };
+  add(schema.properties.advisory.items.enum);
+  add(schema.properties.advisory.default);
+  add(example.advisory);
+  add(example.skip);
+  for (const g of Object.values(limits.exclude || {})) add(g);
+  add(limits.exempt_authors);
+  return { numbers, lists };
+}
+
+const mdOf = (...files) => files.map((f) => ({ name: f, text: readFileSync(f, 'utf8') }));
+const repoTexts = () => [
+  ...readdirSync(HERE).filter((f) => f.endsWith('.md')).map((f) => join(HERE, f)),
+  join(ROOT, '.github/actions/quality/action.yml'),
+  join(HERE, 'lefthook.yml'),
+];
+
+function driftIn(name, text, { numbers, lists }) {
+  const problems = [];
+  for (const n of numbers) if (new RegExp(`(?<![\\w.])${n}(?![\\w.])`).test(text)) problems.push(`${name}: repeats the number ${n}`);
+  for (const list of lists) {
+    const quoted = list.map((x) => JSON.stringify(x));
+    if (list.length >= 2 && quoted.every((q) => text.includes(q))) problems.push(`${name}: repeats the list ${quoted.join(', ')}`);
+    if (list.length >= 2 && text.includes(list.join(', '))) problems.push(`${name}: repeats the list ${list.join(', ')}`);
+    if (list.length === 1 && text.includes(`[${JSON.stringify(list[0])}]`)) problems.push(`${name}: repeats the default list ["${list[0]}"]`);
+  }
+  return problems;
+}
+
+test('no markdown in standards/check, the action or the lefthook file repeats a value that lives in the config files', () => {
+  const values = configValues();
+  const problems = mdOf(...repoTexts()).flatMap(({ name, text }) => driftIn(name, text, values));
+  assert.deepEqual(problems, []);
+});
+
+test('the drift check fails on a planted number and a planted list', () => {
+  const values = configValues();
+  const n = [...values.numbers][0];
+  assert.equal(driftIn('x.md', `The limit is ${n} lines.`, values).length >= 1, true);
+  assert.equal(driftIn('x.md', `Steps: ${values.lists[0].join(', ')}.`, values).length >= 1, true);
+  assert.deepEqual(driftIn('x.md', 'See the schema for the limits and defaults.', values), []);
 });

@@ -75,3 +75,23 @@ export const TS_PKG = {
   scripts: { lint: 'biome lint .', 'format:check': 'biome format .', typecheck: 'tsc --noEmit', test: 'node --test', 'test:coverage': 'c8 node --test', 'test:mutation': 'stryker run' },
 };
 export const exists = existsSync;
+
+// The real org limits file and the real repository-template seed. Each is read from the
+// tree if it is there, else from git (the branch that owns it), else from the copy in
+// fixtures/, which a test pins to the real one whenever the real one can be read.
+const HERE = dirname(fileURLToPath(import.meta.url));
+const REPO_ROOT = join(HERE, '..', '..', '..');
+function fromGit(ref, path) {
+  for (const r of [`origin/${ref}`, ref]) {
+    const p = spawnSync('git', ['show', `${r}:${path}`], { cwd: REPO_ROOT, encoding: 'utf8' });
+    if (p.status === 0) return p.stdout;
+  }
+  return null;
+}
+function realOrFixture(treePath, ref, gitPath, fixture) {
+  const tree = join(REPO_ROOT, treePath);
+  const real = existsSync(tree) ? readFileSync(tree, 'utf8') : fromGit(ref, gitPath);
+  return { real, text: real ?? readFileSync(join(HERE, 'fixtures', fixture), 'utf8') };
+}
+export const realLimits = () => realOrFixture('standards/pr-policy/limits.json', 'standards/trunk-xp', 'standards/pr-policy/limits.json', 'limits.json');
+export const realSeed = () => realOrFixture('standards/template/common/quality.json', 'standards/sync-and-template', 'standards/template/common/quality.json', 'seed-quality.json');

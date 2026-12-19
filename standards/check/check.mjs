@@ -11,20 +11,33 @@
 // get an allow-listed environment and the environment is never printed.
 //
 // Exit codes: 0 pass (or advisory), 1 a check failed or the quality.json
-// ratchet was broken, 2 bad usage or an invalid quality.json.
+// ratchet was broken, 2 bad usage, an invalid quality.json, or (with --enforce)
+// a ratchet that could not be verified.
+//
+// Environment contract for the repository's own scripts (the commands this file
+// runs for TypeScript and Rust are the repository's scripts, so they are fully
+// trusted code). Set only when the matching value exists:
+//   QUALITY_COVERAGE_LINES      the coverage floor; the coverage script must exit non-zero below it
+//   QUALITY_MUTATION_SCORE_MIN  the mutation floor; the mutation script must exit non-zero below it
+//   QUALITY_BASE_REF            the base ref of a mutation run
+//   QUALITY_CHANGED_FILES_FILE  a file listing the changed paths, one per line (mutation run)
+// This file enforces a floor itself only where it says so in its output; every
+// other floor is reported as "floor set but not enforced for <lang>".
 import { spawnSync } from 'node:child_process';
 import { readFileSync, existsSync, mkdtempSync, writeFileSync, appendFileSync, statSync, realpathSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, dirname, basename } from 'node:path';
+import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 export const STEPS = ['format', 'lint', 'typecheck', 'test', 'coverage', 'mutation'];
-export const QUALITY_KEYS = ['$schema', 'version', 'floors', 'advisory', 'skip', 'strict_missing', 'lint_scope'];
+export const QUALITY_KEYS = ['$schema', 'version', 'floors', 'advisory', 'skip', 'strict_missing', 'lint_scope', 'lint_profile', 'trunk'];
 export const FLOOR_KEYS = ['coverage_lines', 'mutation_score_min'];
 const MODES = { fast: ['format', 'lint'], full: ['format', 'lint', 'typecheck', 'test'], all: ['format', 'lint', 'typecheck', 'test', 'coverage'] };
-const DEFAULT_LIMIT = 400;
+// Built-in fallback for a repository that has no limits file; a test pins it to the org file.
+export const DEFAULT_LIMIT = 400;
 const WARN_RATIO = 0.75;
 const STEP_TIMEOUT_MS = 30 * 60 * 1000;
+const PROBE_TIMEOUT_MS = 4000;
 
 // ---------------------------------------------------------------- quality.json
 
@@ -46,6 +59,8 @@ export function validateQuality(q) {
   }
   if ('strict_missing' in q && typeof q.strict_missing !== 'boolean') errs.push('"strict_missing" must be true or false');
   if ('lint_scope' in q && !['diff', 'all'].includes(q.lint_scope)) errs.push('"lint_scope" must be "diff" or "all"');
+  if ('lint_profile' in q && (typeof q.lint_profile !== 'string' || !q.lint_profile)) errs.push('"lint_profile" must be a non-empty string');
+  if ('trunk' in q && typeof q.trunk !== 'boolean') errs.push('"trunk" must be true or false');
   return errs;
 }
 
@@ -62,6 +77,8 @@ export function withDefaults(q = {}) {
 /** Floors only go up; nothing may be added to skip or advisory; strict only tightens. */
 export function ratchet(base, head) {
   const b = withDefaults(base), h = withDefaults(head);
+  // A head that omits "advisory" inherits the base's list rather than gaining the default.
+  if (head.advisory === undefined) h.advisory = [...b.advisory];
   const violations = [];
   const eff = { floors: { ...h.floors }, advisory: h.advisory.filter((s) => b.advisory.includes(s)), skip: h.skip.filter((s) => b.skip.includes(s)), strict_missing: b.strict_missing || h.strict_missing, lint_scope: b.lint_scope === 'all' ? 'all' : h.lint_scope };
   for (const [k, v] of Object.entries(b.floors)) {
@@ -104,8 +121,8 @@ export function resolveBase(cwd, explicit, env = process.env) {
   return null;
 }
 const mergeBase = (cwd, ref) => (ref && git(cwd, 'merge-base', ref, 'HEAD').stdout.trim()) || 'HEAD';
-const stagedFiles = (cwd) => git(cwd, 'diff', '--cached', '--name-only', '--diff-filter=ACMR', '-z').stdout.split('\0').filter(Boolean);
-const changedSince = (cwd, mb) => git(cwd, 'diff', '--name-only', '--no-renames', '--diff-filter=ACMR', '-z', mb).stdout.split('\0').filter(Boolean);
+const stagedFiles = (cwd) => git(cwd, 'diff', '--cached', '--name-only', '--diff-filter=ACMR', '-z', '--').stdout.split('\0').filter(Boolean);
+const changedSince = (cwd, mb) => git(cwd, 'diff', '--name-only', '--no-renames', '--diff-filter=ACMR', '-z', mb, '--').stdout.split('\0').filter(Boolean);
 
 function readFromRef(cwd, ref, path) {
   const r = git(cwd, 'show', `${ref}:${path}`);
@@ -114,16 +131,23 @@ function readFromRef(cwd, ref, path) {
 
 // ------------------------------------------------------------------ environment
 
-const ENV_EXACT = new Set(['PATH', 'HOME', 'USER', 'LOGNAME', 'SHELL', 'TMPDIR', 'TEMP', 'TMP', 'LANG', 'TERM', 'CI', 'NO_COLOR', 'FORCE_COLOR', 'SystemRoot', 'PATHEXT', 'COMSPEC', 'VIRTUAL_ENV', 'CONDA_PREFIX']);
-const ENV_PREFIX = ['LC_', 'XDG_', 'NODE_', 'NPM_CONFIG_', 'npm_config_', 'CARGO_', 'RUST', 'PYTHON', 'UV_', 'VOLTA_', 'NVM_', 'FNM_', 'PNPM_', 'COREPACK_'];
+// HOME stays: cargo, rustup, npm's cache and git all resolve their state from it, and
+// without it the uniform commands cannot run. It makes ~/.npmrc and ~/.netrc reachable
+// by the repository's own scripts, which is why those scripts are treated as fully trusted code.
+// NODE_OPTIONS and the other NODE_* variables are not passed: they change what node loads.
+const ENV_EXACT = new Set(['PATH', 'HOME', 'NODE_ENV', 'USER', 'LOGNAME', 'SHELL', 'TMPDIR', 'TEMP', 'TMP', 'LANG', 'TERM', 'CI', 'NO_COLOR', 'FORCE_COLOR', 'SystemRoot', 'PATHEXT', 'COMSPEC', 'VIRTUAL_ENV', 'CONDA_PREFIX']);
+const ENV_PREFIX = ['LC_', 'XDG_', 'NPM_CONFIG_', 'npm_config_', 'CARGO_', 'RUST', 'PYTHON', 'UV_', 'VOLTA_', 'NVM_', 'FNM_', 'PNPM_', 'COREPACK_'];
 const SECRETISH = /(TOKEN|SECRET|PASSW|CREDENTIAL|AUTH|PRIVATE|KEY|COOKIE|SESSION)/i;
+const NEVER = new Set(['PYTHONSTARTUP', 'NODE_OPTIONS']);
+// A URL with user[:password]@ in it carries a credential whatever the variable is called.
+const URL_CREDENTIALS = /:\/\/[^/\s@]*@/;
 
 /** What a command gets: a short allow-list, never anything that looks like a secret. */
 export function childEnv(source, extra = {}) {
   const out = {};
   const named = new Set((source.CHECK_PASS_ENV || '').split(',').map((s) => s.trim()).filter(Boolean));
   for (const [k, v] of Object.entries(source)) {
-    if (v === undefined || SECRETISH.test(k)) continue;
+    if (v === undefined || SECRETISH.test(k) || NEVER.has(k) || URL_CREDENTIALS.test(String(v))) continue;
     if (ENV_EXACT.has(k) || ENV_PREFIX.some((p) => k.startsWith(p)) || named.has(k)) out[k] = v;
   }
   return { ...out, ...extra };
@@ -154,10 +178,12 @@ const HINT = {
   'cargo nextest': 'cargo install cargo-nextest --locked',
   'cargo mutants': 'cargo install cargo-mutants --locked',
 };
+/** A file name that starts with "-" must never be read as an option by the tool it is handed to. */
+const safeNames = (files) => files.map((f) => (f.startsWith('-') ? `./${f}` : f));
 const missing = (tool, why) => ({ status: 'missing', detail: `${tool} ${why || 'is not installed'} (${HINT[tool] || 'install it'})` });
 
 function probe(cwd, cmd, args = ['--version']) {
-  const r = spawnSync(cmd[0], [...cmd.slice(1), ...args], { cwd, encoding: 'utf8', env: childEnv(process.env), timeout: 60000 });
+  const r = spawnSync(cmd[0], [...cmd.slice(1), ...args], { cwd, encoding: 'utf8', env: childEnv(process.env), timeout: PROBE_TIMEOUT_MS });
   return !r.error && r.status === 0 ? r : null;
 }
 function pyTool(cwd, tool) {
@@ -177,16 +203,16 @@ function plan(lang, step, ctx) {
     const name = { format: 'format:check', lint: 'lint', typecheck: 'typecheck', test: 'test', coverage: 'test:coverage', mutation: 'test:mutation' }[step];
     if (!probe(cwd, [process.platform === 'win32' ? 'npm.cmd' : 'npm'])) return missing('npm');
     if (typeof scripts[name] !== 'string') return { status: 'missing', detail: `no "${name}" script in package.json` };
-    return { cmd: ['npm', 'run', '--silent', name, ...(scoped && files ? ['--', ...files] : [])] };
+    return { cmd: ['npm', 'run', '--silent', name, ...(scoped && files ? ['--', ...safeNames(files)] : [])] };
   }
 
   if (lang === 'python') {
     const need = (t) => pyTool(cwd, t);
-    const tgt = scoped && files ? files : ['.'];
+    const tgt = scoped && files ? safeNames(files) : ['.'];
     if (step === 'format' || step === 'lint') {
       const ruff = need('ruff');
       if (!ruff) return missing('ruff');
-      return { cmd: step === 'lint' ? [...ruff, 'check', ...tgt] : [...ruff, 'format', '--check', ...tgt] };
+      return { cmd: step === 'lint' ? [...ruff, 'check', '--', ...tgt] : [...ruff, 'format', '--check', '--', ...tgt] };
     }
     if (step === 'typecheck') {
       const mypy = need('mypy');
@@ -206,7 +232,12 @@ function plan(lang, step, ctx) {
     if (step === 'mutation') {
       const m = need('mutmut');
       if (!m) return missing('mutmut');
-      return { cmd: [...m, 'run'] };
+      // Diff-scoped through the repository's mutmut-diff.py wrapper when it has one; mutmut
+      // alone has no changed-files option, so without the wrapper the run is NOT scoped.
+      const wrapper = ['scripts/mutmut-diff.py', 'standards/python/mutmut-diff.py'].find((f) => existsSync(join(cwd, f)));
+      const py = wrapper && ['python3', 'python'].find((c) => probe(cwd, [c]));
+      if (wrapper && py && base) return { cmd: [py, wrapper, '--base', base, '--run'], skipOnExit3: true };
+      return { cmd: [...m, 'run'], note: 'unscoped: no mutmut-diff.py wrapper found, so mutmut mutates everything' };
     }
   }
 
@@ -245,40 +276,81 @@ function runCmd(cmd, cwd, env, toStderr) {
 
 // ---------------------------------------------------------------------- limits
 
-const DEFAULT_EXCLUDE = ['package-lock.json', 'pnpm-lock.yaml', 'yarn.lock', 'Cargo.lock', 'uv.lock', 'poetry.lock', 'bun.lock', 'bun.lockb', '*.lock', '*.snap', '*.min.js', '*.min.css', 'dist/**', 'build/**', 'vendor/**', 'node_modules/**'];
-function globToRe(g) {
-  let re = '';
-  for (let i = 0; i < g.length; i++) {
-    const c = g[i];
-    if (c === '*') { if (g[i + 1] === '*') { re += '.*'; i++; if (g[i + 1] === '/') i++; } else re += '[^/]*'; }
-    else if (c === '?') re += '[^/]';
-    else re += c.replace(/[.+^${}()|[\]\\]/g, '\\$&');
-  }
-  return new RegExp(`^${re}$`);
-}
-const excluded = (path, globs) => globs.some((g) => (g.includes('/') ? globToRe(g).test(path) : globToRe(g).test(basename(path)) || globToRe(g).test(path)));
+// Built-in fallback for a repository that has no org limits file next to it. It is a
+// copy of the org file's exclude groups, flattened; a test pins it to that file.
+export const DEFAULT_EXCLUDE = [
+  'package-lock.json', 'npm-shrinkwrap.json', 'pnpm-lock.yaml', 'yarn.lock', 'bun.lock', 'bun.lockb',
+  'Cargo.lock', 'uv.lock', 'poetry.lock', 'Pipfile.lock', 'go.sum', 'Gemfile.lock', 'composer.lock', '*.lock',
+  '/dist/', '/build/', 'coverage/', '.next/', '.astro/', '__snapshots__/',
+  '*.min.js', '*.min.css', '*.map', '*.snap', '*.generated.*', '*.pb.go', '*_pb2.py', 'worker-configuration.d.ts',
+  'vendor/', 'node_modules/', 'third_party/',
+];
+const REPO_POLICY = '.github/pr-policy.json';
 
-export function loadLimits(cwd, scriptDir = dirname(fileURLToPath(import.meta.url))) {
+/** The same small gitignore-style glob as the pull request policy: `dir/` matches a directory anywhere,
+ * a pattern with a slash (or a leading one) is anchored at the root, `*` stays in one segment, `**` crosses them. */
+export function globToRe(pattern) {
+  const isDir = pattern.endsWith('/');
+  const body = pattern.replace(/\/+$/, '').replace(/^\/+/, '');
+  const anchored = body.includes('/') || pattern.startsWith('/');
+  let out = '';
+  for (let i = 0; i < body.length;) {
+    if (body.startsWith('**', i)) { out += '.*'; i += 2; if (body[i] === '/') i++; }
+    else if (body[i] === '*') { out += '[^/]*'; i++; }
+    else if (body[i] === '?') { out += '[^/]'; i++; }
+    else { out += body[i].replace(/[.+^${}()|[\]\\]/g, '\\$&'); i++; }
+  }
+  return new RegExp(`${anchored ? '^' : '(?:^|.*/)'}${out}${isDir ? '(?:/.*)?$' : '$'}`);
+}
+const excluded = (path, res) => res.some((re) => re.test(path));
+const strings = (v) => (Array.isArray(v) ? v.filter((x) => typeof x === 'string') : []);
+
+/**
+ * The size limit and excludes, the way the pull request policy reads them: the org file
+ * (`max_changed_lines`, `exclude` as an object of glob lists), then the repository's
+ * .github/pr-policy.json (`max_changed_lines`, `extra_exclude`) read from the BASE commit so
+ * a pull request cannot loosen the bar it is judged by (the working tree when there is no base).
+ * `limit` is null when the file sets no limit.
+ */
+export function loadLimits(cwd, scriptDir = dirname(fileURLToPath(import.meta.url)), base = null) {
+  let limit = DEFAULT_LIMIT, exclude = [...DEFAULT_EXCLUDE], source = 'default';
   for (const p of [join(cwd, 'standards/pr-policy/limits.json'), join(scriptDir, '..', 'pr-policy', 'limits.json')]) {
     if (!existsSync(p)) continue;
     try {
       const j = JSON.parse(readFileSync(p, 'utf8'));
-      const n = [j.max_changed_lines, j.max_lines, j.limit].find((v) => Number.isInteger(v) && v > 0);
-      if (!n) throw new Error('no limit');
-      return { limit: n, exclude: [...DEFAULT_EXCLUDE, ...(Array.isArray(j.exclude) ? j.exclude.filter((s) => typeof s === 'string') : [])], source: 'file' };
-    } catch { return { limit: DEFAULT_LIMIT, exclude: DEFAULT_EXCLUDE, source: 'unreadable' }; }
+      if (j === null || typeof j !== 'object' || Array.isArray(j)) throw new Error('not an object');
+      limit = Number.isInteger(j.max_changed_lines) && j.max_changed_lines > 0 ? j.max_changed_lines : null;
+      exclude = j.exclude && typeof j.exclude === 'object' && !Array.isArray(j.exclude) ? Object.values(j.exclude).flatMap(strings) : strings(j.exclude);
+      source = 'file';
+    } catch { limit = DEFAULT_LIMIT; exclude = [...DEFAULT_EXCLUDE]; source = 'unreadable'; }
+    break;
   }
-  return { limit: DEFAULT_LIMIT, exclude: DEFAULT_EXCLUDE, source: 'default' };
+  let override = null;
+  try {
+    let text = null;
+    if (base) text = readFromRef(cwd, base, REPO_POLICY);
+    else if (existsSync(join(cwd, REPO_POLICY))) text = readFileSync(join(cwd, REPO_POLICY), 'utf8');
+    if (text !== null) {
+      const r = JSON.parse(text);
+      if (r === null || typeof r !== 'object' || Array.isArray(r)) throw new Error('not an object');
+      if ('max_changed_lines' in r && !(Number.isInteger(r.max_changed_lines) && r.max_changed_lines > 0)) throw new Error('bad max_changed_lines');
+      if ('extra_exclude' in r && !Array.isArray(r.extra_exclude)) throw new Error('bad extra_exclude');
+      if ('max_changed_lines' in r) limit = r.max_changed_lines;
+      exclude = [...exclude, ...strings(r.extra_exclude)];
+      override = 'applied';
+    }
+  } catch { override = 'unreadable'; }
+  return { limit, exclude: exclude.map(globToRe), source, override };
 }
 
 export function sizeAlarm(cwd, baseArg, env = process.env) {
   try {
     if (!isRepo(cwd)) return 'size-alarm: skipped (not a git repository)';
-    const lim = loadLimits(cwd);
     const base = resolveBase(cwd, baseArg, env);
+    const lim = loadLimits(cwd, undefined, base);
     const mb = mergeBase(cwd, base);
     let n = 0;
-    for (const line of git(cwd, 'diff', '--numstat', '--no-renames', mb).stdout.split('\n')) {
+    for (const line of git(cwd, 'diff', '--numstat', '--no-renames', mb, '--').stdout.split('\n')) {
       const m = /^(\d+)\t(\d+)\t(.+)$/.exec(line);
       if (m && !excluded(m[3], lim.exclude)) n += Number(m[1]) + Number(m[2]);
     }
@@ -292,8 +364,10 @@ export function sizeAlarm(cwd, baseArg, env = process.env) {
         n += buf.toString('utf8').split('\n').length - (buf.length && buf[buf.length - 1] === 10 ? 1 : 0);
       } catch { /* unreadable file: not counted */ }
     }
+    const notes = [lim.source === 'unreadable' ? 'limits.json unreadable; default limit' : '', lim.override === 'unreadable' ? `${REPO_POLICY} unreadable; ignored` : '', base ? '' : 'no base ref; uncommitted work only'].filter(Boolean);
+    const note = notes.length ? ` (${notes.join('; ')})` : '';
+    if (lim.limit === null) return `size-alarm: no limit configured, ${n} changed lines${note}`;
     const pct = Math.round((n / lim.limit) * 100);
-    const note = lim.source === 'unreadable' ? ' (limits.json unreadable; default limit)' : base ? '' : ' (no base ref; uncommitted work only)';
     if (n > lim.limit) return `size-alarm: OVER ${n}/${lim.limit} (${pct}%) changed lines - split the pull request${note}`;
     if (n >= lim.limit * WARN_RATIO) return `size-alarm: WARN ${n}/${lim.limit} (${pct}%) changed lines - commit and open a pull request soon${note}`;
     return `size-alarm: ok ${n}/${lim.limit} (${pct}%)${note}`;
@@ -314,48 +388,68 @@ function loadConfig(cwd) {
 
 // -------------------------------------------------------------------- preflight
 
+/** What an agent needs at the start of a session: problems, plus one line each of what is fine. Never throws. */
 export function preflight(cwd, baseArg, env = process.env) {
+  try {
+    return preflightReport(cwd, baseArg, env);
+  } catch (e) {
+    return `preflight: skipped (${String(e && e.message || e).split('\n')[0].slice(0, 80)})`;
+  }
+}
+
+function preflightReport(cwd, baseArg, env) {
   const out = [];
   const cfg = loadConfig(cwd);
+  let base = null;
   if (!isRepo(cwd)) out.push('git: not a git repository (no branch or base checks)');
   else {
     const branch = git(cwd, 'symbolic-ref', '--short', '-q', 'HEAD').stdout.trim();
-    const base = resolveBase(cwd, baseArg, env);
-    out.push(`branch: ${branch || '(detached HEAD)'}`);
+    base = resolveBase(cwd, baseArg, env);
     const short = base ? base.replace(/^origin\//, '') : 'main';
     if (!branch || branch === short || branch === 'main' || branch === 'master') out.push(`WARN default branch: work on a feature branch, not ${branch || 'a detached HEAD'}`);
-    else if (!base) out.push('base: none found (cannot tell if the branch is fresh)');
+    else if (!base) out.push(`branch: ${branch}; base: none found (cannot tell if the branch is fresh)`);
     else {
       const behind = Number(git(cwd, 'rev-list', '--count', `HEAD..${base}`).stdout.trim() || 0);
       const ahead = Number(git(cwd, 'rev-list', '--count', `${base}..HEAD`).stdout.trim() || 0);
-      out.push(behind ? `stale: ${behind} commit${behind === 1 ? '' : 's'} behind ${base}; rebase before more work` : `fresh: 0 commits behind ${base} (${ahead} ahead)`);
+      out.push(behind ? `WARN stale: ${behind} commit${behind === 1 ? '' : 's'} behind ${base}; rebase before more work` : `branch: ${branch}, fresh (0 behind ${base}, ${ahead} ahead)`);
     }
   }
   const langs = detectLanguages(cwd);
-  out.push(`languages: ${langs.join(', ') || 'none found'}`);
-  const ctx = { cwd, pkg: {}, cfg: withDefaults() };
+  if (!langs.length) out.push('languages: none found');
+  const okTools = [], optional = [];
+  let pkg = {};
   for (const lang of langs) {
+    const ok = [];
     if (lang === 'typescript') {
-      try { ctx.pkg = JSON.parse(readFileSync(join(cwd, 'package.json'), 'utf8')); } catch { /* reported below */ }
+      try { pkg = JSON.parse(readFileSync(join(cwd, 'package.json'), 'utf8')); } catch { /* reported as missing scripts */ }
       if (probe(cwd, [process.platform === 'win32' ? 'npm.cmd' : 'npm'])) {
-        out.push(`  ${lang}  npm  ok`);
-        const absent = ['format:check', 'lint', 'typecheck', 'test', 'test:coverage', 'test:mutation'].filter((s) => typeof (ctx.pkg.scripts || {})[s] !== 'string');
-        if (absent.length) out.push(`  MISSING  ${lang}  package.json scripts: ${absent.join(', ')}`);
-      } else out.push(`  MISSING  ${lang}  npm  ${HINT.npm}`);
+        ok.push('npm');
+        const has = (n) => typeof (pkg.scripts || {})[n] === 'string';
+        const absent = ['format:check', 'lint', 'typecheck', 'test', 'test:coverage'].filter((n) => !has(n));
+        if (absent.length) out.push(`MISSING typescript package.json scripts: ${absent.join(', ')}`);
+        if (!has('test:mutation')) optional.push('typescript script "test:mutation"');
+      } else out.push(`MISSING typescript npm: ${HINT.npm}`);
     } else if (lang === 'python') {
-      for (const t of ['ruff', 'mypy', 'pytest', 'mutmut']) out.push(pyTool(cwd, t) ? `  ${lang}  ${t}  ok` : `  MISSING  ${lang}  ${t}  ${HINT[t]}`);
-    } else if (!probe(cwd, ['cargo'])) out.push(`  MISSING  ${lang}  cargo  ${HINT.cargo}`);
-    else for (const s of ['fmt', 'clippy', 'nextest', 'mutants']) out.push(probe(cwd, ['cargo', s]) ? `  ${lang}  cargo ${s}  ok` : `  MISSING  ${lang}  cargo ${s}  ${HINT[`cargo ${s}`]}`);
+      for (const t of ['ruff', 'mypy', 'pytest']) { if (pyTool(cwd, t)) ok.push(t); else out.push(`MISSING python ${t}: ${HINT[t]}`); }
+      if (!pyTool(cwd, 'mutmut')) optional.push(`python mutmut (${HINT.mutmut})`);
+    } else if (!probe(cwd, ['cargo'])) out.push(`MISSING rust cargo: ${HINT.cargo}`);
+    else {
+      ok.push('cargo');
+      for (const t of ['fmt', 'clippy', 'nextest']) { if (probe(cwd, ['cargo', t])) ok.push(t); else out.push(`MISSING rust cargo ${t}: ${HINT[`cargo ${t}`]}`); }
+      if (!probe(cwd, ['cargo', 'mutants'])) optional.push(`rust cargo mutants (${HINT['cargo mutants']})`);
+    }
+    if (ok.length) okTools.push(`${lang}: ${ok.join(', ')}`);
   }
+  if (okTools.length) out.push(`tools ok: ${okTools.join('; ')}`);
+  if (optional.length) out.push(`optional, not needed unless you run --mutation: ${optional.join('; ')}`);
   if (!cfg.present) out.push('quality.json: none (defaults apply; see standards/check/quality.example.json)');
   else if (cfg.errors.length) out.push(`quality.json: INVALID - ${cfg.errors.join('; ')}`);
-  else out.push('quality.json: loaded (.github/quality.json)');
-  if (!cfg.errors.length) {
-    const c = withDefaults(cfg.raw);
-    out.push(`limits: floors ${Object.entries(c.floors).map(([k, v]) => `${k}=${v}`).join(' ') || 'none'}; advisory ${c.advisory.join(',') || 'none'}; skip ${c.skip.join(',') || 'none'}; strict_missing ${c.strict_missing}; lint_scope ${c.lint_scope}`);
+  else {
+    const floors = Object.entries(withDefaults(cfg.raw).floors).map(([k, v]) => `${k}=${v}`);
+    if (floors.length) out.push(`floors: ${floors.join(' ')}`);
   }
-  const lim = loadLimits(cwd);
-  out.push(`size limit: ${lim.limit} changed lines per pull request${lim.source === 'default' ? ' (default)' : lim.source === 'unreadable' ? ' (limits.json unreadable; default)' : ''}`);
+  const lim = loadLimits(cwd, undefined, base);
+  out.push(lim.limit === null ? 'size limit: none configured' : `size limit: ${lim.limit} changed lines per pull request${lim.source === 'default' ? ' (default)' : lim.source === 'unreadable' ? ' (limits.json unreadable; default)' : ''}`);
   return out.join('\n');
 }
 
@@ -373,14 +467,16 @@ modes (default: everything except mutation)
 options
   --base REF       branch to judge against (default: GITHUB_BASE_REF, else origin/HEAD, main, master)
   --advisory       report failures but exit 0
+  --enforce        the ratchet must be verifiable: a base ref or base quality.json that cannot be used exits 2
+                   (the CI enforce lane; without it the same problem is a loud WARN)
   --json           machine-readable summary on stdout (command output goes to stderr)
   --summary-file F append a markdown summary (use $GITHUB_STEP_SUMMARY in CI)
   --help
 
-exit: 0 pass, 1 check failed or ratchet broken, 2 usage error or invalid .github/quality.json`;
+exit: 0 pass, 1 check failed or ratchet broken, 2 usage error, invalid .github/quality.json, or (--enforce) an unverifiable ratchet`;
 
 function parseArgs(argv) {
-  const o = { mode: null, mutation: false, json: false, advisory: false, base: '', summaryFile: '', preflight: false, sizeAlarm: false, help: false };
+  const o = { mode: null, mutation: false, json: false, advisory: false, enforce: false, base: '', summaryFile: '', preflight: false, sizeAlarm: false, help: false };
   const bad = [];
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
@@ -388,6 +484,7 @@ function parseArgs(argv) {
     else if (a === '--mutation') o.mutation = true;
     else if (a === '--json') o.json = true;
     else if (a === '--advisory') o.advisory = true;
+    else if (a === '--enforce') o.enforce = true;
     else if (a === '--preflight') o.preflight = true;
     else if (a === '--size-alarm') o.sizeAlarm = true;
     else if (a === '--help' || a === '-h') o.help = true;
@@ -401,8 +498,8 @@ export function main(argv, cwd = process.cwd(), env = process.env) {
   const { o, bad } = parseArgs(argv);
   if (bad.length) { console.error(`check: ${bad.join('; ')}\n\n${HELP}`); return 2; }
   if (o.help) { console.log(HELP); return 0; }
-  if (o.sizeAlarm) { console.log(sizeAlarm(cwd, o.base, env)); return 0; }
-  if (o.preflight) { console.log(preflight(cwd, o.base, env)); return 0; }
+  if (o.sizeAlarm) { try { console.log(sizeAlarm(cwd, o.base, env)); } catch { /* a hook must never fail */ } return 0; }
+  if (o.preflight) { try { console.log(preflight(cwd, o.base, env)); } catch { /* a hook must never fail */ } return 0; }
 
   const mode = o.mode || 'all';
   const cfgFile = loadConfig(cwd);
@@ -411,10 +508,22 @@ export function main(argv, cwd = process.cwd(), env = process.env) {
   const repo = isRepo(cwd);
   const base = resolveBase(cwd, o.base, env);
   const mb = base ? mergeBase(cwd, base) : null;
-  let baseRaw = null;
-  if (base) {
+  // The ratchet needs the base's quality.json. If the base cannot be resolved, or its file is
+  // unusable, nothing is checked against it; that is said loudly, never passed over.
+  let baseRaw = null, unverified = null;
+  const wanted = o.base || env.GITHUB_BASE_REF || '';
+  if (!repo) unverified = 'not a git repository';
+  else if (!base) unverified = `base ref ${wanted ? `"${wanted.slice(0, 60)}" ` : ''}cannot be resolved (CI needs a checkout with full history, fetch-depth 0)`;
+  else {
     const txt = readFromRef(cwd, base, '.github/quality.json');
-    if (txt !== null) { try { const j = JSON.parse(txt); if (!validateQuality(j).length) baseRaw = j; } catch { /* unreadable base file: nothing to ratchet against */ } }
+    if (txt !== null) {
+      try {
+        const j = JSON.parse(txt);
+        const errs = validateQuality(j);
+        if (errs.length) unverified = `.github/quality.json at ${base} is invalid (${errs.slice(0, 3).join('; ')})`;
+        else baseRaw = j;
+      } catch { unverified = `.github/quality.json at ${base} is not valid JSON`; }
+    }
   }
   const ratcheted = baseRaw ? ratchet(baseRaw, cfgFile.raw) : { violations: [], effective: withDefaults(cfgFile.raw) };
   const cfg = ratcheted.effective;
@@ -441,6 +550,16 @@ export function main(argv, cwd = process.cwd(), env = process.env) {
   }
   const env2 = childEnv(env, extra);
 
+  // A floor only counts where something enforces it. check.mjs enforces coverage_lines for
+  // Python (pytest --cov-fail-under) and nothing else; the rest reach the repository's script as
+  // an environment variable, which may ignore it. Say so rather than let a passing step imply it.
+  const floorNote = (lang, step) => {
+    const key = step === 'coverage' ? 'coverage_lines' : step === 'mutation' ? 'mutation_score_min' : null;
+    if (!key || cfg.floors[key] === undefined || (key === 'coverage_lines' && lang === 'python')) return;
+    const v = key === 'coverage_lines' ? 'QUALITY_COVERAGE_LINES' : 'QUALITY_MUTATION_SCORE_MIN';
+    rows.push({ language: lang, step: 'floor', status: 'warn', detail: `floor set but not enforced for ${lang}: ${key}=${cfg.floors[key]} is only passed to the repository's script as ${v}` });
+  };
+
   for (const lang of langs) {
     let pkg = {};
     if (lang === 'typescript') { try { pkg = JSON.parse(readFileSync(join(cwd, 'package.json'), 'utf8')); } catch { pkg = {}; } }
@@ -451,10 +570,13 @@ export function main(argv, cwd = process.cwd(), env = process.env) {
       if (step === 'mutation' && !mb) { row.status = 'missing'; row.detail = 'no base ref to scope the mutation run against (use --base)'; continue; }
       if (step === 'mutation' && !changedSince(cwd, mb).length && lang !== 'rust') { row.detail = 'no changes against base'; continue; }
       const p = plan(lang, step, { cwd, pkg, cfg, scope, scopeName, base, mb });
-      if (!p.cmd) { row.status = p.status; row.detail = p.detail || ''; continue; }
+      if (!p.cmd) { row.status = p.status; row.detail = p.detail || ''; if (p.status === 'na') floorNote(lang, step); continue; }
       const r = runCmd(p.cmd, cwd, env2, toStderr);
       Object.assign(row, r);
+      if (p.skipOnExit3 && row.status === 'fail' && row.detail === 'exit 3') { row.status = 'skip'; row.detail = 'no changed source file to mutate'; }
+      if (p.note) row.detail = `${row.detail ? `${row.detail}; ` : ''}${p.note}`;
       if (row.status === 'fail' && cfg.advisory.includes(step)) { row.status = 'warn'; row.detail += ' (advisory step)'; }
+      if (row.status !== 'missing') floorNote(lang, step);
     }
   }
 
@@ -467,14 +589,16 @@ export function main(argv, cwd = process.cwd(), env = process.env) {
   say(`check (${mode}${o.mutation ? ' + mutation' : ''}) base: ${base || 'none'}`);
   for (const r of rows) say(`${label[r.status].padEnd(8)} ${r.language.padEnd(11)} ${r.step.padEnd(10)} ${r.detail || ''}`.trimEnd());
   for (const v of problems) say(`FAIL     ${v}`);
-  if (!baseRaw && base) say('note: no .github/quality.json at the base commit, so no ratchet to apply');
+  if (unverified) say(`WARN     ratchet NOT VERIFIED: ${unverified}; floors, skip, advisory and strict_missing were not checked against the base${o.enforce && !o.advisory ? ' (--enforce: failing)' : ''}`);
+  else if (!baseRaw && base) say('note: no .github/quality.json at the base commit, so no ratchet to apply');
   const failed = failing.length > 0 || problems.length > 0;
-  const exit = failed && !o.advisory ? 1 : 0;
-  say(`result: ${failed ? 'FAIL' : 'PASS'}${failed && o.advisory ? ' (advisory run: not enforced, exit 0)' : ''}`);
+  const unusable = Boolean(unverified) && o.enforce && !o.advisory;
+  const exit = unusable ? 2 : failed && !o.advisory ? 1 : 0;
+  say(`result: ${failed || unusable ? 'FAIL' : 'PASS'}${failed && o.advisory ? ' (advisory run: not enforced, exit 0)' : ''}`);
 
-  if (o.json) console.log(JSON.stringify({ result: failed ? 'fail' : 'pass', mode, base, steps: rows, violations: problems, effective: cfg }, null, 2));
+  if (o.json) console.log(JSON.stringify({ result: failed || unusable ? 'fail' : 'pass', mode, base, ratchet: { verified: !unverified, reason: unverified }, steps: rows, violations: problems, effective: cfg }, null, 2));
   if (o.summaryFile) {
-    const md = [`### Quality check (${mode}${o.mutation ? ' + mutation' : ''})`, '', '| | language | step | detail |', '|---|---|---|---|', ...rows.map((r) => `| ${label[r.status]} | ${r.language} | ${r.step} | ${(r.detail || '').replace(/\|/g, '/')} |`), ...problems.map((v) => `| FAIL | | ratchet | ${v.replace(/\|/g, '/')} |`), '', `**${failed ? 'FAIL' : 'PASS'}**${failed && o.advisory ? ' (advisory: not enforced)' : ''}`, ''].join('\n');
+    const md = [`### Quality check (${mode}${o.mutation ? ' + mutation' : ''})`, '', '| | language | step | detail |', '|---|---|---|---|', ...rows.map((r) => `| ${label[r.status]} | ${r.language} | ${r.step} | ${(r.detail || '').replace(/\|/g, '/')} |`), ...problems.map((v) => `| FAIL | | ratchet | ${v.replace(/\|/g, '/')} |`), ...(unverified ? [`| WARN | | ratchet | not verified: ${unverified.replace(/\|/g, '/')} |`] : []), '', `**${failed || unusable ? 'FAIL' : 'PASS'}**${failed && o.advisory ? ' (advisory: not enforced)' : ''}`, ''].join('\n');
     try { appendFileSync(o.summaryFile, md); } catch { /* summary is a courtesy */ }
   }
   return exit;

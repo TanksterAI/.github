@@ -22,8 +22,7 @@ function steps() {
   return out;
 }
 function runStep(step, env, cwd) {
-  const body = step.run.replaceAll('${{ github.action_path }}', join(ROOT, '.github/actions/quality'));
-  return spawnSync('bash', ['-c', body], { cwd, encoding: 'utf8', env: { PATH: process.env.PATH, ...env } });
+  return spawnSync('bash', ['-c', step.run], { cwd, encoding: 'utf8', env: { PATH: process.env.PATH, ACTION_PATH: join(ROOT, '.github/actions/quality'), ...env } });
 }
 
 test('action: composite, lane input defaults to off', () => {
@@ -37,9 +36,43 @@ test('action: no step needs a network, a secret, or a new permission', () => {
   assert.doesNotMatch(yml, /uses:/, 'composite runs the script directly, no third-party action');
 });
 
-test('action: inputs reach the shell through env, never interpolated into the script', () => {
+test('action: nothing is interpolated into a run block: inputs and the action path reach the shell through env', () => {
   const runs = [...yml.matchAll(/run: \|\n((?:\s{8,}.*\n?)+)/g)].map((m) => m[1]).join('\n');
-  assert.doesNotMatch(runs, /\$\{\{\s*inputs\./);
+  assert.doesNotMatch(runs, /\$\{\{/);
+  assert.match(yml, /ACTION_PATH:\s*\$\{\{\s*github\.action_path\s*\}\}/);
+});
+
+test('action: an unknown lane is not echoed raw into a workflow command', () => {
+  const dir = makeRepo({ 'package.json': TS_PKG });
+  const evil = 'x\n::error::injected\n::set-output name=a::b';
+  const r = runAction(evil, dir, makeTools(['npm']));
+  assert.equal(r.resolved, 'off');
+  assert.doesNotMatch(r.first.stdout, /^::error::injected/m);
+  assert.doesNotMatch(r.first.stdout, /::set-output/);
+  const warn = r.first.stdout.split('\n').find((l) => l.startsWith('::warning'));
+  assert.ok(warn && warn.length < 120, warn);
+});
+
+test('action: an unknown mode is not echoed raw either', () => {
+  const dir = makeRepo({ 'package.json': TS_PKG });
+  const r = runAction('enforce', dir, makeTools(['npm']), { INPUT_MODE: 'a\n::error::injected' });
+  assert.equal(r.second.status, 2);
+  assert.doesNotMatch(r.second.stdout, /^::error::injected/m);
+});
+
+test('action: enforce passes --enforce to the script, advisory passes --advisory, and a missing base fails only the enforce lane', () => {
+  const mk = () => makeRepo({ 'package.json': TS_PKG });
+  const t = makeTools(['npm']);
+  const enforce = runAction('enforce', mk(), t, { GITHUB_BASE_REF: 'nope' });
+  assert.equal(enforce.second.status, 2, enforce.second.stdout + enforce.second.stderr);
+  const advisory = runAction('advisory', mk(), t, { GITHUB_BASE_REF: 'nope' });
+  assert.equal(advisory.second.status, 0, advisory.second.stdout + advisory.second.stderr);
+});
+
+test('action: the usage rules are written where a caller reads them: pull_request only, remote and pinned, ruleset makes it mandatory', () => {
+  assert.match(yml, /pull_request_target/);
+  assert.match(yml, /remotely, pinned to a ref/);
+  assert.match(yml, /required-workflow ruleset/);
 });
 
 // Emulates the runner for the two steps: the first writes GITHUB_OUTPUT, the

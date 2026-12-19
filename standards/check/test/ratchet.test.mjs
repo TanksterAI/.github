@@ -1,7 +1,10 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { join, dirname } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { makeRepo, makeTools, run, git, write, TS_PKG } from './helpers.mjs';
 
+const check = await import(join(dirname(fileURLToPath(import.meta.url)), '..', 'check.mjs'));
 const ALL = ['npm', 'python3', 'python'];
 const q = (o) => ({ version: 1, ...o });
 
@@ -88,4 +91,83 @@ test('an invalid quality.json is a config error (exit 2) naming the problem', ()
     assert.equal(r.code, 2, bad);
     assert.match(r.all, /quality\.json/);
   }
+});
+
+// ---- the ratchet must not fail open silently
+
+test('an unresolvable base is said loudly: WARN by default, exit 0', () => {
+  const dir = makeRepo({ 'package.json': TS_PKG, '.github/quality.json': q({ floors: { coverage_lines: 80 } }) });
+  const r = run(dir, [], { bin: makeTools(ALL).bin, env: { GITHUB_BASE_REF: 'nope' } });
+  assert.equal(r.code, 0, r.all);
+  assert.match(r.all, /ratchet NOT VERIFIED.*"nope".*cannot be resolved/);
+});
+
+test('an unresolvable base fails the enforce lane with exit 2', () => {
+  const dir = makeRepo({ 'package.json': TS_PKG, '.github/quality.json': q({ floors: { coverage_lines: 80 } }) });
+  const r = run(dir, ['--enforce'], { bin: makeTools(ALL).bin, env: { GITHUB_BASE_REF: 'nope' } });
+  assert.equal(r.code, 2, r.all);
+  assert.match(r.all, /ratchet NOT VERIFIED/);
+  assert.match(r.all, /result: FAIL/);
+});
+
+test('an unresolvable base is advisory-safe: --enforce --advisory warns and exits 0', () => {
+  const dir = makeRepo({ 'package.json': TS_PKG });
+  const r = run(dir, ['--enforce', '--advisory', '--base', 'nope'], { bin: makeTools(ALL).bin });
+  assert.equal(r.code, 0, r.all);
+  assert.match(r.all, /ratchet NOT VERIFIED/);
+});
+
+test('the json output records that the ratchet was not verified', () => {
+  const dir = makeRepo({ 'package.json': TS_PKG });
+  const j = JSON.parse(run(dir, ['--json', '--base', 'nope'], { bin: makeTools(ALL).bin }).out);
+  assert.equal(j.ratchet.verified, false);
+  assert.match(j.ratchet.reason, /cannot be resolved/);
+});
+
+test('a base quality.json that fails validation is not trusted silently: WARN, and exit 2 when enforced', () => {
+  const dir = repoWithBase({ version: 1, surprise: true });
+  write(dir, '.github/quality.json', JSON.stringify(q({ floors: { coverage_lines: 1 } }))); commit(dir);
+  const warn = run(dir, ['--base', 'main'], { bin: makeTools(ALL).bin });
+  assert.equal(warn.code, 0, warn.all);
+  assert.match(warn.all, /ratchet NOT VERIFIED.*invalid/);
+  assert.equal(run(dir, ['--enforce', '--base', 'main'], { bin: makeTools(ALL).bin }).code, 2);
+});
+
+test('a base quality.json that is not JSON is the same: loud, exit 2 when enforced', () => {
+  const dir = repoWithBase('{ nope');
+  write(dir, '.github/quality.json', JSON.stringify(q({}))); commit(dir);
+  const r = run(dir, ['--enforce', '--base', 'main'], { bin: makeTools(ALL).bin });
+  assert.equal(r.code, 2);
+  assert.match(r.all, /not valid JSON/);
+});
+
+test('a verifiable ratchet under --enforce does not exit 2', () => {
+  const dir = repoWithBase(q({ floors: { coverage_lines: 70 } }));
+  write(dir, '.github/quality.json', JSON.stringify(q({ floors: { coverage_lines: 80 } }))); commit(dir);
+  const r = run(dir, ['--enforce', '--base', 'main'], { bin: makeTools(ALL).bin });
+  assert.equal(r.code, 0, r.all);
+  assert.doesNotMatch(r.all, /NOT VERIFIED/);
+});
+
+test('a base without any quality.json is a note, not an unverified ratchet', () => {
+  const dir = makeRepo({ 'package.json': TS_PKG });
+  git(dir, 'checkout', '-q', '-b', 'topic');
+  write(dir, '.github/quality.json', JSON.stringify(q({}))); commit(dir);
+  const r = run(dir, ['--enforce', '--base', 'main'], { bin: makeTools(ALL).bin });
+  assert.equal(r.code, 0, r.all);
+});
+
+// ---- false positive: base says advisory [] and head omits the key
+
+test('base with an explicit empty advisory list and a head that omits the key is not a loosening', () => {
+  const dir = repoWithBase(q({ advisory: [] }));
+  write(dir, '.github/quality.json', JSON.stringify(q({}))); commit(dir);
+  const r = run(dir, ['--base', 'main', '--json'], { bin: makeTools(ALL).bin });
+  assert.equal(r.code, 0, r.all);
+  assert.deepEqual(JSON.parse(r.out).effective.advisory, []);
+});
+
+test('the unit: ratchet() does not report advisory gained when the head omits it', () => {
+  assert.deepEqual(check.ratchet({ version: 1, advisory: [] }, { version: 1 }).violations, []);
+  assert.ok(check.ratchet({ version: 1, advisory: [] }, { version: 1, advisory: ['mutation'] }).violations.length, 'an explicit gain is still caught');
 });
