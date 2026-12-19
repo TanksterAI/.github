@@ -47,14 +47,24 @@ on:
     branches: [main]
     paths:
       - settings.yml
+  # A REPOSITORY EVENT, for one repository (added 2026-12-19). GitHub cannot
+  # trigger Actions on an org-level event, so the org webhook's receiver (the
+  # repo-settings-hook Worker) sends repository_dispatch with
+  # client_payload.repo when a repository is created, transferred in,
+  # unarchived or changes visibility. Such a run applies settings and the
+  # review-gate ruleset to that one repository, as the schedule would, and
+  # never prunes. The receiver's token can only start this; it writes nothing.
+  repository_dispatch:
+    types: [repository-event]
   schedule:
     # Weekly (Monday) since Oct 2026, and still worth having. The two drift sources this file
     # cannot see as events are a NEW repository appearing and someone editing
     # a setting in the UI. Both are organisation-level webhook events, and
     # GitHub Actions can only be triggered by events in its OWN repository --
     # so catching them needs an org webhook plus a receiver firing
-    # repository_dispatch, not a trigger. Until that exists, the clock is the
-    # fallback. Nightly cost three VMs a night for drift that is rare (a new
+    # repository_dispatch, not a trigger. That receiver is the repo-settings-hook
+    # Worker (see the repository_dispatch trigger above); the clock stays as the
+    # fallback for anything it misses (a UI edit, the receiver down). Nightly cost three VMs a night for drift that is rare (a new
     # repository, a setting changed in the UI); run it by hand after either,
     # or wait for Monday.
     #
@@ -63,6 +73,12 @@ on:
     - cron: "0 4 * * 1"
   workflow_dispatch:
     inputs:
+      repo:
+        description: >-
+          One repository of the org (its name, not owner/name). Empty means
+          every non-archived repository. With a name, prune does not run.
+        type: string
+        default: ""
       dry-run:
         description: Report the diff without writing anything.
         type: boolean
@@ -113,7 +129,9 @@ jobs:
           # editing the policy and merging it IS the decision. Only a hand-run
           # defaults to reporting, so nobody discovers the blast radius by
           # causing it.
-          DRY_RUN: ${{ (github.event_name == 'schedule' || github.event_name == 'push') && 'false' || inputs.dry-run }}
+          DRY_RUN: ${{ (github.event_name == 'schedule' || github.event_name == 'push' || github.event_name == 'repository_dispatch') && 'false' || inputs.dry-run }}
+          # One repository (a repository event, or a hand-run naming one), or empty for all.
+          ONE_REPO: ${{ github.event.client_payload.repo || inputs.repo }}
         run: |
           set -euo pipefail
 
@@ -141,8 +159,17 @@ jobs:
           echo "dependabot alerts: ${WANT_ALERTS} | security updates: ${WANT_FIXES}"
           echo
 
-          repos=$(gh api --paginate "orgs/${ORG}/repos?type=all&per_page=100" \
-            --jq '.[] | select(.archived == false) | .full_name')
+          if [ -n "${ONE_REPO}" ]; then
+            # A name only: GitHub's own characters, no owner, no path. The
+            # payload comes from a webhook receiver, so it is checked here too.
+            case "${ONE_REPO}" in
+              */*|.|..|*[!A-Za-z0-9._-]*) echo "::error::not a repository name: '${ONE_REPO}'"; exit 1 ;;
+            esac
+            repos=$(gh api "repos/${ORG}/${ONE_REPO}" --jq 'select(.archived == false) | .full_name')
+          else
+            repos=$(gh api --paginate "orgs/${ORG}/repos?type=all&per_page=100" \
+              --jq '.[] | select(.archived == false) | .full_name')
+          fi
 
           if [ -z "${repos}" ]; then
             echo "::error::No repositories returned. Either the org is empty or the"
@@ -267,6 +294,9 @@ jobs:
   # anything the reconcile changes.
   prune:
     name: Prune merged branches
+    # Never for one repository: a repository event is about settings, and a
+    # deleted branch is not undone by rerunning anything.
+    if: github.event_name != 'repository_dispatch' && (github.event_name != 'workflow_dispatch' || inputs.repo == '')
     runs-on: ${{ vars.CI_RUNNER || 'ubuntu-latest' }}
     timeout-minutes: 30
     # Checkout of this private repository only; every API call uses
@@ -357,7 +387,7 @@ jobs:
           REQUESTED: ${{ inputs.rulesets }}
         run: |
           set -euo pipefail
-          # Schedule and push apply: editing settings.yml IS the decision, the
+          # Schedule, push and a repository event apply: editing settings.yml IS the decision, the
           # same rule as the reconcile job. A hand-run follows its input,
           # which defaults to dry-run.
           if [ "${EVENT}" = "workflow_dispatch" ]; then
@@ -377,6 +407,7 @@ jobs:
           GH_TOKEN: ${{ secrets.ORG_ADMIN_TOKEN }}
           ORG: ${{ github.repository_owner }}
           MODE: ${{ steps.mode.outputs.mode }}
+          ONE_REPO: ${{ github.event.client_payload.repo || inputs.repo }}
         run: |
           set -euo pipefail
           if [ -z "${GH_TOKEN}" ]; then
@@ -385,4 +416,4 @@ jobs:
             exit 1
           fi
           command -v yq >/dev/null || { echo "::error::yq not found on runner"; exit 1; }
-          bash scripts/reconcile-rulesets.sh --org "${ORG}" --mode "${MODE}" --policy settings.yml
+          bash scripts/reconcile-rulesets.sh --org "${ORG}" ${ONE_REPO:+--repo "${ONE_REPO}"} --mode "${MODE}" --policy settings.yml

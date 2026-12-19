@@ -76,6 +76,19 @@ touch "$FAKE_DIR/two.err"
 if bash "$root/scripts/reconcile-rulesets.sh" --org acme --mode dry-run --policy "$FAKE_DIR/settings.yml" > "$FAKE_DIR/o" 2>&1; then rc=0; else rc=$?; fi
 check "500 on list exits 1" "[ $rc = 1 ] && grep -q 'could not list rulesets' \"$FAKE_DIR/o\""
 
+# 5b. --repo limits the run to that one repository
+setup
+out=$(bash "$root/scripts/reconcile-rulesets.sh" --org acme --repo two --mode apply --policy "$FAKE_DIR/settings.yml")
+check "--repo writes only that repository" "[ \"\$(cat \"$FAKE_DIR/puts.log\" | tr '\n' ' ')\" = 'two ' ]"
+check "--repo reports no other repository" "! echo \"\$out\" | grep -q 'acme/one'"
+setup
+if bash "$root/scripts/reconcile-rulesets.sh" --org acme --repo old --mode apply --policy "$FAKE_DIR/settings.yml" > "$FAKE_DIR/o" 2>&1; then rc=0; else rc=$?; fi
+check "--repo on an archived repository writes nothing and fails" "[ $rc = 1 ] && [ ! -f \"$FAKE_DIR/puts.log\" ]"
+for bad in "../x" "a/b" "x;y"; do
+  if bash "$root/scripts/reconcile-rulesets.sh" --org acme --repo "$bad" --mode apply --policy "$FAKE_DIR/settings.yml" > "$FAKE_DIR/o" 2>&1; then rc=0; else rc=$?; fi
+  check "--repo '$bad' is bad usage" "[ $rc = 2 ]"
+done
+
 # 6. bad usage
 setup
 if bash "$root/scripts/reconcile-rulesets.sh" --org acme --mode yes --policy "$FAKE_DIR/settings.yml" > /dev/null 2>&1; then rc=0; else rc=$?; fi
