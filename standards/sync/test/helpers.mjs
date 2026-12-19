@@ -95,7 +95,7 @@ export function makeStandards() {
       m("biome.json", "lang/node/biome.json", "seed", ["node"]),
       m("lefthook.yml", "lang/node/lefthook.yml", "managed", ["node"]),
       m("scripts/mutmut-diff.py", "lang/python/mutmut-diff.py", "managed", ["python"]),
-      m("tests/test_properties.py", "lang/python/test_properties.py", "seed", ["python"]),
+      m("knip.json", "lang/python/test_properties.py", "seed", ["python"]),
       m("lefthook.yml", "lang/python/lefthook.yml", "managed", ["python"]),
     ],
   };
@@ -165,7 +165,11 @@ export const sourcesOf = (e) => (e.profile_sources ? Object.values(e.profile_sou
 export const upstreamEntries = () =>
   JSON.parse(readFileSync(join(REAL_STANDARDS, "sync", "manifest.json"), "utf8")).files.filter((f) => f.root === "standards");
 
-export const upstreamSources = () => [...new Set(upstreamEntries().flatMap(sourcesOf))];
+/** Layout entries that read their file from the standards tree (template-only files the sync does not carry). */
+export const layoutStandardsSources = () =>
+  JSON.parse(readFileSync(join(REAL_STANDARDS, "template", "layout.json"), "utf8")).files.filter((f) => f.root === "standards").map((f) => f.from);
+
+export const upstreamSources = () => [...new Set([...upstreamEntries().flatMap(sourcesOf), ...layoutStandardsSources()])];
 export const upstreamMissing = () => upstreamSources().filter((s) => !existsSync(join(REAL_STANDARDS, s)));
 
 const fixtureFor = (source) => {
@@ -221,4 +225,48 @@ export function headsTree() {
     put(copy, source, content);
   }
   return { dir: copy, from: reachable ? "heads" : "fixtures", missing };
+}
+
+// ---- append-if-absent fixtures ----------------------------------------------------------------
+// One synthetic standards tree with a Cargo.toml append entry, and small target repos for it.
+export const FRAGMENT = readFileSync(join(FIXTURES, "rust/lints.fragment.toml"), "utf8");
+export const MARKER = "tankster-standards: rust lints";
+export const CARGO = '[package]\nname = "x"\nversion = "0.1.0"\n\n[dependencies]\nserde = "1"\n';
+
+/** A block's version as the README states it: the hash of its LF-normalised body, first 12 hex digits. */
+export const blockVersion = (body) => sha256(Buffer.from(`${body.replace(/\r\n/g, "\n").replace(/\n*$/, "")}\n`)).slice(0, 12);
+export const startMarker = (marker, body) => `# ${marker} v${blockVersion(body)}`;
+
+export function appendStd(over = {}, fragment = FRAGMENT) {
+  const s = makeStandards();
+  put(s, "rust/lints.fragment.toml", fragment);
+  rewriteManifest(s, (m) => {
+    m.files.push({
+      path: "Cargo.toml", source: "rust/lints.fragment.toml", root: "standards", mode: "append-if-absent", languages: ["rust"],
+      marker: MARKER, create: false, conflict_tables: ["workspace.lints"], ...over,
+    });
+  });
+  return s;
+}
+
+export const cargoRepo = (text = CARGO) => {
+  const t = tmp("std-tgt-");
+  put(t, "Cargo.toml", text);
+  return t;
+};
+
+export const sync = (std, target, ...flags) => run(["--standards", std, "--target", target, "--json", ...flags]);
+export const cargoState = (t, s, ...flags) => {
+  const r = sync(s, t, ...flags);
+  return { ...r, state: r.json?.files.find((f) => f.path === "Cargo.toml") };
+};
+
+/**
+ * When a heads run is required (the CI switch), a fallback to the pinned fixtures is a failure, not a
+ * quiet pass: the tests that read the branch heads would otherwise prove nothing about them.
+ */
+export function assertHeadsWhenRequired(heads, env = process.env) {
+  if (env.REQUIRE_HEADS && heads.from !== "heads") {
+    throw new Error(`REQUIRE_HEADS is set but the standards branch heads are not all reachable (built from ${heads.from}): fetch the standards/* branches`);
+  }
 }

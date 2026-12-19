@@ -2,7 +2,7 @@
   "version": 1,
   "standards_version": "1",
   "detect": {"node": ["package.json"], "python": ["pyproject.toml", "requirements.txt", "setup.py", "setup.cfg"], "rust": ["Cargo.toml"]},
-  "profiles": {"node": {"default": "node", "detect": [{"name": "astro", "dependency": "astro"}, {"name": "workers", "files": ["wrangler.jsonc", "wrangler.json", "wrangler.toml"]}]}},
+  "profiles": {"node": {"default": "node", "profile_priority": ["astro", "workers"], "comment": "When more than one detect rule matches, the first name in profile_priority wins. An Astro site deployed to Workers is an Astro site: it gets the Astro stubs, and the bundler config that both profiles share.", "detect": [{"name": "astro", "dependency": "astro"}, {"name": "workers", "files": ["wrangler.jsonc", "wrangler.json", "wrangler.toml"]}]}},
   "files": [
     {"path": ".editorconfig", "source": "common/.editorconfig", "mode": "managed", "languages": "all"},
     {"path": ".claude/settings.json", "source": "common/.claude/settings.json", "mode": "managed", "languages": "all"},
@@ -23,8 +23,7 @@
     {"path": "stryker.config.json", "source": "typescript/stryker.config.example.json", "root": "standards", "mode": "seed", "languages": ["node"]},
     {"path": "knip.json", "source": "typescript/knip.json", "root": "standards", "mode": "seed", "languages": ["node"]},
     {"path": "scripts/mutmut-diff.py", "source": "python/mutmut-diff.py", "root": "standards", "mode": "managed", "languages": ["python"]},
-    {"path": "pyproject.toml", "source": "python/pyproject.fragment.toml", "root": "standards", "mode": "append-if-absent", "languages": ["python"], "marker": "tankster-standards: python tools", "create": true, "conflict_tables": ["tool.ruff", "tool.mypy", "tool.pytest", "tool.coverage", "tool.mutmut"], "conflict_files": ["ruff.toml", ".ruff.toml", "mypy.ini", ".mypy.ini", "pytest.ini", ".coveragerc"]},
-    {"path": "tests/test_properties.py", "source": "python/hypothesis_example_test.py", "root": "standards", "mode": "seed", "languages": ["python"]},
+    {"path": "pyproject.toml", "source": "python/pyproject.fragment.toml", "root": "standards", "mode": "append-if-absent", "languages": ["python"], "marker": "tankster-standards: python tools", "create": true, "conflict_tables": ["tool.ruff", "tool.mypy", "tool.pytest", "tool.coverage", "tool.mutmut"], "conflict_files": ["ruff.toml", ".ruff.toml", "mypy.ini", ".mypy.ini", "pytest.ini", ".coveragerc"], "conflict_sections": {"setup.cfg": ["tool:pytest", "mypy", "coverage:*", "mutmut"], "tox.ini": ["pytest", "mypy", "coverage:*"]}},
     {"path": "deny.toml", "source": "rust/deny.toml", "root": "standards", "mode": "managed", "languages": ["rust"]},
     {"path": "rustfmt.toml", "source": "rust/rustfmt.toml", "root": "standards", "mode": "managed", "languages": ["rust"]},
     {"path": "clippy.toml", "source": "rust/clippy.toml", "root": "standards", "mode": "managed", "languages": ["rust"]},
@@ -32,6 +31,6 @@
     {"path": ".cargo/mutants.toml", "source": "rust/mutants.toml", "root": "standards", "mode": "managed", "languages": ["rust"]},
     {"path": "standards/rust/versions.toml", "source": "rust/versions.toml", "root": "standards", "mode": "managed", "languages": ["rust"]},
     {"path": "standards/rust/commands.toml", "source": "rust/commands.toml", "root": "standards", "mode": "managed", "languages": ["rust"]},
-    {"path": "Cargo.toml", "source": "rust/lints.fragment.toml", "root": "standards", "mode": "append-if-absent", "languages": ["rust"], "marker": "tankster-standards: rust lints", "create": false, "conflict_tables": ["workspace.lints"]}
+    {"path": "Cargo.toml", "source": "rust/lints.fragment.toml", "root": "standards", "mode": "append-if-absent", "languages": ["rust"], "marker": "tankster-standards: rust lints", "create": false, "conflict_tables": ["workspace.lints"], "opt_in": "cargo-lints"}
   ]
 }

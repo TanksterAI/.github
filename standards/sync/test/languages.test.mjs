@@ -8,7 +8,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { ALLOWED_PATHS, LOCK_PATH, loadStandards } from "../sync.mjs";
 import {
-  FIXTURES, REAL_STANDARDS, exists, headsTree, makeStandards, makeTarget, put, read, realStandards, rewriteManifest, run, snapshot, tmp,
+  CARGO, FIXTURES, FRAGMENT, MARKER, REAL_STANDARDS, appendStd, assertHeadsWhenRequired, cargoRepo, cargoState, exists, headsTree, makeStandards, makeTarget, put, read, realStandards, rewriteManifest, run, snapshot, sync, tmp,
 } from "./helpers.mjs";
 
 const json = (root, rel) => JSON.parse(readFileSync(join(root, rel), "utf8"));
@@ -18,7 +18,6 @@ const ROOT = join(REAL_STANDARDS, "..");
 const TEMPLATE = join(REAL_STANDARDS, "template");
 const entry = (path) => MANIFEST.files.find((f) => f.path === path);
 const states = (j) => Object.fromEntries(j.files.map((f) => [f.path, f.state]));
-const sync = (std, target, ...flags) => run(["--standards", std, "--target", target, "--json", ...flags]);
 
 // ---- 1. one owner per path, from the language branches -------------------------------------------
 const OWNED = {
@@ -50,7 +49,6 @@ const OWNED = {
   // Python
   "scripts/mutmut-diff.py": { mode: "managed", source: "python/mutmut-diff.py", languages: ["python"] },
   "pyproject.toml": { mode: "append-if-absent", source: "python/pyproject.fragment.toml", languages: ["python"], create: true },
-  "tests/test_properties.py": { mode: "seed", source: "python/hypothesis_example_test.py", languages: ["python"] },
 };
 
 test("the manifest gives every language-branch file one owner, in the mode and at the path its branch asks for", () => {
@@ -295,32 +293,7 @@ function copyTree(from, into) {
 }
 
 // ---- 4. the append-if-absent mode --------------------------------------------------------------------
-const FRAGMENT = readFileSync(join(FIXTURES, "rust/lints.fragment.toml"), "utf8");
-const MARKER = "tankster-standards: rust lints";
-const markerLine = new RegExp(`^# ${MARKER}$`, "m");
-
-/** A small standards tree with one append entry for Cargo.toml. */
-function appendStd(over = {}) {
-  const s = makeStandards();
-  put(s, "rust/lints.fragment.toml", FRAGMENT);
-  rewriteManifest(s, (m) => {
-    m.files.push({
-      path: "Cargo.toml", source: "rust/lints.fragment.toml", root: "standards", mode: "append-if-absent", languages: ["rust"],
-      marker: MARKER, create: false, conflict_tables: ["workspace.lints"], ...over,
-    });
-  });
-  return s;
-}
-const CARGO = '[package]\nname = "x"\nversion = "0.1.0"\n\n[dependencies]\nserde = "1"\n';
-const cargoRepo = (text = CARGO) => {
-  const t = tmp("std-tgt-");
-  put(t, "Cargo.toml", text);
-  return t;
-};
-const cargoState = (t, s, ...flags) => {
-  const r = sync(s, t, ...flags);
-  return { ...r, state: r.json?.files.find((f) => f.path === "Cargo.toml") };
-};
+const markerLine = new RegExp(`^# ${MARKER} v[0-9a-f]{12}$`, "m");
 
 test("append: the fragment goes on the end after a marker; every byte already there is untouched", () => {
   const s = appendStd();
@@ -351,7 +324,7 @@ test("append: running it again changes nothing, and --check is clean (idempotent
     assert.deepEqual(snapshot(t), once);
   }
   assert.equal(sync(s, t, "--check").code, 0);
-  assert.equal([...read(t, "Cargo.toml").matchAll(new RegExp(`^# ${MARKER}$`, "gm"))].length, 1, "one marker");
+  assert.equal([...read(t, "Cargo.toml").matchAll(new RegExp(`^# ${MARKER} v[0-9a-f]{12}$`, "gm"))].length, 1, "one marker");
 });
 
 test("append: a file with no final newline gets one before the block, and an empty file just gets the block", () => {
@@ -361,7 +334,7 @@ test("append: a file with no final newline gets one before the block, and an emp
   assert.ok(read(t, "Cargo.toml").startsWith('[package]\nname = "x"\n'));
   const empty = cargoRepo("");
   assert.equal(sync(s, empty, "--write").code, 0);
-  assert.match(read(empty, "Cargo.toml"), new RegExp(`^# ${MARKER}\\n`));
+  assert.match(read(empty, "Cargo.toml"), new RegExp(`^# ${MARKER} v[0-9a-f]{12}\\n`));
 });
 
 const CONFLICTS = {
@@ -413,7 +386,7 @@ test("append: once the marker is there the block is ours, so the lint tables it 
   assert.equal(cargoState(t, s, "--check").state.state, "ok");
 });
 
-test("append: a repo that edits the appended block (its own lint levels) stays in sync, never rewritten", () => {
+test("append: a repo that edits the appended block is told so (blocked), and the edit is never rewritten", () => {
   const s = appendStd();
   const t = cargoRepo();
   assert.equal(sync(s, t, "--write").code, 0);
@@ -422,7 +395,7 @@ test("append: a repo that edits the appended block (its own lint levels) stays i
   put(t, "Cargo.toml", edited);
   assert.equal(sync(s, t, "--write").code, 0);
   assert.equal(read(t, "Cargo.toml"), edited);
-  assert.equal(sync(s, t, "--check").code, 0);
+  assert.equal(cargoState(t, s, "--check").state.state, "blocked");
 });
 
 test("append: a missing file is created only when the manifest says create, and never for Cargo.toml's rule", () => {
@@ -436,7 +409,7 @@ test("append: a missing file is created only when the manifest says create, and 
   const create = appendStd({ create: true });
   const w = sync(create, t, "--lang", "rust", "--write");
   assert.equal(w.code, 0);
-  assert.match(read(t, "Cargo.toml"), new RegExp(`^# ${MARKER}\\n`));
+  assert.match(read(t, "Cargo.toml"), new RegExp(`^# ${MARKER} v[0-9a-f]{12}\\n`));
   assert.equal(sync(create, t, "--lang", "rust", "--check").code, 0);
 });
 
@@ -528,7 +501,7 @@ test("python: the pyproject fragment is appended once after the repo's own table
   assert.equal(w.code, 0, w.stderr);
   const text = read(t, "pyproject.toml");
   assert.ok(text.startsWith(PYPROJECT));
-  assert.match(text, /^# tankster-standards: python tools$/m);
+  assert.match(text, /^# tankster-standards: python tools v[0-9a-f]{12}$/m);
   const py = spawnSync("python3", ["-c", "import sys,tomllib;d=tomllib.loads(sys.stdin.read());print(d['tool']['ruff']['line-length'], d['tool']['mypy']['strict'], d['tool']['black']['line-length'], d['project']['name'])"], { input: text, encoding: "utf8" });
   assert.equal(py.stdout.trim(), "100 True 88 x", py.stderr);
   const once = snapshot(t);
@@ -564,21 +537,17 @@ test("python: a repo with no pyproject.toml gets one holding only the tool table
   const w = pyState(t, "--write");
   assert.equal(w.code, 0, w.stderr);
   const text = read(t, "pyproject.toml");
-  assert.match(text, /^# tankster-standards: python tools\n/);
+  assert.match(text, /^# tankster-standards: python tools v[0-9a-f]{12}\n/);
   assert.doesNotMatch(text, /^\[project\]/m);
   assert.equal(sync(STD, t, "--check").code, 0);
 });
 
-test("python: the diff-mutation wrapper and the property-test seed land where the check script and the python README look", () => {
+test("python: the diff-mutation wrapper lands where the check script and the python README look; no test file is ever synced", () => {
   const t = pyRepo();
   assert.equal(sync(STD, t, "--write").code, 0);
   assert.equal(read(t, "scripts/mutmut-diff.py"), std("python/mutmut-diff.py"));
-  assert.equal(read(t, "tests/test_properties.py"), std("python/hypothesis_example_test.py"));
   assert.ok("scripts/mutmut-diff.py" in json(t, LOCK_PATH).files);
-  assert.ok(!("tests/test_properties.py" in json(t, LOCK_PATH).files), "a seed");
-  put(t, "tests/test_properties.py", "# mine\n");
-  assert.equal(sync(STD, t, "--write").code, 0);
-  assert.equal(read(t, "tests/test_properties.py"), "# mine\n");
+  assert.ok(!exists(t, "tests/test_properties.py"), "the property test is for new repositories (the template layout), not a sync seed");
 });
 
 test("rust: the baseline configs land at the paths cargo, nextest and the check script read", () => {
@@ -753,14 +722,14 @@ test("assemble: a missing fragment script, not a stale package.json, is the loud
 test("assemble: Rust and Python templates are in sync, hold the appended tables and no Rust toolchain file", () => {
   const rust = assemble(STD, "--lang", "rust");
   assert.equal(rust.status, 0, rust.stderr);
-  assert.match(read(rust.out, "Cargo.toml"), /^# tankster-standards: rust lints$/m);
+  assert.match(read(rust.out, "Cargo.toml"), /^# tankster-standards: rust lints v[0-9a-f]{12}$/m);
   assert.match(read(rust.out, "Cargo.toml"), /^\[lints\]\nworkspace = true$/m, "the crate inherits the workspace lints");
   assert.ok(exists(rust.out, "standards/rust/versions.toml") && exists(rust.out, "deny.toml"));
   assert.ok(!exists(rust.out, "rust-toolchain.toml"));
   assert.equal(run(["--standards", STD, "--target", rust.out, "--lang", "rust", "--check"]).code, 0);
   const py = assemble(STD, "--lang", "python");
   assert.equal(py.status, 0, py.stderr);
-  assert.match(read(py.out, "pyproject.toml"), /^# tankster-standards: python tools$/m);
+  assert.match(read(py.out, "pyproject.toml"), /^# tankster-standards: python tools v[0-9a-f]{12}$/m);
   assert.ok(!exists(py.out, "ruff.toml"));
   assert.equal(run(["--standards", STD, "--target", py.out, "--lang", "python", "--check"]).code, 0);
 });
@@ -778,6 +747,7 @@ test("lefthook has one owner and the node template carries no hook commands of i
 
 // ---- 7. the branch heads -----------------------------------------------------------------------------
 const HEADS = headsTree();
+assertHeadsWhenRequired(HEADS);
 
 test(`the managed and seed sources exist on the branch heads that ship them (built from ${HEADS.from})`, () => {
   assert.deepEqual(HEADS.missing, [], "a branch head no longer has a file the manifest copies from it");

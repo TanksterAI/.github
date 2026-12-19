@@ -38,7 +38,7 @@ test("no manifest entry, and nothing in the allow-list, is a workflow file", () 
 test("every file under template/ is either a manifest source or a layout entry", () => {
   const { entries } = loadStandards(STD);
   const layout = JSON.parse(readFileSync(join(TEMPLATE, "layout.json"), "utf8"));
-  const known = new Set([...entries.filter((e) => e.root === "template").flatMap((e) => [...e.variants.values()].map((v) => v.source)), ...layout.files.map((f) => f.from), "layout.json", "assemble.mjs", "README.md"]);
+  const known = new Set([...entries.filter((e) => e.root === "template").flatMap((e) => [...e.variants.values()].map((v) => v.source)), ...layout.files.filter((f) => f.root === undefined).map((f) => f.from), "layout.json", "assemble.mjs", "README.md"]);
   for (const f of walk(TEMPLATE)) assert.ok(known.has(f), `unreferenced template file ${f}`);
   for (const f of known) assert.ok(exists(TEMPLATE, f), `missing ${f}`);
 });

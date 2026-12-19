@@ -8,10 +8,10 @@
 // default), then runs the standards sync into the same directory, so the result already
 // carries .github/standards.lock and starts in sync. The owner turns the result into the GitHub template repository (see README).
 // Zero dependencies; refuses a directory that already has files in it.
-import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { apply, loadStandards, plan, profileNames } from "../sync/sync.mjs";
+import { apply, loadStandards, plan, profileNames, standardsSource } from "../sync/sync.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const standards = resolve(here, "..");
@@ -51,8 +51,17 @@ const layout = JSON.parse(readFileSync(join(here, "layout.json"), "utf8"));
 for (const f of layout.files) {
   if (f.languages !== "all" && !f.languages.includes(lang)) continue;
   const to = resolve(outReal, f.to);
-  const from = resolve(here, f.from);
-  if (!to.startsWith(outReal + sep) || !from.startsWith(here + sep)) fail(`bad layout entry ${f.to}`);
+  let from;
+  if (f.root === undefined) from = resolve(here, f.from);
+  else {
+    try {
+      from = standardsSource(standards, f.root, f.from, `layout entry ${f.to}`);
+    } catch (e) {
+      fail(e.message);
+    }
+    if (lstatSync(from, { throwIfNoEntry: false })?.isFile() !== true) fail(`layout entry ${f.to}: ${f.from} is missing from the standards checkout or is not a regular file`);
+  }
+  if (!to.startsWith(outReal + sep) || !(f.root === undefined ? from.startsWith(here + sep) : true)) fail(`bad layout entry ${f.to}`);
   mkdirSync(dirname(to), { recursive: true });
   copyFileSync(from, to);
 }

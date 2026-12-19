@@ -46,23 +46,54 @@ When a repo has several languages, a path two languages claim takes the first la
 ## Profiles
 
 A language may define repo types in `manifest.json` (`profiles`): the TypeScript set has a plain Node library, a
-Cloudflare Workers service and an Astro site. The profile is the `--profile` choice, else the first detect rule that
-matches the repo (an `astro` dependency, a wrangler config), else the one the lock remembers, else the language's
-default. An entry that is only for some profiles says so (`profiles`), and an entry whose source differs per profile
+Cloudflare Workers service and an Astro site. The profile is the `--profile` choice, else the first profile in the
+language's `profile_priority` whose detect rule matches the repo (an `astro` dependency, a wrangler config), else the
+one the lock remembers, else the language's default. The priority is written in the manifest, with the reason, so a
+site that matches two rules gets the same profile whatever order the rules are listed in; the manifest check refuses a
+priority that does not name every detected profile once. An entry that is only for some profiles says so (`profiles`), and an entry whose source differs per profile
 names one per profile (`profile_sources`), so one path still has one owner. The profile is recorded in the lock.
+
+A managed file that only some profiles get stays on disk when the repo moves to another profile. The sync never
+deletes it; it reports it as `orphaned` on every run (not drift) for as long as the file is there and is the one the
+standards shipped, and a person removes it if it is not wanted.
 
 ## Append-if-absent
 
-The marker is a comment line the manifest gives the entry; the block is the source file between that line and an
-end line. A run that finds the marker line leaves the file alone (the repo may edit the block). Otherwise it checks
-what would conflict and either appends or reports `blocked`:
+The block is the source file, written between two marker comment lines the manifest names for the entry. The start
+line carries the block's version, `v` followed by the first 12 hex digits of the SHA-256 of the block's body with line
+endings normalised to LF, so the version is derived from the content and never typed anywhere. The end line names the
+same marker. A repo that has CRLF line endings gets the block with CRLF.
 
-- the entry's `conflict_tables` (dotted TOML table names, found as headers or dotted keys, ignoring comments and
-  multi-line strings) already defined in the file, and
-- the entry's `conflict_files`, repo-owned configs that would shadow the block.
+A run reads the file with a conservative TOML scanner (dotted and quoted keys, escapes, inline tables, arrays and all
+string forms; a marker line inside a multi-line string is not a marker) and decides:
+
+- no block yet: the entry's `conflict_tables` (dotted TOML table names, found as headers, dotted keys or inline
+  tables) already defined, or one of its `conflict_files` or `conflict_sections` (repo-owned configs in other files
+  that would shadow the block) present, makes the file `blocked`; otherwise `append-pending`;
+- a block whose body still matches the version in its start line: `ok` when that version is the standard's current
+  one, `append-outdated` when the standard has moved on. `--write` then replaces only the text from the start line
+  through the end line; every byte outside the two markers is left as it was;
+- a block whose body no longer matches its version (edited, emptied, a marker lost, or the start marker twice or
+  without a version): `blocked`, with the reason. It is never `ok` and never rewritten, because the old text is
+  unknown;
+- a file the scanner cannot read as TOML: `blocked`.
+
+Whatever the case, the file as it would be after the write is scanned once more, and if a table or key in the area the
+block defines would then be defined twice, or a table would extend a value or a dotted-key table, the write is refused
+(`blocked`, naming the duplicate) before the file is touched. That check is the net for anything the first scan misses.
 
 A missing file is created only when the entry says `create`; otherwise it is `blocked`. A blocked file is listed with
-the reason and left untouched; merging by hand is the repo's job. Append targets are not hash-tracked in the lock.
+the reason and left untouched; merging by hand is the repo's job. Append targets are not hash-tracked in the lock, and
+the file keeps the permission bits it had.
+
+An entry may name an `opt_in` check for a step the block cannot do for the repo. The Rust entry's check reads the
+workspace members (and the root package) and warns, as the finding `lints-not-opted-in`, for each one that does not
+set the workspace lints on in its own manifest, because the lints reach a crate only when it does; a member pattern it
+cannot expand is said as `lints-opt-in-unchecked`. The run that first appends the block also prints a note. Findings
+and notes are in the report (`findings`, `notes`) and never change the exit code.
+
+The Python property-test example is not a sync file: it imports a package an existing repo may not have, so only the
+new-repo template carries it (an entry in the template layout whose root is the standards tree).
 
 The sources are the files under `standards/template/`, the same ones a new repository
 starts from, so there is one copy of every standard.
@@ -76,8 +107,10 @@ starts from, so there is one copy of every standard.
 | `outdated` | the repo has what the lock says, and the standard has moved on: safe to update |
 | `locally-edited` | the repo changed a managed file the standard has not changed |
 | `diverged` | differs from the standard and matches nothing the lock recorded (never tracked, or both moved) |
-| `append-pending` | an `append-if-absent` file has no marker yet and nothing conflicting: `--write` appends |
-| `blocked` | `.claude/settings.json` exists and is not exactly the approved hooks-only content (other keys, or different hooks), or an `append-if-absent` file conflicts or is missing without `create`; never overwritten, listed for a human with the reason |
+| `append-pending` | an `append-if-absent` file has no block yet and nothing conflicting: `--write` appends |
+| `append-outdated` | the block is intact but the standard's version has moved on: `--write` replaces what is between the markers |
+| `orphaned` | a managed file left over from another profile: kept, reported, never deleted, not drift |
+| `blocked` | `.claude/settings.json` exists and is not exactly the approved hooks-only content (other keys, or different hooks), or an `append-if-absent` file conflicts, would repeat a table, has an edited or damaged block, or is missing without `create`; never overwritten, listed for a human with the reason |
 | `orphan` | the lock lists a file the standard no longer manages; dropped from the lock, the file is kept |
 
 `--write` overwrites `missing`, `outdated`, `locally-edited` and `diverged` files, and names each one,
@@ -96,7 +129,8 @@ so the pull request shows exactly what a local edit lost. Use `--keep-local` to 
   `hooks`; only `SessionStart` (preflight) and `Stop` (size alarm) with their one fixed command each. Any `permissions`,
   `allow`, `deny`, `env`, `model` or other key, or a different command, makes the run fail before anything is written.
   A repo's own settings file that differs from it in any way, other keys or other hooks, is `blocked`, not replaced.
-- Writes are atomic (temp file, then rename).
+- Writes are atomic (temp file, then rename), a new file is 0644 and an existing file keeps its permission bits. No
+  entry ships an executable bit: the hooks and CI run the scripts through `node` and `python3`.
 
 ## `.github/standards.lock`
 

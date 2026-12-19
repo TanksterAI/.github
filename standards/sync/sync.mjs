@@ -17,12 +17,13 @@
 //     that list; it cannot extend it. Nothing under .github/workflows, ever.
 //   * It never follows a symlink, never deletes a file, never leaves the target.
 //   * .claude/settings.json may contain only the two fixed hooks (see validateSettings).
-//   * append-if-absent only ever adds to the end of a file, once, after a marker comment; it never
-//     edits or removes existing text and reports "blocked" when the file already holds a
-//     conflicting table.
+//   * append-if-absent adds a marked block to the end of a file, once, and later replaces only the text
+//     between its own start and end markers when the standard moves on; it never edits or removes anything
+//     outside them, and reports "blocked" when the file already holds a conflicting table, when the
+//     composed file would repeat a table or key, or when the block was edited or emptied.
 import { createHash } from "node:crypto";
 import {
-  existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, renameSync, writeFileSync, unlinkSync,
+  chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, writeFileSync, unlinkSync,
 } from "node:fs";
 import { dirname, join, resolve, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -44,7 +45,6 @@ export const ALLOWED_PATHS = Object.freeze([
   "standards/typescript/mutate-diff.mjs",
   "pyproject.toml",
   "scripts/mutmut-diff.py",
-  "tests/test_properties.py",
   "Cargo.toml",
   "deny.toml",
   "rustfmt.toml",
@@ -81,6 +81,9 @@ const MODES = Object.freeze(["managed", "seed", "append-if-absent"]);
 const NAME = /^[a-z][a-z0-9-]*$/;
 const MARKER = /^tankster-standards: [a-z0-9][a-z0-9 -]{1,38}[a-z0-9]$/;
 const TABLE = /^[A-Za-z0-9_-]+(\.[A-Za-z0-9_-]+)*$/;
+const SECTION = /^[A-Za-z0-9_.:-]+\*?$/;
+// The checks a repository's own members must pass after a block is appended (see optInFindings).
+const OPT_INS = Object.freeze(["cargo-lints"]);
 const safeRel = (p) => typeof p === "string" && p !== "" && !/[\0\\]/.test(p) && !p.startsWith("/") && !/^[A-Za-z]:/.test(p) && !p.split("/").some((x) => x === "" || x === "." || x === "..");
 
 const sha256 = (buf) => createHash("sha256").update(buf).digest("hex");
@@ -168,7 +171,30 @@ function validateProfiles(manifest) {
       if (!ok) throw new UsageError(`${at}: each detect entry needs a new profile name and a dependency or files`);
       seen.add(d.name);
     }
+    // Which profile wins when several detect rules match is written down, never a side effect of list order.
+    const names = def.detect.map((d) => d.name);
+    const pr = def.profile_priority;
+    if (!Array.isArray(pr) || pr.length !== names.length || new Set(pr).size !== pr.length || !names.every((n) => pr.includes(n))) {
+      throw new UsageError(`${at}: profile_priority must list every detected profile exactly once (${names.join(", ")}), first one wins`);
+    }
   }
+}
+
+/**
+ * The absolute path of a file in the standards tree (not the template), for a source that sits under one of
+ * the directories SOURCE_ROOTS names. Throws unless the name is safe and the path stays inside the tree.
+ */
+export function standardsSource(standardsDir, rootName, source, label) {
+  if (typeof source !== "string" || source === "" || source.includes("\0") || source.includes("\\")) throw new UsageError(`${label}: invalid source`);
+  if (!Object.hasOwn(SOURCE_ROOTS, rootName) || SOURCE_ROOTS[rootName] === null) throw new UsageError(`${label}: unknown root ${JSON.stringify(rootName)}`);
+  const dirs = SOURCE_ROOTS[rootName];
+  if (!dirs.some((d) => source.startsWith(`${d}/`))) {
+    throw new UsageError(`${label}: a standards-root source must sit under ${dirs.map((d) => `${d}/`).join(" or ")}`);
+  }
+  const base = realpathSync(resolve(standardsDir));
+  const abs = resolve(base, source);
+  if (!abs.startsWith(base + sep) || source.split("/").includes("..")) throw new UsageError(`${label}: source escapes the ${rootName} tree`);
+  return abs;
 }
 
 /** Reads and fully validates the manifest and every source it names. Nothing is written. */
@@ -189,14 +215,15 @@ export function loadStandards(standardsDir) {
       throw new UsageError(`manifest.json: ${f.path}: invalid source`);
     }
     if (!Object.hasOwn(SOURCE_ROOTS, rootName)) throw new UsageError(`manifest.json: ${f.path}: unknown root ${JSON.stringify(rootName)}`);
-    const dirs = SOURCE_ROOTS[rootName];
-    if (dirs && !dirs.some((d) => source.startsWith(`${d}/`))) {
-      throw new UsageError(`manifest.json: ${f.path}: a standards-root source must sit under ${dirs.map((d) => `${d}/`).join(" or ")}`);
-    }
     roots[rootName] ??= realpathSync(root);
     const base = roots[rootName];
-    const abs = resolve(base, source);
-    if (!abs.startsWith(base + sep) || source.split("/").includes("..")) throw new UsageError(`manifest.json: ${f.path}: source escapes the ${rootName} tree`);
+    const abs = SOURCE_ROOTS[rootName] === null
+      ? (() => {
+        const a = resolve(base, source);
+        if (!a.startsWith(base + sep) || source.split("/").includes("..")) throw new UsageError(`manifest.json: ${f.path}: source escapes the ${rootName} tree`);
+        return a;
+      })()
+      : standardsSource(root, rootName, source, `manifest.json: ${f.path}`);
     let real;
     try {
       if (lstatSync(abs).isSymbolicLink()) throw new Error("symlink");
@@ -255,8 +282,15 @@ export function loadStandards(standardsDir) {
       if (f.conflict_files !== undefined && !(Array.isArray(f.conflict_files) && f.conflict_files.every(safeRel))) {
         throw new UsageError(`manifest.json: ${f.path}: conflict_files must list relative paths inside the repository`);
       }
-    } else if (["marker", "create", "conflict_tables", "conflict_files"].some((k) => f[k] !== undefined)) {
-      throw new UsageError(`manifest.json: ${f.path}: marker, create and conflict fields belong to append-if-absent entries only`);
+      if (f.conflict_sections !== undefined && !(isObj(f.conflict_sections) && Object.entries(f.conflict_sections).every(([file, names]) =>
+        safeRel(file) && Array.isArray(names) && names.length > 0 && names.every((n) => typeof n === "string" && SECTION.test(n))))) {
+        throw new UsageError(`manifest.json: ${f.path}: conflict_sections must map a relative file to a list of INI section names (a trailing * matches a prefix)`);
+      }
+      if (f.opt_in !== undefined && !OPT_INS.includes(f.opt_in)) {
+        throw new UsageError(`manifest.json: ${f.path}: opt_in must be one of ${OPT_INS.join(", ")}`);
+      }
+    } else if (["marker", "create", "conflict_tables", "conflict_files", "conflict_sections", "opt_in"].some((k) => f[k] !== undefined)) {
+      throw new UsageError(`manifest.json: ${f.path}: marker, create, conflict and opt_in fields belong to append-if-absent entries only`);
     }
 
     const rootName = f.root ?? "template";
@@ -267,7 +301,8 @@ export function loadStandards(standardsDir) {
       path: f.path, root: rootName, mode: f.mode, languages: langs,
       profiles: f.profiles ?? null, variants,
       marker: f.marker, create: f.create === true,
-      conflictTables: f.conflict_tables ?? [], conflictFiles: f.conflict_files ?? [],
+      conflictTables: f.conflict_tables ?? [], conflictFiles: f.conflict_files ?? [], conflictSections: f.conflict_sections ?? {},
+      optIn: f.opt_in ?? null,
     };
   });
   return { manifest, entries };
@@ -288,8 +323,8 @@ const dependenciesOf = (targetRoot) => {
 };
 
 /**
- * The profile of each language: the --profile choice, else the first detect rule that matches the repo,
- * else the one the lock remembers, else the language's default.
+ * The profile of each language: the --profile choice, else the first profile in the manifest's profile_priority
+ * whose detect rule matches the repo, else the one the lock remembers, else the language's default.
  */
 function resolveProfiles(manifest, order, targetRoot, remembered, override) {
   const out = {};
@@ -301,85 +336,469 @@ function resolveProfiles(manifest, order, targetRoot, remembered, override) {
       out[lang] = override;
       continue;
     }
-    const hit = def.detect.find((d) =>
+    const matches = (d) =>
       (d.dependency !== undefined && dependenciesOf(targetRoot).some((deps) => Object.hasOwn(deps, d.dependency)))
-      || (d.files ?? []).some((f) => existsSync(join(targetRoot, f))));
+      || (d.files ?? []).some((f) => existsSync(join(targetRoot, f)));
+    const hit = def.profile_priority.map((name) => def.detect.find((d) => d.name === name)).find(matches);
     out[lang] = hit?.name ?? (names.includes(remembered[lang]) ? remembered[lang] : def.default);
   }
   return out;
 }
 
 // ---- append-if-absent ------------------------------------------------------------------------------
-const splitKey = (text) => {
-  const parts = [];
-  let cur = "";
-  let quote = null;
-  for (const ch of text) {
-    if (quote) {
-      if (ch === quote) quote = null;
-      else cur += ch;
-    } else if (ch === '"' || ch === "'") quote = ch;
-    else if (ch === ".") {
-      parts.push(cur.trim());
-      cur = "";
-    } else cur += ch;
-  }
-  parts.push(cur.trim());
-  return parts;
-};
-const KEY = String.raw`(?:"[^"]*"|'[^']*'|[A-Za-z0-9_-]+)`;
-const KEY_LINE = new RegExp(String.raw`^(${KEY}(?:\s*\.\s*${KEY})*)\s*=\s*(.*)$`);
+// A conservative TOML reader. It parses structure only (tables, keys, value shapes), never the values, and
+// stops with `uncertain` the moment something does not look like TOML, so a file it cannot read is never
+// appended to. It sees dotted and quoted keys (with escapes), inline tables, arrays, and all four string forms.
+const NUL = "\u0000";
+const SCAN_STOP = Symbol("scan-stop");
+const ESCAPES = { b: "\b", t: "\t", n: "\n", f: "\f", r: "\r", e: "\u001b", '"': '"', "\\": "\\" };
 
-/** Every dotted table and key path a TOML text defines (a line scanner: no values are parsed). */
-export function tomlPaths(text) {
-  const seen = new Set();
-  let table = [];
-  let multi = null;
-  for (const raw of text.split(/\r?\n/)) {
-    if (multi) {
-      if (raw.includes(multi)) multi = null;
-      continue;
+/**
+ * What a TOML text defines: `paths` (dotted names of every table and key, as before), `headers`, `keys`,
+ * `values` (a key's value shape, by NUL-joined path), `implicit` (tables made by dotted keys), `spans`
+ * (the insides of multi-line strings: text there is never structure), and `uncertain`.
+ */
+export function scanToml(text) {
+  const s = text.replace(/^\uFEFF/, "");
+  const n = s.length;
+  const out = { paths: new Set(), headers: [], keys: [], values: new Map(), implicit: new Set(), spans: [], uncertain: false, offset: text.length - s.length };
+  const arrayHeaders = new Set();
+  let i = 0;
+  const stop = () => {
+    throw SCAN_STOP;
+  };
+  const blank = () => {
+    while (i < n && (s[i] === " " || s[i] === "\t" || s[i] === "\r")) i++;
+  };
+  const gap = () => {
+    for (;;) {
+      blank();
+      if (s[i] === "\n") i++;
+      else if (s[i] === "#") while (i < n && s[i] !== "\n") i++;
+      else return;
     }
-    const line = raw.trim();
-    if (line === "" || line.startsWith("#")) continue;
-    const header = /^\[\[?(.+?)\]\]?\s*(?:#.*)?$/.exec(line);
-    if (header) {
-      table = splitKey(header[1]);
-      seen.add(table.join("."));
-      continue;
+  };
+  const endOfLine = () => {
+    blank();
+    if (s[i] === "#") while (i < n && s[i] !== "\n") i++;
+    if (i < n && s[i] !== "\n") stop();
+  };
+  const unicode = (len) => {
+    const hex = s.slice(i, i + len);
+    if (hex.length !== len || !/^[0-9a-fA-F]+$/.test(hex)) stop();
+    i += len;
+    try {
+      return String.fromCodePoint(parseInt(hex, 16));
+    } catch {
+      return stop();
     }
-    const key = KEY_LINE.exec(line);
-    if (!key) continue;
-    seen.add([...table, ...splitKey(key[1])].join("."));
-    const value = key[2].trim();
-    for (const delim of ['"""', "'''"]) if (value.startsWith(delim) && !value.slice(3).includes(delim)) multi = delim;
+  };
+  const escape = () => {
+    const c = s[i++];
+    if (c === "u") return unicode(4);
+    if (c === "U") return unicode(8);
+    if (c === "x") return unicode(2);
+    if (Object.hasOwn(ESCAPES, c)) return ESCAPES[c];
+    return stop();
+  };
+  /** A string starting at i (quote included): its decoded text. A multi-line string records its span. */
+  const string = () => {
+    const q = s[i];
+    const multi = s.startsWith(q.repeat(3), i);
+    let res = "";
+    if (!multi) {
+      i++;
+      for (;;) {
+        if (i >= n || s[i] === "\n") stop();
+        const c = s[i++];
+        if (c === q) return res;
+        res += q === '"' && c === "\\" ? escape() : c;
+      }
+    }
+    i += 3;
+    if (s[i] === "\r" && s[i + 1] === "\n") i += 2;
+    else if (s[i] === "\n") i++;
+    const from = i;
+    for (;;) {
+      if (i >= n) stop();
+      if (s.startsWith(q.repeat(3), i)) {
+        let run = 3;
+        while (s[i + run] === q) run++;
+        if (run > 5) stop();
+        out.spans.push([from + out.offset, i + out.offset + (run - 3)]);
+        res += q.repeat(run - 3);
+        i += run;
+        return res;
+      }
+      if (q === '"' && s[i] === "\\") {
+        i++;
+        if (/[ \t\r\n]/.test(s[i] ?? "")) {
+          while (i < n && /[ \t\r\n]/.test(s[i])) i++;
+        } else res += escape();
+      } else res += s[i++];
+    }
+  };
+  const part = () => {
+    if (s[i] === '"' || s[i] === "'") {
+      if (s.startsWith(s[i].repeat(3), i)) stop();
+      return string();
+    }
+    const m = /^[A-Za-z0-9_-]+/.exec(s.slice(i, i + 256));
+    if (!m) stop();
+    i += m[0].length;
+    return m[0];
+  };
+  const dotted = () => {
+    const parts = [part()];
+    for (;;) {
+      blank();
+      if (s[i] !== ".") return parts;
+      i++;
+      blank();
+      parts.push(part());
+    }
+  };
+  const record = (parts, desc, extra = {}) => {
+    const key = parts.join(NUL);
+    out.paths.add(parts.join("."));
+    out.values.set(key, desc);
+    out.keys.push({ key, parts, viaArray: parts.some((_, k) => arrayHeaders.has(parts.slice(0, k + 1).join(NUL))), ...extra });
+  };
+  let depth = 0;
+  const value = (path) => {
+    if (++depth > 64) stop();
+    try {
+      return valueAt(path);
+    } finally {
+      depth--;
+    }
+  };
+  const valueAt = (path) => {
+    blank();
+    const c = s[i];
+    if (c === '"' || c === "'") return { kind: "string", text: string() };
+    if (c === "[") {
+      i++;
+      const items = [];
+      for (;;) {
+        gap();
+        if (s[i] === "]") {
+          i++;
+          return { kind: "array", items };
+        }
+        const v = value(null);
+        items.push(v.kind === "string" ? v.text : null);
+        gap();
+        if (s[i] === ",") i++;
+        else if (s[i] !== "]") stop();
+      }
+    }
+    if (c === "{") {
+      i++;
+      for (;;) {
+        gap();
+        if (s[i] === "}") {
+          i++;
+          return { kind: "table" };
+        }
+        const parts = dotted();
+        blank();
+        if (s[i] !== "=") stop();
+        i++;
+        const full = path ? [...path, ...parts] : null;
+        const v = value(full);
+        if (full) record(full, v, { inline: true });
+        gap();
+        if (s[i] === ",") i++;
+        else if (s[i] !== "}") stop();
+      }
+    }
+    const start = i;
+    while (i < n && !",]}#\n".includes(s[i])) i++;
+    const raw = s.slice(start, i).trim();
+    if (raw === "") stop();
+    return { kind: "bare", raw };
+  };
+  try {
+    let table = [];
+    for (;;) {
+      gap();
+      if (i >= n) break;
+      if (s[i] === "[") {
+        const arr = s[i + 1] === "[";
+        i += arr ? 2 : 1;
+        blank();
+        const parts = dotted();
+        blank();
+        if (s[i] !== "]") stop();
+        i++;
+        if (arr) {
+          if (s[i] !== "]") stop();
+          i++;
+        }
+        endOfLine();
+        table = parts;
+        out.headers.push({ key: parts.join(NUL), parts, array: arr });
+        out.paths.add(parts.join("."));
+        if (arr) arrayHeaders.add(parts.join(NUL));
+        continue;
+      }
+      const parts = dotted();
+      blank();
+      if (s[i] !== "=") stop();
+      i++;
+      const full = [...table, ...parts];
+      const v = value(full);
+      for (let k = 1; k < parts.length; k++) out.implicit.add([...table, ...parts.slice(0, k)].join(NUL));
+      record(full, v);
+      endOfLine();
+    }
+  } catch (e) {
+    if (e !== SCAN_STOP) throw e;
+    out.uncertain = true;
   }
-  return seen;
+  return out;
 }
 
-const markerPattern = (marker) => new RegExp(`^# ${marker.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\s*$`, "m");
+/** Every dotted table and key path a TOML text defines (see scanToml). */
+export const tomlPaths = (text) => scanToml(text).paths;
 
-/** The state of an append-if-absent file: ok, append-pending or blocked (with the reason). */
-function appendState(e, cur, targetRoot) {
+/** Whether positions (asked in ascending order) fall inside a multi-line string: one pass over the sorted spans. */
+const spanWalker = (scan) => {
+  let k = 0;
+  return (pos) => {
+    while (k < scan.spans.length && scan.spans[k][1] <= pos) k++;
+    return k < scan.spans.length && scan.spans[k][0] <= pos;
+  };
+};
+const escapeRe = (t) => t.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+const norm = (t) => t.replace(/\r\n/g, "\n").replace(/\n*$/, "\n");
+
+/** A block's version: the first 12 hex digits of the SHA-256 of its LF-normalised body. */
+export const blockVersion = (body) => sha256(Buffer.from(norm(body))).slice(0, 12);
+
+/**
+ * The block an append-if-absent entry wrote into a file, found by its marker lines (never one inside a
+ * multi-line string): { kind: "none" }, { kind: "bad", detail }, or { kind: "block", version, intact, from, to, eol }
+ * where from..to is the whole block (start line through end line, no final newline) and `intact` says the body
+ * still hashes to the version in the start marker.
+ */
+export function findBlock(text, marker, scan = scanToml(text)) {
+  const start = new RegExp(`^# ${escapeRe(marker)}(?: v([0-9a-f]{12}))?[ \\t\\r]*$`);
+  const end = new RegExp(`^# end ${escapeRe(marker)}[ \\t\\r]*$`);
+  const starts = [];
+  const ends = [];
+  const inSpan = spanWalker(scan);
+  let off = 0;
+  for (const raw of text.split("\n")) {
+    if (!inSpan(off)) {
+      const m = start.exec(raw);
+      if (m) starts.push({ off, raw, version: m[1] ?? null });
+      else if (end.test(raw)) ends.push({ off, raw });
+    }
+    off += raw.length + 1;
+  }
+  if (starts.length === 0) return { kind: "none" };
+  const bad = (detail) => ({ kind: "bad", detail });
+  if (starts.length > 1) return bad(`the block is duplicated: its start marker appears more than once (${starts.length} times); keep one copy by hand`);
+  if (ends.length !== 1 || ends[0].off < starts[0].off) return bad("the block's end marker is missing, repeated or before its start; the block cannot be updated safely, fix it by hand");
+  const [a] = starts;
+  const [b] = ends;
+  if (a.version === null) return bad("the block's marker has no version, so it cannot be checked or updated; replace the marker by hand or remove the block");
+  const bodyStart = a.off + a.raw.length + 1;
+  const body = text.slice(bodyStart, b.off);
+  const to = b.off + b.raw.length - (b.raw.endsWith("\r") ? 1 : 0);
+  const region = text.slice(a.off, to);
+  return {
+    kind: "block", version: a.version, intact: bodyStart <= b.off && blockVersion(body) === a.version,
+    from: a.off, to, eol: region.includes("\r\n") ? "\r\n" : "\n",
+  };
+}
+
+const eolOf = (text) => (text.includes("\r\n") ? "\r\n" : "\n");
+const blockText = (marker, body, eol) => `# ${marker} v${blockVersion(body)}\n${norm(body)}# end ${marker}`.replace(/\n/g, eol);
+
+const show = (key) => key.split(NUL).join(".");
+
+/**
+ * What would be wrong with `after` (the composed file) in the area the block defines: a table or key that
+ * would be defined twice, a table that would extend a value, or a table that dotted keys already made.
+ * Returns a list of plain-words problems, empty when the file is fine.
+ */
+export function repeatProblems(after, blockBody) {
+  const frag = scanToml(blockBody);
+  if (frag.uncertain) return ["the standard's own block could not be read as TOML"];
+  const now = scanToml(after);
+  if (now.uncertain) return ["the composed file would not read as TOML"];
+  const mine = new Set([...frag.headers.map((h) => h.key), ...frag.keys.map((k) => k.key)]);
+  const near = (key) => [...mine].some((m) => m === key || m.startsWith(key + NUL) || key.startsWith(m + NUL));
+  const problems = [];
+  const count = (items) => items.reduce((m, k) => m.set(k, (m.get(k) ?? 0) + 1), new Map());
+  const tables = count(now.headers.filter((h) => !h.array).map((h) => h.key));
+  const arrays = new Set(now.headers.filter((h) => h.array).map((h) => h.key));
+  for (const [key, c] of tables) if (c > 1 && near(key)) problems.push(`table [${show(key)}] would be defined more than once (duplicate)`);
+  for (const key of tables.keys()) if (arrays.has(key) && near(key)) problems.push(`[${show(key)}] would be both a table and an array of tables`);
+  const keyCount = count(now.keys.filter((k) => !k.viaArray).map((k) => k.key));
+  for (const [key, c] of keyCount) if (c > 1 && near(key)) problems.push(`key ${show(key)} would be defined more than once (duplicate)`);
+  const assigned = new Set(now.keys.map((k) => k.key));
+  for (const key of tables.keys()) {
+    if (!near(key)) continue;
+    const parts = key.split(NUL);
+    for (let k = 1; k <= parts.length; k++) {
+      const prefix = parts.slice(0, k).join(NUL);
+      if (assigned.has(prefix)) problems.push(`${show(prefix)} is already set as a value here, so [${show(key)}] cannot extend it`);
+    }
+    if (now.implicit.has(key)) problems.push(`table [${show(key)}] is already made by dotted keys, so a [${show(key)}] header would repeat it (duplicate)`);
+  }
+  return [...new Set(problems)];
+}
+
+/** Section names in an INI file (a header sits at the start of a line; comments and indented text are not). */
+const iniSections = (text) => [...text.matchAll(/^\[([^\]\r\n]+)\][ \t\r]*$/gm)].map((m) => m[1].trim());
+const sectionHit = (name, pattern) => (pattern.endsWith("*") ? name.startsWith(pattern.slice(0, -1)) : name === pattern);
+
+/** The conflicting config files and sections of a repo: strings for the blocked detail. */
+function shadowing(e, targetRoot) {
+  const out = e.conflictFiles.filter((f) => existsSync(join(targetRoot, f))).map((f) => `has ${f}, which would shadow it`);
+  for (const [file, patterns] of Object.entries(e.conflictSections)) {
+    const abs = join(targetRoot, file);
+    let st;
+    try {
+      st = lstatSync(abs);
+    } catch {
+      continue;
+    }
+    if (!st.isFile()) {
+      if (st.isSymbolicLink()) out.push(`has ${file}, a symlink that was not read (it may shadow the block)`);
+      continue;
+    }
+    const hit = iniSections(readFileSync(abs, "utf8")).filter((name) => patterns.some((p) => sectionHit(name, p)));
+    if (hit.length) out.push(`has ${file} with [${[...new Set(hit)].join("], [")}], which would shadow it`);
+  }
+  return out;
+}
+
+/**
+ * The state of an append-if-absent file: ok, append-pending, append-outdated or blocked (with the reason),
+ * plus the bytes to write for the two pending states. Nothing is written here.
+ */
+function appendState(e, content, cur, targetRoot) {
   if (cur === null && !e.create) return { state: "blocked", detail: `${e.path} does not exist; create it first, then run the sync again` };
   const text = cur === null ? "" : cur.toString("utf8");
-  if (markerPattern(e.marker).test(text)) return { state: "ok" };
-  const paths = tomlPaths(text);
-  const tables = e.conflictTables.filter((t) => [...paths].some((p) => p === t || p.startsWith(`${t}.`)));
-  const files = e.conflictFiles.filter((f) => existsSync(join(targetRoot, f)));
-  if (tables.length || files.length) {
-    const why = [tables.length ? `already defines ${tables.join(", ")}` : null, files.length ? `has ${files.join(", ")}, which would shadow it` : null].filter(Boolean);
-    return { state: "blocked", detail: `${why.join(" and ")}; merge the standard's block by hand (it is never edited over)` };
+  const body = content.toString("utf8");
+  const scan = scanToml(text);
+  const found = findBlock(text, e.marker, scan);
+  const blocked = (detail) => ({ state: "blocked", detail });
+  const version = blockVersion(body);
+  const guard = (after) => {
+    const problems = repeatProblems(after, body);
+    return problems.length ? blocked(`not written: ${problems.slice(0, 3).join("; ")}; merge the standard's block by hand (it is never edited over)`) : null;
+  };
+  if (found.kind === "bad") return blocked(found.detail);
+  if (found.kind === "block") {
+    if (scan.uncertain) return blocked("the file could not be read as TOML, so the block cannot be checked safely; fix the file by hand");
+    if (!found.intact) return blocked(`the block was edited or emptied after it was written (its text no longer matches the version v${found.version} in its marker); restore it or remove it, the sync never rewrites an edited block`);
+    if (found.version === version) return { state: "ok" };
+    const after = text.slice(0, found.from) + blockText(e.marker, body, found.eol) + text.slice(found.to);
+    return guard(after) ?? { state: "append-outdated", detail: `block v${found.version} is replaced by v${version}; nothing outside the markers changes`, data: Buffer.from(after) };
   }
-  return { state: "append-pending" };
+  if (scan.uncertain) return blocked("the file could not be read as TOML (a line the scanner does not understand), so nothing is appended; fix the file or merge the block by hand");
+  const paths = scan.paths;
+  const tables = e.conflictTables.filter((t) => [...paths].some((p) => p === t || p.startsWith(`${t}.`)));
+  const files = shadowing(e, targetRoot);
+  if (tables.length || files.length) {
+    const why = [tables.length ? `already defines ${tables.join(", ")}` : null, ...files].filter(Boolean);
+    return blocked(`${why.join(" and ")}; merge the standard's block by hand (it is never edited over)`);
+  }
+  const data = appendBlock(e, body, cur);
+  return guard(data.toString("utf8")) ?? { state: "append-pending", data };
 }
 
 /** The file's bytes plus the block: the existing bytes are never touched. */
-function appendBlock(e, content, cur) {
+function appendBlock(e, body, cur) {
   const existing = cur ?? Buffer.alloc(0);
-  const body = content.toString("utf8").replace(/\r\n/g, "\n").replace(/\n*$/, "\n");
-  const gap = existing.length === 0 ? "" : existing.at(-1) === 0x0a ? "\n" : "\n\n";
-  return Buffer.concat([existing, Buffer.from(`${gap}# ${e.marker}\n${body}# end ${e.marker}\n`)]);
+  const eol = eolOf(existing.toString("utf8"));
+  const gap = existing.length === 0 ? "" : existing.at(-1) === 0x0a ? eol : eol + eol;
+  return Buffer.concat([existing, Buffer.from(`${gap}${blockText(e.marker, body, eol)}${eol}`)]);
+}
+
+// ---- what a repo's own members must still do after a block is in ------------------------------------------------------
+const lstatOrNull = (p) => {
+  try {
+    return lstatSync(p);
+  } catch {
+    return null;
+  }
+};
+
+/** Directory names a workspace member pattern names under the root: a plain path, or one with whole-segment `*`. */
+function expandMembers(root, pattern) {
+  if (!safeRel(pattern)) return null;
+  let dirs = [""];
+  for (const seg of pattern.split("/")) {
+    if (seg === "*") {
+      dirs = dirs.flatMap((d) => {
+        const st = lstatOrNull(join(root, d));
+        if (!st?.isDirectory()) return [];
+        return readdirSync(join(root, d), { withFileTypes: true }).filter((x) => x.isDirectory()).map((x) => (d ? `${d}/${x.name}` : x.name)).sort();
+      });
+    } else if (/[*?[\]{}]/.test(seg)) return null;
+    else dirs = dirs.map((d) => (d ? `${d}/${seg}` : seg));
+  }
+  return dirs;
+}
+
+const optedIn = (file) => {
+  const scan = scanToml(readFileSync(file, "utf8"));
+  const v = scan.values.get(["lints", "workspace"].join(NUL));
+  return !scan.uncertain && v?.kind === "bare" && v.raw === "true";
+};
+
+/**
+ * Warnings about members that have not opted in to the workspace lints a block defines: the lints apply to a
+ * crate only when its own manifest says `[lints] workspace = true`. Read-only; the result never changes an exit code.
+ */
+function optInFindings(targetRoot, e) {
+  if (e.optIn !== "cargo-lints") return [];
+  const rootFile = join(targetRoot, e.path);
+  const st = lstatOrNull(rootFile);
+  if (!st?.isFile()) return [];
+  const text = readFileSync(rootFile, "utf8");
+  const scan = scanToml(text);
+  if (scan.uncertain || findBlock(text, e.marker, scan).kind !== "block") return [];
+  const list = (key) => scan.values.get(["workspace", key].join(NUL))?.items?.filter((x) => typeof x === "string") ?? [];
+  const hasPackage = scan.paths.has("package");
+  const unchecked = [];
+  const expand = (patterns) => patterns.flatMap((p) => {
+    const dirs = expandMembers(targetRoot, p);
+    if (dirs === null) unchecked.push(p);
+    return dirs ?? [];
+  });
+  const excluded = new Set(expand(list("exclude")));
+  const members = [...new Set([...(hasPackage ? ["."] : []), ...expand(list("members"))])].filter((m) => !excluded.has(m)).sort();
+  const missing = members.filter((m) => {
+    const file = join(targetRoot, m === "." ? "" : m, "Cargo.toml");
+    const fst = lstatOrNull(file);
+    if (m !== "." && !fst?.isFile()) return false;
+    if (m !== ".") {
+      for (const seg of m.split("/")) if (lstatOrNull(join(targetRoot, seg))?.isSymbolicLink()) return false;
+    }
+    return fst?.isFile() === true && !optedIn(file);
+  });
+  const findings = [];
+  if (missing.length) {
+    findings.push({
+      path: e.path, code: "lints-not-opted-in", severity: "warning", members: missing,
+      message: `${missing.length} member${missing.length === 1 ? "" : "s"} did not opt in to the workspace lints: add [lints] workspace = true to ${missing.join(", ")}`,
+    });
+  }
+  if (unchecked.length) {
+    findings.push({
+      path: e.path, code: "lints-opt-in-unchecked", severity: "warning", patterns: unchecked,
+      message: `member patterns this tool cannot expand were not checked: ${unchecked.join(", ")}`,
+    });
+  }
+  return findings;
 }
 
 /** Throws if `rel` or any directory above it inside the target is a symlink. */
@@ -482,7 +901,8 @@ export function plan({ standardsDir, targetDir, langs, keepLocal = false, profil
     const L = lock.files[e.path] ?? null;
     let state;
     let detail;
-    if (e.mode === "append-if-absent") ({ state, detail } = appendState(e, cur, targetRoot));
+    let data;
+    if (e.mode === "append-if-absent") ({ state, detail, data } = appendState(e, v.content, cur, targetRoot));
     else if (e.mode === "seed") state = C === null ? "seed-missing" : "seed-present";
     else if (C === null) state = "missing";
     else if (C === v.hash) state = "ok";
@@ -490,10 +910,26 @@ export function plan({ standardsDir, targetDir, langs, keepLocal = false, profil
     else if (L === C) state = "outdated";
     else if (L === v.hash) state = "locally-edited";
     else state = "diverged";
-    files.push({ path: e.path, mode: e.mode, state, detail, source: v.source, hash: v.hash, entry: e, content: v.content });
+    files.push({ path: e.path, mode: e.mode, state, detail, source: v.source, hash: v.hash, entry: e, content: v.content, data });
+  }
+  // A managed file that only other profiles of the language get: if this repo has one (it was shipped, or the lock
+  // says it was), it is reported as orphaned and left where it is. The sync never deletes.
+  const orphaned = new Set();
+  for (const e of entries) {
+    if (rank(e) === Infinity || !e.profiles || e.mode !== "managed" || chosen.has(e.path) || orphaned.has(e.path)) continue;
+    assertNoSymlinks(targetRoot, e.path);
+    const abs = join(targetRoot, e.path);
+    if (!existsSync(abs)) continue;
+    const ours = lock.files[e.path] !== undefined || [...e.variants.values()].some((v) => v.hash === sha256(readFileSync(abs)));
+    if (!ours) continue;
+    orphaned.add(e.path);
+    files.push({
+      path: e.path, mode: "managed", state: "orphaned", source: null, hash: null, entry: null,
+      detail: `managed only for the ${e.profiles.join(", ")} profile${e.profiles.length > 1 ? "s" : ""}, and this repository is ${profiles[e.languages[0]]}; kept as it is (never deleted), remove it by hand if it is not wanted`,
+    });
   }
   for (const path of Object.keys(lock.files)) {
-    if (!chosen.has(path)) {
+    if (!chosen.has(path) && !orphaned.has(path)) {
       assertNoSymlinks(targetRoot, path);
       files.push({ path, mode: "managed", state: "orphan", source: null, hash: null, entry: null });
     }
@@ -502,7 +938,7 @@ export function plan({ standardsDir, targetDir, langs, keepLocal = false, profil
   const skipped = (f) => f.state === "blocked" || (keepLocal && (f.state === "locally-edited" || f.state === "diverged"));
   const lockFiles = {};
   for (const f of files) {
-    if (f.mode !== "managed" || f.state === "orphan") continue;
+    if (f.mode !== "managed" || f.state === "orphan" || f.state === "orphaned") continue;
     if (f.state === "blocked") continue;
     if (skipped(f)) {
       if (lock.files[f.path]) lockFiles[f.path] = lock.files[f.path];
@@ -522,15 +958,20 @@ export function plan({ standardsDir, targetDir, langs, keepLocal = false, profil
     state: !lock.exists ? "missing" : lock.text === lockText ? "ok" : "outdated", lockText, entry: null,
   });
   files.sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
-  const drift = files.some((f) => !["ok", "seed-present"].includes(f.state));
+  const drift = files.some((f) => !["ok", "seed-present", "orphaned"].includes(f.state));
   return { targetRoot, standardsVersion: manifest.standards_version, languages: order, profiles, files, drift, skipped };
 }
 
+// A new file is 0644. A file that exists keeps the permission bits it has (the exec bit of a script, a
+// stricter mode), because the sync replaces content, not ownership of how the repo set the file up.
 function atomicWrite(abs, data) {
   mkdirSync(dirname(abs), { recursive: true });
   const tmp = `${abs}.tmp-${process.pid}`;
+  const st = lstatSync(abs, { throwIfNoEntry: false });
+  const mode = st?.isFile() ? st.mode & 0o777 : 0o644;
   try {
-    writeFileSync(tmp, data, { mode: 0o644, flag: "wx" });
+    writeFileSync(tmp, data, { mode, flag: "wx" });
+    chmodSync(tmp, mode);
     renameSync(tmp, abs);
   } catch (e) {
     try { unlinkSync(tmp); } catch { /* nothing to clean */ }
@@ -551,7 +992,10 @@ export function apply(p) {
       assertNoSymlinks(p.targetRoot, f.path);
       const abs = join(p.targetRoot, f.path);
       const cur = existsSync(abs) ? readFileSync(abs) : null;
-      if (f.state === "append-pending" && appendState(f.entry, cur, p.targetRoot).state === "append-pending") data = appendBlock(f.entry, f.content, cur);
+      if (f.state === "append-pending" || f.state === "append-outdated") {
+        const now = appendState(f.entry, f.content, cur, p.targetRoot);
+        if (now.state === f.state) data = now.data;
+      }
     } else if (["missing", "outdated", "locally-edited", "diverged"].includes(f.state) && !p.skipped(f)) {
       data = f.content;
     }
@@ -562,6 +1006,19 @@ export function apply(p) {
     changed.push(f.path);
   }
   return changed;
+}
+
+const OPT_IN_NOTE = "the workspace lints apply only to members that opt in: add [lints] workspace = true to each member's Cargo.toml";
+
+/** Warnings about what a repo must still do after a block is in (never drift, never an exit code). Read-only. */
+export function findingsOf(p) {
+  return p.files.filter((f) => f.entry?.optIn).flatMap((f) => optInFindings(p.targetRoot, f.entry));
+}
+
+/** One note per block this run appended for the first time, for entries whose block needs a step from the repo. */
+export function notesOf(p, changed) {
+  return p.files.filter((f) => f.state === "append-pending" && f.entry?.optIn === "cargo-lints" && changed.includes(f.path))
+    .map((f) => ({ path: f.path, code: "members-must-opt-in", message: OPT_IN_NOTE }));
 }
 
 function parseArgs(argv) {
@@ -592,6 +1049,8 @@ export function main(argv, out = process.stdout) {
   const standardsDir = o.standards ?? join(dirname(fileURLToPath(import.meta.url)), "..");
   const p = plan({ standardsDir, targetDir: o.target, langs: o.lang, keepLocal: o.keepLocal, profile: o.profile });
   const changed = o.mode === "write" ? apply(p) : [];
+  const findings = findingsOf(p);
+  const notes = notesOf(p, changed);
   const report = {
     mode: o.mode,
     standards_version: p.standardsVersion,
@@ -599,6 +1058,8 @@ export function main(argv, out = process.stdout) {
     profiles: p.profiles,
     drift: p.drift,
     changed,
+    notes,
+    findings,
     files: p.files.map(({ path, mode, state, source, detail }) => ({ path, mode, state, source, ...(detail ? { detail } : {}) })),
   };
   if (o.json) out.write(JSON.stringify(report, null, 2) + "\n");
@@ -607,6 +1068,8 @@ export function main(argv, out = process.stdout) {
     const profs = Object.entries(p.profiles).map(([l, n]) => `${l}=${n}`).join(", ");
     out.write(`standards ${p.standardsVersion}  languages: ${p.languages.join(", ") || "none"}${profs ? `  profiles: ${profs}` : ""}  mode: ${o.mode}\n`);
     for (const f of report.files) out.write(`  ${f.path.padEnd(w)}  ${f.state}${changed.includes(f.path) ? "  (written)" : ""}${f.detail ? `  (${f.detail})` : ""}\n`);
+    for (const n of notes) out.write(`note: ${n.code} ${n.path}: ${n.message}\n`);
+    for (const f of findings) out.write(`warning: ${f.code} ${f.path}: ${f.message}\n`);
     out.write(p.drift ? "drift: yes\n" : "drift: none\n");
   }
   return o.mode === "check" && p.drift ? 1 : 0;
