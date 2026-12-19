@@ -8,29 +8,26 @@ on your own machine, so a pass locally is a pass in CI.
 
 ## The numbers
 
-Owner decisions, in `standards/pr-policy/limits.json`:
-
-| Rule | Default |
-| --- | --- |
-| Pull request size | at most 400 changed lines (added plus removed). Lockfiles, generated files and vendored files do not count (`dist/` and `build/` only at the repository root, so source under `src/build/` is counted) |
-| Branch age | at most 2 days since the first commit on the branch (author date, so a rebase does not reset it) |
-| Tests with change | a change to source code changes a test file |
-| Coverage | never below the repo's floor, and never below the base. The floor only ever goes up |
-| Test first | a weak signal only: tests committed before or with the source |
+Every number, label name, exclude list and exempt author lives in
+`standards/pr-policy/limits.json`, and nowhere else. This page deliberately
+repeats none of them: read the file. A repository tunes them in
+`.github/pr-policy.json` (below). The checks are size, branch age, tests with
+change, a coverage ratchet and a weak test-first signal; the script's docstring
+in `standards/pr-policy/pr_policy.py` defines each one.
 
 ## Lanes: advisory until CI minutes return
 
-CI minutes are unavailable until 1 January, so every check ships dark.
+CI minutes are unavailable for now, so every check ships dark.
 
 | Lane | Behaviour |
 | --- | --- |
 | `off` (default) | Nothing runs. The job is skipped before it takes a runner, so it costs no minutes |
 | `advisory` | Reports every finding as a warning and always exits 0 |
-| `enforce` | Exits 1 on a violation, 2 if the checks could not run. Test-first findings never fail, in any lane |
+| `enforce` | Exits non-zero on a violation, with a different code if the checks could not run (the script's docstring lists them). Test-first findings never fail, in any lane |
 
 The lane is the stricter of the workflow's `lane` input and the org variable
 `CI_QUALITY_LANE`. Anything else, including an empty or unreadable value, means
-`off`. To switch the whole org to advisory on 1 January, set the variable; no
+`off`. To switch the whole org on when minutes return, set the variable; no
 repository changes. To enforce one repository, pass `lane: enforce` from its
 caller. Until minutes return, run the same script locally:
 
@@ -42,18 +39,17 @@ A repository tunes the numbers in `.github/pr-policy.json`. That file is read
 from the **base** commit, so a pull request cannot loosen the bar it is judged
 by, and lowering `coverage_floor` is itself a violation.
 
-```json
-{ "max_changed_lines": 400, "coverage_floor": 82.5, "extra_exclude": ["src/schema/*.sql"] }
-```
+The keys it accepts are the ones in `limits.json` (the script rejects unknown
+ones).
 
 ## The rules, and what enforces each
 
 | Practice | Rule | Enforced by |
 | --- | --- | --- |
-| **Short-lived branches** | A branch lives at most 2 days. Merge small and often | `branch-age`: oldest commit on the branch against the base |
+| **Short-lived branches** | Branches are short-lived (limit in `limits.json`). Merge small and often | `branch-age`: oldest commit on the branch against the base |
 | **No long-lived branches** | The only long-lived branches are `main` and, where a repo documents it, `develop`. Anything else is merged or deleted | `branch-age` on every branch. No branch is exempt by name, because the branch name is chosen by whoever opens the pull request. The nightly branch prune and "Automatically delete head branches" clean up after merge |
-| **Small pull requests** | At most 400 changed lines. One thing per pull request | `size`. Waived by the `size/override` label, and exempt for Renovate and the standards sync bot |
-| **Tests with change** | If source changes, a test changes in the same pull request | `tests-with-change`. Rust inline `#[cfg(test)]` or `#[test]` additions count. Waived by the `no-test-needed` label or a body line `no-test-needed: <reason>` |
+| **Small pull requests** | Keep pull requests small (limit in `limits.json`). One thing per pull request | `size`. Waivable with a label and a reason (see Waivers); some bot authors are exempt (list in `limits.json`) |
+| **Tests with change** | If source changes, a test changes in the same pull request | `tests-with-change`. Rust inline `#[cfg(test)]` or `#[test]` additions count. Waivable with a label and a reason (see Waivers); the body-line waiver counts in the advisory lane only |
 | **Red, green, refactor** | Write the failing test first, make it pass, then clean up | `tdd-evidence`, a note only: it flags a branch whose tests all arrive after the source. The real practice is a reviewer's judgement |
 | **Coverage ratchet** | Coverage never goes down. Raise the floor whenever you are above it | `coverage`: measured against the floor and the base. `pr_policy.py ratchet --coverage N` raises the floor and refuses to lower it |
 | **Continuous integration** | `main` is always releasable. A pull request merges only on a green gate | The required `ci-gate` status (already in use) |
@@ -98,6 +94,35 @@ rules. The docs disagree about which plan includes them. Test with
 the job is skipped, so listing it as required changes nothing until the lane is
 on.
 
+## Waivers
+
+The waiver labels, the reason line's prefix, its minimum length and the
+placeholder words it rejects are all in `standards/pr-policy/limits.json`. In
+the enforce lane a waiver label counts only if the pull request body also has a
+usable reason line in that format. The reason is printed in the run output and
+the step summary, stripped of control characters. A label without a usable
+reason does not waive: the check fails as if the label were absent. The older
+body-line waiver (its prefix is `waive_body_prefix` in the same file) is ignored
+in enforce; in the advisory lane it still waives, with its reason printed, and a
+label without a reason waives with a note saying enforce would not.
+
+The caller must subscribe to `labeled`, `unlabeled` and `edited` as well as the
+defaults, so a waiver added (or removed) after the first run re-evaluates:
+
+```yaml
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review, labeled, unlabeled, edited]
+```
+
+**Without a second person the waiver is an audit trail, not a control.** The
+organisation has one human, so a "someone other than the author" rule cannot
+apply: whoever opens the pull request, an agent or the owner, can add the label
+and the reason. What the reason line buys is a recorded, visible justification
+in every run. What makes the check itself mandatory is a required-workflow
+ruleset that lists `pr-policy`; without one, the check can simply be skipped or
+ignored.
+
 ## What the checks do not do
 
 - They do not run your tests or measure coverage. A caller passes the measured
@@ -106,7 +131,7 @@ on.
 - They do not read the changes' meaning. Test-first and "one thing per pull
   request" stay with the reviewer.
 - A pull request's labels and body can waive `size` and `tests-with-change`.
-  That is deliberate and visible: every waiver is printed in the run.
+  That is deliberate and visible: every waiver is printed in the run. See Waivers.
 - They never execute repository code. The workflow reads git data only, passes
   every pull request field through the environment, and prints nothing from
   that text without stripping control characters.

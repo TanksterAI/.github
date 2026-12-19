@@ -70,6 +70,8 @@ CONFIG_TYPES = {
 }
 
 
+
+
 class PolicyError(Exception):
     pass
 
@@ -82,6 +84,28 @@ def clean(text: object, limit: int = 80) -> str:
     """Printable, single-line, short: safe to put in a log or a workflow command."""
     s = re.sub(r"[^\x20-\x7e]", "?", str(text))
     return s if len(s) <= limit else s[: limit - 1] + "…"
+
+
+def waiver_reason(body: str, prefix: str, min_chars: int, placeholders: set[str]) -> tuple[str | None, str]:
+    """The first usable `waiver-reason: <text>` line of a pull request body, or (None, why not).
+    Usable: at least min_chars non-space characters, and not a template placeholder
+    (`<reason>`, `TODO`, ...). The text is data; callers print it only through clean()."""
+    problem = "no waiver-reason line"
+    for line in body.splitlines():
+        s = line.strip()
+        if not s.lower().startswith(prefix.lower()):
+            continue
+        text = clean(s[len(prefix):].strip(), 300)
+        bare = re.sub(r"[^a-z/]", "", text.lower())
+        if not text:
+            problem = "the waiver-reason line is empty"
+        elif re.fullmatch(r"<[^<>]*>", text) or bare in placeholders:
+            problem = "the waiver-reason line is a placeholder"
+        elif len(re.sub(r"\s", "", text)) < min_chars:
+            problem = f"the waiver-reason line is under {min_chars} characters"
+        else:
+            return text, ""
+    return None, problem
 
 
 def glob_re(pattern: str) -> re.Pattern:
@@ -292,17 +316,38 @@ def run_checks(ctx: dict) -> Findings:
         f.skip("all", exempt_why)
         return f
 
+    lane = ctx.get("lane", "enforce")
+    for key in ("waiver_reason_prefix", "min_waiver_reason_chars", "placeholder_reasons"):
+        if key not in cfg:
+            raise PolicyError(f"limits file is missing {key}")
+    reason_prefix = str(cfg["waiver_reason_prefix"])
+    reason, reason_problem = waiver_reason(ctx["body"], reason_prefix, int(cfg["min_waiver_reason_chars"]),
+                                           {str(w).lower() for w in cfg["placeholder_reasons"]})
+
     def waived(rule: str) -> bool:
         label = waive_labels.get(rule)
         if label and label.lower() in labels:
-            f.waive(rule, f"label {label}")
+            if reason:
+                f.waive(rule, f"label {label}; reason: {clean(reason, 200)}")
+                return True
+            if lane == "enforce":
+                f.note(rule, f"the {label} label needs a reason line in the pull request body "
+                                  f"(`{reason_prefix} <why>`): {reason_problem}. The waiver does not count")
+                return False
+            f.note(rule, f"the {label} label has no usable reason ({reason_problem}); it counts in the advisory "
+                         f"lane only and would not count in enforce")
+            f.waive(rule, f"label {label}; no usable reason")
             return True
         prefix = cfg.get("waive_body_prefix", "")
         if rule == "tests-with-change" and prefix:
             for line in ctx["body"].splitlines():
                 s = line.strip()
                 if s.lower().startswith(prefix.lower()) and s[len(prefix):].strip():
-                    f.waive(rule, "body line with a reason")
+                    if lane == "enforce":
+                        f.note(rule, f"a `{prefix}` body line is ignored in enforce; use the label plus "
+                                     f"`{reason_prefix}`")
+                        return False
+                    f.waive(rule, f"body line (advisory only); reason: {clean(s[len(prefix):].strip(), 200)}")
                     return True
         return False
 
@@ -345,7 +390,7 @@ def run_checks(ctx: dict) -> Findings:
         shown = ", ".join(clean(p, 60) for p in sources[:5]) + (", …" if len(sources) > 5 else "")
         f.violation("tests-with-change", f"source changed without a test change: {shown}. Add or update a test, "
                                          f"or add the {waive_labels.get('tests-with-change', 'no-test-needed')} label "
-                                         f"with a reason")
+                                         f"and a `{reason_prefix} <why>` line to the body")
 
     # coverage
     floor = cfg.get("coverage_floor")
@@ -539,6 +584,7 @@ def main(argv: list[str] | None = None) -> int:
             "base": base, "head": head, "limits": load_limits(args.limits),
             "head_ref": args.head_ref if args.head_ref is not None else env.get("PR_HEAD_REF", ""),
             "author": args.author if args.author is not None else env.get("PR_AUTHOR", ""),
+            "lane": effective,
             "labels": parse_labels(args.labels if args.labels is not None else env.get("PR_LABELS")),
             "body": body, "now": float(args.now) if args.now else time.time(),
             "coverage_raw": coverage_raw, "coverage": parse_number(coverage_raw) if coverage_raw else None,

@@ -103,6 +103,9 @@ class Repo:
         return p.returncode, data, p
 
 
+REASON = {"PR_BODY": "waiver-reason: pure type rename, no behaviour"}
+
+
 def rules(data):
     return sorted({f["rule"] for f in data["findings"] if f["severity"] == "violation"})
 
@@ -135,11 +138,11 @@ class SizeRule(Base):
     def test_limit_is_inclusive(self):
         # src/app.ts has 1 line at base: 399 new lines is +399 -1 = 400, exactly the limit.
         h = self.r.commit({"src/app.ts": lines(399)})
-        rc, d, _ = self.r.check(self.base, h, "--labels", "no-test-needed")
+        rc, d, _ = self.r.check(self.base, h, "--labels", "no-test-needed", env=REASON)
         self.assertEqual(d["stats"]["changed_lines"], 400)
         self.assertNotIn("size", rules(d))
         h2 = self.r.commit({"src/app.ts": lines(400)})
-        rc, d, _ = self.r.check(self.base, h2, "--labels", "no-test-needed")
+        rc, d, _ = self.r.check(self.base, h2, "--labels", "no-test-needed", env=REASON)
         self.assertEqual(d["stats"]["changed_lines"], 401)
         self.assertIn("size", rules(d))
 
@@ -192,7 +195,7 @@ class SizeRule(Base):
 
     def test_override_label_waives_size(self):
         h = self.r.commit({"src/app.ts": lines(900), "src/app.test.ts": "t\n"})
-        rc, d, _ = self.r.check(self.base, h, "--labels", json.dumps(["size/override"]))
+        rc, d, _ = self.r.check(self.base, h, "--labels", json.dumps(["size/override"]), env=REASON)
         self.assertEqual(rc, 0, d)
         self.assertTrue(any(w["rule"] == "size" for w in d["waived"]))
 
@@ -370,20 +373,84 @@ class TestsWithChange(Base):
         h = self.r.commit({"src/lib.rs": "pub fn a() {}\npub fn b() {}\n"})
         self.assertIn("tests-with-change", rules(self.r.check(b2, h)[1]))
 
-    def test_label_waives(self):
+    def test_label_with_reason_waives_and_prints_the_reason(self):
         h = self.r.commit({"src/app.ts": lines(5)})
-        rc, d, _ = self.r.check(self.base, h, "--labels", "no-test-needed")
+        rc, d, p = self.r.check(self.base, h, "--labels", "no-test-needed", env=REASON)
         self.assertEqual(rc, 0, d)
-        self.assertTrue(any(w["rule"] == "tests-with-change" for w in d["waived"]))
+        self.assertTrue(any(w["rule"] == "tests-with-change" and "pure type rename" in w["why"]
+                            for w in d["waived"]))
+        self.assertIn("reason: pure type rename", p.stdout)
 
-    def test_body_line_waives_only_with_a_reason(self):
+    def test_label_without_reason_does_not_waive_in_enforce(self):
         h = self.r.commit({"src/app.ts": lines(5)})
-        rc, d, _ = self.r.check(self.base, h, env={"PR_BODY": "Summary\n\nno-test-needed: pure type rename\n"})
+        for body in ("", "Summary only", "waiver-reason:", "waiver-reason:   "):
+            rc, d, _ = self.r.check(self.base, h, "--labels", "no-test-needed", env={"PR_BODY": body})
+            self.assertEqual(rc, 1, body)
+            self.assertIn("tests-with-change", rules(d))
+            self.assertEqual(d["waived"], [])
+
+    def test_short_reason_does_not_waive(self):
+        h = self.r.commit({"src/app.ts": lines(5)})
+        rc, d, _ = self.r.check(self.base, h, "--labels", "no-test-needed", env={"PR_BODY": "waiver-reason: fine ok"})
+        self.assertEqual(rc, 1)
+
+    def test_placeholder_reason_does_not_waive(self):
+        h = self.r.commit({"src/app.ts": lines(5)})
+        for text in ("<reason>", "<why this change needs no test>", "TODO", "todo", "TBD", "N/A", "<reason> ", "..."):
+            rc, d, _ = self.r.check(self.base, h, "--labels", "no-test-needed",
+                                    env={"PR_BODY": f"waiver-reason: {text}"})
+            self.assertEqual(rc, 1, text)
+
+    def test_size_label_needs_a_reason_too(self):
+        h = self.r.commit({"src/app.ts": lines(900), "src/app.test.ts": "t\n"})
+        rc, d, _ = self.r.check(self.base, h, "--labels", "size/override")
+        self.assertEqual(rc, 1)
+        self.assertIn("size", rules(d))
+        rc, d, _ = self.r.check(self.base, h, "--labels", "size/override",
+                                env={"PR_BODY": "waiver-reason: one generated fixture, split impossible"})
         self.assertEqual(rc, 0, d)
-        rc, d, _ = self.r.check(self.base, h, env={"PR_BODY": "no-test-needed:\n"})
+
+    def test_body_line_is_ignored_in_enforce(self):
+        h = self.r.commit({"src/app.ts": lines(5)})
+        rc, d, _ = self.r.check(self.base, h, env={"PR_BODY": "no-test-needed: pure type rename\n"})
+        self.assertEqual(rc, 1)
         self.assertIn("tests-with-change", rules(d))
-        rc, d, _ = self.r.check(self.base, h, env={"PR_BODY": "we do not say no-test-needed: here"})
+        self.assertEqual(d["waived"], [])
+
+    def test_body_line_still_waives_in_advisory_with_its_reason_printed(self):
+        h = self.r.commit({"src/app.ts": lines(5)})
+        rc, d, p = self.r.check(self.base, h, lane="advisory",
+                                env={"PR_BODY": "Summary\n\nno-test-needed: pure type rename\n"})
+        self.assertEqual(rc, 0, d)
+        self.assertNotIn("tests-with-change", rules(d))
+        self.assertIn("pure type rename", p.stdout)
+        rc, d, _ = self.r.check(self.base, h, lane="advisory", env={"PR_BODY": "no-test-needed:\n"})
         self.assertIn("tests-with-change", rules(d))
+        rc, d, _ = self.r.check(self.base, h, lane="advisory", env={"PR_BODY": "we do not say no-test-needed: here"})
+        self.assertIn("tests-with-change", rules(d))
+
+    def test_label_without_reason_in_advisory_waives_with_a_note(self):
+        h = self.r.commit({"src/app.ts": lines(5)})
+        rc, d, _ = self.r.check(self.base, h, "--labels", "no-test-needed", lane="advisory")
+        self.assertEqual(rc, 0)
+        self.assertIn("tests-with-change", notes(d))
+
+    def test_reason_is_sanitised_in_output_and_summary(self):
+        h = self.r.commit({"src/app.ts": lines(5)})
+        summary = os.path.join(self.r.dir, "summary.md")
+        body = "waiver-reason: ok\x1b[31m ::error::forged\x07 | because of a long enough reason\r\n"
+        rc, d, p = self.r.check(self.base, h, "--labels", "no-test-needed",
+                                env={"PR_BODY": body, "GITHUB_ACTIONS": "true", "GITHUB_STEP_SUMMARY": summary})
+        self.assertEqual(rc, 0, d)
+        with open(summary, encoding="utf-8") as fh:
+            text = fh.read()
+        for out in (p.stdout, text):
+            self.assertNotIn("\x1b", out)
+            self.assertNotIn("\x07", out)
+            self.assertNotIn("\r", out)
+            self.assertIn("reason: ok?[31m", out)
+        for ln in p.stdout.splitlines():
+            self.assertFalse(ln.startswith("::error"), ln)
 
     def test_rule_can_be_switched_off_in_base_config(self):
         self.r.git("checkout", "-q", "main")
@@ -634,6 +701,48 @@ class InjectionGuard(Base):
         self.r.check(self.base, h, env={"GITHUB_STEP_SUMMARY": summary}, raw=True)
         with open(summary) as fh:
             self.assertIn("size", fh.read())
+
+
+class DocsHoldNoConfig(unittest.TestCase):
+    """Config lives once, in limits.json; the markdown points to it and never restates a value."""
+
+    def markdown_files(self):
+        docs = os.path.join(os.path.dirname(os.path.dirname(ROOT)), "docs", "trunk-based-and-xp.md")
+        found = [docs]
+        for dirpath, _, names in os.walk(ROOT):
+            found += [os.path.join(dirpath, n) for n in names if n.endswith(".md")]
+        return found
+
+    def test_no_limits_value_is_restated_in_markdown(self):
+        limits = load_json(os.path.join(ROOT, "limits.json"))
+        numbers, strings = set(), set()
+        for key, value in limits.items():
+            if key.startswith("_") or key in ("source_extensions", "placeholder_reasons"):
+                continue
+            stack = [value]
+            while stack:
+                v = stack.pop()
+                if isinstance(v, bool) or v is None:
+                    continue
+                if isinstance(v, (int, float)):
+                    numbers.add(v)
+                elif isinstance(v, str):
+                    strings.add(v)
+                elif isinstance(v, list):
+                    stack.extend(v)
+                elif isinstance(v, dict):
+                    stack.extend(v.values())
+        self.assertIn("size/override", strings)
+        self.assertIn(400, numbers)
+        for path in self.markdown_files():
+            with open(path, encoding="utf-8") as fh:
+                text = fh.read()
+            for n in numbers:
+                token = re.escape(f"{n:g}" if isinstance(n, float) else str(n))
+                self.assertIsNone(re.search(rf"(?<![\w.]){token}(?![\w.])", text),
+                                  f"{os.path.basename(path)} restates the limits.json number {n}")
+            for v in strings:
+                self.assertNotIn(v, text, f"{os.path.basename(path)} restates the limits.json value {v!r}")
 
 
 class WorkflowFile(unittest.TestCase):
