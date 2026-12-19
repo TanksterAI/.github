@@ -12,17 +12,15 @@
     { "path": "AGENTS.md", "source": "common/AGENTS.md", "mode": "seed", "languages": "all" },
     { "path": "CLAUDE.md", "source": "common/CLAUDE.md", "mode": "seed", "languages": "all" },
     { "path": ".github/quality.json", "source": "common/quality.json", "mode": "seed", "languages": "all" },
-
+    { "path": "lefthook.yml", "source": "check/lefthook.yml", "root": "standards", "mode": "managed", "languages": "all" },
+    { "path": "standards/check/check.mjs", "source": "check/check.mjs", "root": "standards", "mode": "managed", "languages": "all" },
+    { "path": "standards/check/quality.schema.json", "source": "check/quality.schema.json", "root": "standards", "mode": "managed", "languages": "all" },
+    { "path": "standards/pr-policy/limits.json", "source": "pr-policy/limits.json", "root": "standards", "mode": "managed", "languages": "all" },
     { "path": "biome.shared.json", "source": "lang/node/biome.shared.json", "mode": "managed", "languages": ["node"] },
     { "path": "biome.json", "source": "lang/node/biome.json", "mode": "seed", "languages": ["node"] },
-    { "path": "lefthook.yml", "source": "lang/node/lefthook.yml", "mode": "managed", "languages": ["node"] },
-
     { "path": "ruff.shared.toml", "source": "lang/python/ruff.shared.toml", "mode": "managed", "languages": ["python"] },
     { "path": "ruff.toml", "source": "lang/python/ruff.toml", "mode": "seed", "languages": ["python"] },
-    { "path": "lefthook.yml", "source": "lang/python/lefthook.yml", "mode": "managed", "languages": ["python"] },
-
     { "path": "rustfmt.toml", "source": "lang/rust/rustfmt.toml", "mode": "managed", "languages": ["rust"] },
-    { "path": "clippy.toml", "source": "lang/rust/clippy.toml", "mode": "managed", "languages": ["rust"] },
-    { "path": "lefthook.yml", "source": "lang/rust/lefthook.yml", "mode": "managed", "languages": ["rust"] }
+    { "path": "clippy.toml", "source": "lang/rust/clippy.toml", "mode": "managed", "languages": ["rust"] }
   ]
 }

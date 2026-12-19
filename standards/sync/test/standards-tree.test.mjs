@@ -5,10 +5,11 @@ import { readdirSync, readFileSync, lstatSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { ALLOWED_PATHS, loadStandards, validateSettings } from "../sync.mjs";
-import { REAL_STANDARDS, exists, read, run, snapshot, tmp } from "./helpers.mjs";
+import { REAL_STANDARDS, exists, read, realStandards, run, snapshot, tmp } from "./helpers.mjs";
 
 const TEMPLATE = join(REAL_STANDARDS, "template");
 const ASSEMBLE = join(TEMPLATE, "assemble.mjs");
+const STD = realStandards(); // the real tree, with stand-ins for sources another change ships
 
 const walk = (dir, base = dir, out = []) => {
   for (const n of readdirSync(dir).sort()) {
@@ -20,14 +21,14 @@ const walk = (dir, base = dir, out = []) => {
 };
 
 test("the real manifest loads, and every entry is in the allow-list", () => {
-  const { manifest, entries } = loadStandards(REAL_STANDARDS);
+  const { manifest, entries } = loadStandards(STD);
   assert.ok(entries.length > 0);
   for (const e of entries) assert.ok(ALLOWED_PATHS.includes(e.path), e.path);
   assert.deepEqual(Object.keys(manifest.detect), ["node", "python", "rust"]);
 });
 
 test("no manifest entry, and nothing in the allow-list, is a workflow file", () => {
-  const { entries } = loadStandards(REAL_STANDARDS);
+  const { entries } = loadStandards(STD);
   for (const p of [...entries.map((e) => e.path), ...ALLOWED_PATHS]) {
     assert.ok(!/^\.github\/workflows(\/|$)/i.test(p), p);
     assert.ok(!/\.ya?ml$/.test(p) || p === "lefthook.yml", `${p}: only lefthook.yml may be YAML`);
@@ -35,9 +36,9 @@ test("no manifest entry, and nothing in the allow-list, is a workflow file", () 
 });
 
 test("every file under template/ is either a manifest source or a layout entry", () => {
-  const { entries } = loadStandards(REAL_STANDARDS);
+  const { entries } = loadStandards(STD);
   const layout = JSON.parse(readFileSync(join(TEMPLATE, "layout.json"), "utf8"));
-  const known = new Set([...entries.map((e) => e.source), ...layout.files.map((f) => f.from), "layout.json", "assemble.mjs", "README.md"]);
+  const known = new Set([...entries.filter((e) => e.root === "template").map((e) => e.source), ...layout.files.map((f) => f.from), "layout.json", "assemble.mjs", "README.md"]);
   for (const f of walk(TEMPLATE)) assert.ok(known.has(f), `unreferenced template file ${f}`);
   for (const f of known) assert.ok(exists(TEMPLATE, f), `missing ${f}`);
 });
@@ -97,13 +98,13 @@ test(".nvmrc is the single word node", () => {
 for (const lang of ["node", "python", "rust"]) {
   test(`${lang}: an assembled template repo is already in sync, with the quality lane off`, () => {
     const out = join(tmp("std-asm-"), "repo");
-    const r = spawnSync(process.execPath, [ASSEMBLE, "--lang", lang, "--out", out], { encoding: "utf8" });
+    const r = spawnSync(process.execPath, [join(STD, "template", "assemble.mjs"), "--lang", lang, "--out", out], { encoding: "utf8" });
     assert.equal(r.status, 0, r.stderr);
-    for (const f of [".editorconfig", "AGENTS.md", "CLAUDE.md", "CONTRIBUTING.md", ".claude/settings.json", ".github/PULL_REQUEST_TEMPLATE.md", ".github/quality.json", ".github/workflows/ci.yml", ".github/standards.lock", "lefthook.yml"]) {
+    for (const f of [".editorconfig", "AGENTS.md", "CLAUDE.md", "CONTRIBUTING.md", ".claude/settings.json", ".github/PULL_REQUEST_TEMPLATE.md", ".github/quality.json", ".github/workflows/ci.yml", ".github/standards.lock", "lefthook.yml", "standards/check/check.mjs", "standards/pr-policy/limits.json"]) {
       assert.ok(exists(out, f), f);
     }
     assert.equal(exists(out, ".nvmrc"), lang === "node");
-    const c = run(["--target", out, "--lang", lang, "--check", "--json"]);
+    const c = run(["--standards", STD, "--target", out, "--lang", lang, "--check", "--json"]);
     assert.equal(c.code, 0, c.stdout);
     const lock = JSON.parse(read(out, ".github/standards.lock"));
     assert.ok(Object.keys(lock.files).every((p) => !p.startsWith(".github/workflows/")));
@@ -111,7 +112,7 @@ for (const lang of ["node", "python", "rust"]) {
     assert.equal(JSON.parse(read(out, ".github/quality.json")).trunk, true);
     // the sync leaves the workflow it did not write alone
     const before = snapshot(join(out, ".github", "workflows"));
-    run(["--target", out, "--lang", lang, "--write"]);
+    run(["--standards", STD, "--target", out, "--lang", lang, "--write"]);
     assert.deepEqual(snapshot(join(out, ".github", "workflows")), before);
   });
 }
@@ -131,7 +132,7 @@ test("sync against a real-looking node repo is a dry run that writes nothing", (
   const repo = tmp("std-repo-");
   spawnSync("sh", ["-c", `echo '{}' > package.json`], { cwd: repo });
   const before = snapshot(repo);
-  const r = run(["--target", repo, "--json"]);
+  const r = run(["--standards", STD, "--target", repo, "--json"]);
   assert.equal(r.code, 0);
   assert.deepEqual(r.json.languages, ["node"]);
   assert.deepEqual(snapshot(repo), before);

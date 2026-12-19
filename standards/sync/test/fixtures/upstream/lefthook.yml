@@ -1,0 +1,32 @@
+# Tankster AI shared hooks (lefthook). Both hooks call the same script CI
+# runs, so a hook that passes here is a CI job that passes.
+#
+# Use it one of two ways:
+#   1. Copy this file to the repo root as lefthook.yml (check.mjs lives at
+#      standards/check/check.mjs in the repository), or
+#   2. Keep your own lefthook.yml and pull this one in with `extends:`, which
+#      takes LOCAL file paths only (absolute, relative or glob), not URLs. For a
+#      remote copy use `remotes:` with git_url, ref and configs instead. The
+#      order is: lefthook.yml, then extends, then remotes, then
+#      lefthook-local.yml, so a developer can always override locally.
+#
+#   extends:
+#     - standards/check/lefthook.yml      # e.g. a vendored or submodule copy
+#
+# The script path below is relative to the repository root and is the one
+# canonical path the sync and the agent hooks use too. Install the hooks with
+# `npx lefthook install` (repos that set ignore-scripts=true need that explicit
+# step; a `prepare` script will not run for them).
+#
+# Skip once: LEFTHOOK=0 git commit ...   (CI still runs the same checks.)
+pre-commit:
+  jobs:
+    - name: format and lint staged files
+      run: node standards/check/check.mjs --fast
+      fail_text: "check --fast failed: fix the lines above, or run `node standards/check/check.mjs --fast` to see them again"
+
+pre-push:
+  jobs:
+    - name: typecheck and tests
+      run: node standards/check/check.mjs --full
+      fail_text: "check --full failed: fix the lines above before pushing"

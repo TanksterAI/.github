@@ -29,15 +29,17 @@ Exit codes: 0 ok, 1 drift under `--check`, 2 usage or safety error (nothing is w
 | mode | meaning |
 |---|---|
 | `managed` | Owned by the standards. Overwritten when it drifts. Hash-tracked in the lock. |
-| `seed` | Written once if missing (a repo-owned starting point: `biome.json`, `ruff.toml`, `AGENTS.md`, `CLAUDE.md`, `.github/quality.json`). Never overwritten, never reported as drift once present. |
+| `seed` | Written once if missing (a repo-owned starting point: the manifest marks which files). Never overwritten, never reported as drift once present. |
 
-Current set: `.editorconfig`, `lefthook.yml`, `.claude/settings.json` (all repos);
-`biome.shared.json` + `biome.json` (Node); `ruff.shared.toml` + `ruff.toml` (Python);
-`rustfmt.toml` + `clippy.toml` (Rust); seeds `AGENTS.md`, `CLAUDE.md`, `.github/quality.json`.
-The repo-owned `biome.json` and `ruff.toml` only extend the managed shared file
+The full list, per language and mode, is `manifest.json`; this page does not repeat it.
+Some sources are not under `template/` but in the standards tree itself (the one-command check script, its schema, the
+lefthook file that calls it, and the pull request limits it reads): their manifest entries carry `"root": "standards"`,
+and the file lands at the same path in the target repository. Each path has exactly one owner, and a test fails if two
+entries target one path. If such a source is missing from the checkout the run stops with exit 2, names the file and writes
+nothing; the entries with that root are the list of what must be merged before this change is usable.
+The repo-owned lint configs (seeds) only extend the managed shared file
 (`extends` and `extend` read local paths only, which is why the shared rules are a file).
-When a repo has several languages, a path two languages claim (`lefthook.yml`) takes
-the first language in precedence order.
+When a repo has several languages, a path two languages claim takes the first language in precedence order.
 
 The sources are the files under `standards/template/`, the same ones a new repository
 starts from, so there is one copy of every standard.
@@ -77,9 +79,9 @@ so the pull request shows exactly what a local edit lost. Use `--keep-local` to 
 ```json
 {
   "lock_version": 1,
-  "standards_version": "1",
+  "standards_version": "<from manifest.json>",
   "languages": ["node"],
-  "files": { ".editorconfig": "<sha256>", "lefthook.yml": "<sha256>" }
+  "files": { "<path>": "<sha256>" }
 }
 ```
 

@@ -37,6 +37,9 @@ export const ALLOWED_PATHS = Object.freeze([
   "rustfmt.toml",
   "clippy.toml",
   ".github/quality.json",
+  "standards/check/check.mjs",
+  "standards/check/quality.schema.json",
+  "standards/pr-policy/limits.json",
   LOCK_PATH,
   "AGENTS.md",
   "CLAUDE.md",
@@ -52,6 +55,10 @@ export const SETTINGS_HOOKS = Object.freeze({
 });
 
 export class UsageError extends Error {}
+
+// Where a manifest source is read from: "template" (the default) is standards/template/, "standards"
+// is the standards tree itself, limited to the directories of the files it carries into target repos.
+const SOURCE_ROOTS = Object.freeze({ template: null, standards: ["check", "pr-policy"] });
 
 const sha256 = (buf) => createHash("sha256").update(buf).digest("hex");
 const isObj = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
@@ -124,7 +131,7 @@ export function loadStandards(standardsDir) {
   }
   if (!isObj(manifest.detect)) throw new UsageError("manifest.json: detect must be an object");
   if (!Array.isArray(manifest.files)) throw new UsageError("manifest.json: files must be an array");
-  const templateRoot = realpathSync(join(root, "template"));
+  const roots = { template: realpathSync(join(root, "template")) };
   const entries = manifest.files.map((f, i) => {
     if (!isObj(f)) throw new UsageError(`manifest.json: files[${i}] is not an object`);
     assertAllowedPath(f.path);
@@ -136,20 +143,33 @@ export function loadStandards(standardsDir) {
     if (typeof f.source !== "string" || f.source === "" || f.source.includes("\0") || f.source.includes("\\")) {
       throw new UsageError(`manifest.json: ${f.path}: invalid source`);
     }
-    const abs = resolve(templateRoot, f.source);
-    if (!abs.startsWith(templateRoot + sep)) throw new UsageError(`manifest.json: ${f.path}: source escapes the template tree`);
+    const rootName = f.root ?? "template";
+    if (!Object.hasOwn(SOURCE_ROOTS, rootName)) throw new UsageError(`manifest.json: ${f.path}: unknown root ${JSON.stringify(rootName)}`);
+    const dirs = SOURCE_ROOTS[rootName];
+    if (dirs && !dirs.some((d) => f.source.startsWith(`${d}/`))) {
+      throw new UsageError(`manifest.json: ${f.path}: a standards-root source must sit under ${dirs.map((d) => `${d}/`).join(" or ")}`);
+    }
+    roots[rootName] ??= realpathSync(root);
+    const base = roots[rootName];
+    const abs = resolve(base, f.source);
+    if (!abs.startsWith(base + sep) || f.source.split("/").includes("..")) throw new UsageError(`manifest.json: ${f.path}: source escapes the ${rootName} tree`);
     let real;
     try {
       if (lstatSync(abs).isSymbolicLink()) throw new Error("symlink");
       real = realpathSync(abs);
       if (!lstatSync(real).isFile()) throw new Error("not a file");
-    } catch {
+    } catch (e) {
+      if (e.code === "ENOENT" && rootName !== "template") {
+        throw new UsageError(
+          `manifest.json: ${f.path}: source ${f.source} is missing from the standards checkout. It is shipped by another change; ` +
+          `every manifest entry with a root of "standards" lists what must be merged first. Nothing was written.`);
+      }
       throw new UsageError(`manifest.json: ${f.path}: source ${f.source} is missing, not a regular file, or a symlink`);
     }
-    if (!real.startsWith(templateRoot + sep)) throw new UsageError(`manifest.json: ${f.path}: source escapes the template tree`);
+    if (!real.startsWith(base + sep)) throw new UsageError(`manifest.json: ${f.path}: source escapes the ${rootName} tree`);
     const content = readFileSync(real);
     if (f.path === SETTINGS_PATH) validateSettings(content.toString("utf8"), `source ${f.source}`);
-    return { path: f.path, source: f.source, mode: f.mode, languages: langs, content, hash: sha256(content) };
+    return { path: f.path, source: f.source, root: rootName, mode: f.mode, languages: langs, content, hash: sha256(content) };
   });
   return { manifest, entries };
 }

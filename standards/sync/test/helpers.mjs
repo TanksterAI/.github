@@ -134,3 +134,32 @@ export const rewriteManifest = (standards, fn) => {
   fn(m);
   writeFileSync(p, JSON.stringify(m, null, 2) + "\n");
 };
+
+// ---- upstream standards files -------------------------------------------------------------
+// Some managed sources live outside template/ (the check script, its schema, the lefthook file,
+// the pull request limits). Where the checkout does not have them yet, tests that load the real
+// manifest run against a temporary copy of the tree with pinned stand-ins (test/fixtures/upstream).
+import { cpSync, existsSync } from "node:fs";
+
+export const FIXTURES = join(HERE, "fixtures", "upstream");
+export const STAND_IN_CHECK = "// stand-in for the check script; the real one ships in the standards tree\n";
+
+/** The real manifest entries whose source is read from the standards root, not template/. */
+export const upstreamEntries = () =>
+  JSON.parse(readFileSync(join(REAL_STANDARDS, "sync", "manifest.json"), "utf8")).files.filter((f) => f.root === "standards");
+
+export const upstreamMissing = () => upstreamEntries().filter((f) => !existsSync(join(REAL_STANDARDS, f.source)));
+
+/** REAL_STANDARDS when it is complete, otherwise a copy of it with stand-ins for the missing sources. */
+export function realStandards() {
+  const missing = upstreamMissing();
+  if (missing.length === 0) return REAL_STANDARDS;
+  const copy = tmp("std-real-");
+  cpSync(REAL_STANDARDS, copy, { recursive: true, filter: (s) => !s.includes(`${join("sync", "test")}`) });
+  for (const f of missing) {
+    const base = f.source.split("/").pop();
+    const from = join(FIXTURES, base);
+    put(copy, f.source, existsSync(from) ? readFileSync(from) : STAND_IN_CHECK);
+  }
+  return copy;
+}

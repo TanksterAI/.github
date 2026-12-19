@@ -6,30 +6,36 @@ What a new Tankster AI repository starts from. One source of truth: the same fil
 ## Layout
 
 ```
-common/            every language: .editorconfig, AGENTS.md, CLAUDE.md, CONTRIBUTING.md,
-                   PULL_REQUEST_TEMPLATE.md, quality.json, .claude/settings.json
-lang/node/         biome.shared.json, biome.json, lefthook.yml, .nvmrc (`node`), CI caller
-lang/python/       ruff.shared.toml, ruff.toml, lefthook.yml, CI caller
-lang/rust/         rustfmt.toml, clippy.toml, lefthook.yml, CI caller
+common/            files for every language
+lang/node/         the Node set and its CI caller
+lang/python/       the Python set and its CI caller
+lang/rust/         the Rust set and its CI caller
 layout.json        the files only the template carries (never synced)
 assemble.mjs       builds one language's tree
 ```
+
+Which file goes where, and which are managed or seeded, is `../sync/manifest.json` and `layout.json`; this page does
+not list them. The lefthook file, the check script and the pull request limits are not under this directory: the
+manifest takes them from the standards tree, where they have one owner.
 
 There are no placeholders: nothing has to be edited before use. A test fails on any `{{`, `<NAME>`, `TODO` or similar.
 
 ## What a new repo gets
 
-- `AGENTS.md` and a thin `CLAUDE.md`: every agent runs `node standards/check/check.mjs --preflight` first, keeps diffs under
+- Agent instructions (seeds): every agent runs the check script's `--preflight` first, keeps diffs under
   the pull request size limit, and runs `--fast` before committing.
 - `.claude/settings.json` with **hooks only**: `SessionStart` runs the preflight, `Stop` runs the size alarm (both do nothing
-  if `standards/check/check.mjs` is absent). No permission, allow, deny, env or model settings; nothing that approves tool use.
+  if the check script is absent). No permission, allow, deny, env or model settings; nothing that approves tool use.
   This is agent configuration the owner approved explicitly.
-- A CI caller, `.github/workflows/ci.yml`, using the org workflows at `@v1`: the language CI, `security`, `workflows-lint` and a
+- A CI caller (a workflow, so only the template carries it, never the sync), using the org workflows at `@v1`: the language CI, `security`, `workflows-lint` and a
   `ci-gate` job. The quality lane is off by default: the caller does not mention it, so nothing changes when the org
   variable is switched on. Add new checks to `ci-gate`'s `needs`.
-- `lefthook.yml` for the pre-commit and pre-push hooks (`lefthook install` once), `.editorconfig`, the language's lint and
-  format config, `.github/quality.json` defaults, a `CONTRIBUTING.md` pointer to the org's, a PR template.
+- The shared hooks, editor and lint config, the quality defaults, a contributing pointer and a pull request template: see
+  the manifest and `layout.json` for the exact set.
 - `.github/standards.lock`, so the first sync run finds the repo already in step.
+
+If a caller adds the quality action, what it needs from the checkout is in the description of
+`.github/actions/quality/action.yml`; follow that, and none of the callers here use the action yet.
 
 Node CI expects the npm scripts `lint`, `typecheck`, `test` and `build` (the shared defaults). Add them with the
 first commit, or pass an empty string for a stage the repo does not have yet.
