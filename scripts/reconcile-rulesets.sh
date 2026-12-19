@@ -108,7 +108,8 @@ read_stale() {
 if [ -n "${one}" ]; then
   # The owner is checked: GitHub follows a renamed or transferred repository's
   # redirect, so a stale name could otherwise land outside the org.
-  if ! ORG="${org}" gh api "repos/${org}/${one}" --jq 'select(.archived == false and ((.owner.login | ascii_downcase) == (env.ORG | ascii_downcase))) | .full_name' > "${work}/repos"; then
+  # A same-org rename redirects too, so the full name is compared, without regard to case.
+  if ! WANT="${org}/${one}" gh api "repos/${org}/${one}" --jq 'select(.archived == false and ((.full_name | ascii_downcase) == (env.WANT | ascii_downcase))) | .full_name' > "${work}/repos"; then
     echo "::error title=reconcile-rulesets::could not read ${org}/${one}"
     exit 1
   fi

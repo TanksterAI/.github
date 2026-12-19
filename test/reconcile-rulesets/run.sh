@@ -89,6 +89,10 @@ check "--repo on a missing repository fails and writes nothing" "[ $rc = 1 ] && 
 echo '{"gone":{"full_name":"elsewhere/gone","archived":false,"owner":{"login":"elsewhere"}}}' > "$FAKE_DIR/moved.json"
 if bash "$root/scripts/reconcile-rulesets.sh" --org acme --repo gone --mode apply --policy "$FAKE_DIR/settings.yml" > "$FAKE_DIR/o" 2>&1; then rc=0; else rc=$?; fi
 check "--repo never follows a transfer out of the org" "[ $rc = 1 ] && [ ! -f \"$FAKE_DIR/puts.log\" ] && ! grep -q elsewhere/gone \"$FAKE_DIR/o\""
+echo '{"stale":{"full_name":"acme/one","archived":false,"owner":{"login":"acme"}}}' > "$FAKE_DIR/moved.json"
+if bash "$root/scripts/reconcile-rulesets.sh" --org acme --repo stale --mode apply --policy "$FAKE_DIR/settings.yml" > "$FAKE_DIR/o" 2>&1; then rc=0; else rc=$?; fi
+check "--repo never follows a rename inside the org" "[ $rc = 1 ] && [ ! -f \"$FAKE_DIR/puts.log\" ]"
+rm -f "$FAKE_DIR/moved.json"
 if bash "$root/scripts/reconcile-rulesets.sh" --org acme --repo "" --mode apply --policy "$FAKE_DIR/settings.yml" > "$FAKE_DIR/o" 2>&1; then rc=0; else rc=$?; fi
 check "--repo with an empty name is bad usage, never every repository" "[ $rc = 2 ] && [ ! -f \"$FAKE_DIR/puts.log\" ]"
 setup

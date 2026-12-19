@@ -199,7 +199,9 @@ jobs:
             # The owner is checked too: GitHub follows a renamed or transferred
             # repository's redirect, so a stale name could otherwise land on a
             # repository outside the org.
-            repos=$(gh api "repos/${ORG}/${ONE_REPO}" --jq 'select(.archived == false and ((.owner.login | ascii_downcase) == (env.ORG | ascii_downcase))) | .full_name')
+            # and so is the name: a renamed repository redirects to its new name in
+            # the same org, which is not the repository the event named.
+            repos=$(gh api "repos/${ORG}/${ONE_REPO}" --jq 'select(.archived == false and ((.full_name | ascii_downcase) == ((env.ORG + "/" + env.ONE_REPO) | ascii_downcase))) | .full_name')
           else
             repos=$(gh api --paginate "orgs/${ORG}/repos?type=all&per_page=100" \
               --jq '.[] | select(.archived == false) | .full_name')
@@ -420,7 +422,7 @@ jobs:
     # drop rulesets runs. The ruleset writes are idempotent, so a one-repo run
     # overlapping the full one is harmless.
     concurrency:
-      group: rulesets-${{ github.repository }}-${{ inputs.repo || 'all' }}
+      group: rulesets-${{ github.repository }}-${{ inputs.repo && format('repo-{0}', inputs.repo) || 'org' }}
       cancel-in-progress: false
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
