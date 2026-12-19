@@ -5,7 +5,9 @@
 #   REQUIRE_ALL=1 standards/rust/test/run.sh   a missing tool is FAIL (use this in CI)
 #
 # Nothing here touches the repository: the fixture lives under mktemp and is
-# removed on exit. Needs: python3 (3.11+), git, and rustup or a matching
+# removed on exit. The only global effect is rustup's toolchain cache (the pinned
+# toolchain is installed from static.rust-lang.org if missing); the one network
+# use besides that is crates.io for the fixture's dependency. Needs: python3 (3.11+), git, and rustup or a matching
 # cargo. cargo-nextest, cargo-deny, cargo-mutants and cargo-llvm-cov are each
 # optional and reported as SKIP when absent, never silently passed.
 set -uo pipefail
@@ -23,7 +25,15 @@ print(node)
 PY
 }
 export STD
-PIN="$(tomlget rust-toolchain.toml toolchain channel)"
+PIN="$(tomlget versions.toml toolchain channel)"
+COMPONENTS="$(python3 -I - <<'PY'
+import os, tomllib
+print(" ".join(f"-c {c}" for c in tomllib.load(open(f"{os.environ['STD']}/versions.toml", "rb"))["toolchain"]["components"]))
+PY
+)"
+# The pin reaches cargo the way CI does it: through the environment, never
+# through a rust-toolchain.toml (that file would override rust-ci's input).
+export RUSTUP_TOOLCHAIN="$PIN"
 PROPTEST="$(tomlget versions.toml dev-dependencies proptest)"
 cmd() { tomlget commands.toml commands "$1"; }
 WORK="$(mktemp -d)"
@@ -56,15 +66,15 @@ if python3 "$HERE/static_checks.py"; then ok "static checks"; else bad "static c
 echo "== toolchain"
 if ! command -v cargo >/dev/null; then echo "FAIL  cargo not found"; exit 1; fi
 if command -v rustup >/dev/null; then
-  rustup toolchain install "$PIN" --profile minimal -c rustfmt -c clippy -c llvm-tools-preview >/dev/null 2>&1
+  # shellcheck disable=SC2086
+  rustup toolchain install "$PIN" --profile minimal $COMPONENTS >/dev/null 2>&1
 fi
 
 build_fixture() { # build_fixture DIR
   local d="$1"
   mkdir -p "$d/crates/fixture/src" "$d/crates/fixture/tests" "$d/.config" "$d/.cargo"
-  cp "$STD/rust-toolchain.toml" "$d/"
   {
-    printf '[workspace]\nmembers = ["crates/fixture"]\nresolver = "3"\n\n[workspace.package]\nedition = "2024"\nversion = "0.1.0"\nlicense = "MIT"\npublish = false\n\n'
+    printf '[workspace]\nmembers = ["crates/fixture"]\nresolver = "3"\n\n[workspace.package]\nedition = "2024"\nversion = "0.1.0"\npublish = false\n\n'
     cat "$STD/lints.fragment.toml"
   } > "$d/Cargo.toml"
   cat > "$d/crates/fixture/Cargo.toml" <<'PKG'
@@ -72,7 +82,6 @@ build_fixture() { # build_fixture DIR
 name = "fixture"
 version.workspace = true
 edition.workspace = true
-license.workspace = true
 publish.workspace = true
 
 [dependencies]
@@ -131,7 +140,7 @@ echo "== rustfmt"
 out="$(bash -c "$(cmd fmt)" 2>&1)" && ok "fmt command passes on formatted fixture" || bad "fmt command passes on formatted fixture" "$out"
 case "$out" in *[Ww]arning*) bad "rustfmt.toml causes no warnings (nightly-only option?)" "$out";; *) ok "rustfmt.toml causes no warnings";; esac
 cp -r "$FX" "$WORK/fx-fmt"; printf 'pub fn   ugly( a:i32 )->i32{a}\n' >> "$WORK/fx-fmt/crates/fixture/src/lib.rs"
-refuse "fmt command rejects badly formatted code" "Diff in|ugly" bash -c "cd '$WORK/fx-fmt' && $(cmd fmt)"
+refuse "fmt command rejects badly formatted code" "Diff in" bash -c "cd '$WORK/fx-fmt' && $(cmd fmt)"
 
 echo "== clippy (lints.fragment.toml + clippy.toml)"
 run "lint command passes on the fixture, test unwrap allowed by clippy.toml" bash -c "$(cmd lint)"
@@ -139,17 +148,25 @@ mutate() { # mutate NAME 'rust code appended to lib.rs'
   rm -rf "$WORK/fx-$1"; cp -r "$FX" "$WORK/fx-$1"; printf '%s\n' "$2" >> "$WORK/fx-$1/crates/fixture/src/lib.rs"
 }
 mutate unwrap 'pub fn bad(x: Option<i64>) -> i64 { x.unwrap() }'
-refuse "clippy rejects unwrap in production code" "unwrap_used" bash -c "cd '$WORK/fx-unwrap' && cargo clippy --workspace --all-targets -- -D warnings"
+refuse "clippy rejects unwrap in production code" "unwrap_used" bash -c "cd '$WORK/fx-unwrap' && $(cmd lint)"
 mutate expect 'pub fn bad(x: Option<i64>) -> i64 { x.expect("x") }'
-refuse "clippy rejects expect in production code" "expect_used" bash -c "cd '$WORK/fx-expect' && cargo clippy --workspace --all-targets -- -D warnings"
+refuse "clippy rejects expect in production code" "expect_used" bash -c "cd '$WORK/fx-expect' && $(cmd lint)"
 mutate panic 'pub fn bad() { panic!("no"); }'
-refuse "clippy rejects panic! in production code" "clippy::panic" bash -c "cd '$WORK/fx-panic' && cargo clippy --workspace --all-targets -- -D warnings"
+refuse "clippy rejects panic! in production code" "clippy::panic" bash -c "cd '$WORK/fx-panic' && $(cmd lint)"
 mutate unsafe 'pub fn bad(p: *const i64) -> i64 { unsafe { *p } }'
-refuse "workspace lints forbid unsafe_code" "unsafe-code" bash -c "cd '$WORK/fx-unsafe' && cargo clippy --workspace --all-targets -- -D warnings"
+refuse "workspace lints forbid unsafe_code" "unsafe-code" bash -c "cd '$WORK/fx-unsafe' && $(cmd lint)"
 mutate dbg 'pub fn bad(x: i64) -> i64 { dbg!(x) }'
-refuse "clippy rejects dbg!" "dbg_macro" bash -c "cd '$WORK/fx-dbg' && cargo clippy --workspace --all-targets -- -D warnings"
+refuse "clippy rejects dbg!" "dbg_macro" bash -c "cd '$WORK/fx-dbg' && $(cmd lint)"
 mutate pedantic 'pub fn bad(x: i64) -> i64 { let y = x as i32; i64::from(y) }'
-refuse "clippy::pedantic is on (cast_possible_truncation)" "cast_possible_truncation" bash -c "cd '$WORK/fx-pedantic' && cargo clippy --workspace --all-targets -- -D warnings"
+refuse "clippy::pedantic is on (cast_possible_truncation)" "cast_possible_truncation" bash -c "cd '$WORK/fx-pedantic' && $(cmd lint)"
+
+# The wide scope (every workspace member, every feature) is the default; a repo
+# opts out through the environment variable the lint command reads.
+rm -rf "$WORK/fx-scope"; cp -r "$FX" "$WORK/fx-scope"
+printf '\n[features]\nclash = []\n' >> "$WORK/fx-scope/crates/fixture/Cargo.toml"
+printf '#[cfg(feature = "clash")]\ncompile_error!("clashing features");\n' >> "$WORK/fx-scope/crates/fixture/src/lib.rs"
+refuse "lint command covers every feature by default (a clashing feature fails)" "clashing features" bash -c "cd '$WORK/fx-scope' && $(cmd lint)"
+CARGO_SCOPE="" run "lint command opts out of the wide scope with an empty CARGO_SCOPE" bash -c "cd '$WORK/fx-scope' && $(cmd lint)"
 
 echo "== nextest + proptest"
 if have nextest; then
@@ -163,7 +180,14 @@ fi
 
 echo "== cargo-deny (licenses bans sources, no advisories)"
 if have deny; then
-  run "deps command passes (licenses bans sources)" bash -c "$(cmd deps)"
+  run "deps command passes on a private crate with no license field" bash -c "$(cmd deps)"
+  rm -rf "$WORK/fx-mpl"; cp -r "$FX" "$WORK/fx-mpl"
+  printf '\n[dependencies.fixture-mpl]\npath = "../fixture-mpl"\n' >> "$WORK/fx-mpl/crates/fixture/Cargo.toml"
+  mkdir -p "$WORK/fx-mpl/crates/fixture-mpl/src"
+  printf '[package]\nname = "fixture-mpl"\nversion = "0.1.0"\nedition = "2024"\nlicense = "MPL-2.0"\n' > "$WORK/fx-mpl/crates/fixture-mpl/Cargo.toml"
+  : > "$WORK/fx-mpl/crates/fixture-mpl/src/lib.rs"
+  sed -i 's#members = \["crates/fixture"\]#members = ["crates/fixture", "crates/fixture-mpl"]#' "$WORK/fx-mpl/Cargo.toml"
+  refuse "deny.toml refuses a copyleft licence (permissive only)" "MPL-2.0" bash -c "cd '$WORK/fx-mpl' && $(cmd deps)"
   rm -rf "$WORK/fx-wild"; cp -r "$FX" "$WORK/fx-wild"
   sed -i 's/proptest = "=[0-9.]*"/proptest = "*"/' "$WORK/fx-wild/crates/fixture/Cargo.toml"
   refuse "deny.toml refuses a wildcard dependency" "wildcard" bash -c "cd '$WORK/fx-wild' && cargo deny check bans"
@@ -191,17 +215,46 @@ if have mutants && have nextest; then
   if [ "$code" = 0 ]; then ok "cargo mutants --in-diff runs on the diff and every mutant is caught"
   elif [ "$code" = 2 ]; then ok "cargo mutants --in-diff runs on the diff (exit 2: survivors reported, config works)"; echo "$out" | tail -n 5 | sed 's/^/        /'
   else bad "cargo mutants --in-diff runs on the diff (exit $code)" "$out"; fi
+  [ ! -e mutants.diff ] && ok "mutation-diff leaves no mutants.diff in the repository" || bad "mutation-diff leaves no mutants.diff in the repository"
+  # Uncommitted work must be mutated too, not read as an empty diff.
+  rm -rf "$WORK/fx-dirty"; cp -r "$FX" "$WORK/fx-dirty"
+  (cd "$WORK/fx-dirty" && git checkout -q main && sed -i 's/value > high/value >= high/' crates/fixture/src/lib.rs)
+  out="$(cd "$WORK/fx-dirty" && BASE_REF=main bash -c "$(cmd mutation-diff)" 2>&1)"; code=$?
+  if [ "$code" = 0 ] || [ "$code" = 2 ]; then
+    if printf '%s\n' "$out" | grep -Eq 'Found [1-9][0-9]* mutants?'; then ok "mutation-diff mutates uncommitted changes"; else bad "mutation-diff mutates uncommitted changes (no mutants found: dirty tree read as empty diff)" "$out"; fi
+  else bad "mutation-diff mutates uncommitted changes (exit $code)" "$out"; fi
+  [ ! -e "$WORK/fx-dirty/mutants.diff" ] && ok "mutation-diff leaves no mutants.diff after a dirty-tree run" || bad "mutation-diff leaves no mutants.diff after a dirty-tree run"
+  refuse "mutation-diff refuses a BASE_REF that looks like an option" "." bash -c "cd '$WORK/fx-dirty' && BASE_REF=--output=x $(cmd mutation-diff)"
 else
   skipped "cargo-mutants" "cargo-mutants or cargo-nextest is not installed"
 fi
 
-echo "== Markdown holds no config"
+echo "== Config is stated once"
+# plant NAME PATTERN FILE TEXT: a copy of this directory with TEXT appended to
+# FILE (created if absent) must make the static checks fail with PATTERN.
+plant() {
+  local name="$1" pattern="$2" file="$3" text="$4"
+  rm -rf "$WORK/std-copy"; cp -r "$STD" "$WORK/std-copy"
+  printf '%b' "$text" >> "$WORK/std-copy/$file"
+  refuse "$name" "$pattern" python3 -I "$WORK/std-copy/test/static_checks.py"
+}
+plant "static check fails when Markdown repeats a pinned version" "FAIL  static: README.md repeats no pinned version" README.md "\nPinned at $PIN.\n"
+plant "static check fails when a Rust file repeats a pinned version" "FAIL  static: proptest_example.rs repeats no pinned version" proptest_example.rs "\n// proptest $PROPTEST\n"
+plant "static check fails when a TOML comment repeats a pinned version" "FAIL  static: mutants.toml repeats no pinned version" mutants.toml "\n# toolchain $PIN\n"
+plant "static check fails when Markdown repeats a command" "FAIL  static: commands.md repeats no command string" commands.md "\nRun \`$(cmd lint)\`.\n"
+plant "static check fails when a command is wrapped across lines" "FAIL  static: README.md repeats no command string" README.md "\nRun $(cmd deps | sed 's/ /\n   /3').\n"
+plant "static check fails when a command is wrapped inside a comment" "FAIL  static: deny.toml repeats no command string" deny.toml "\n# $(cmd deps | sed 's/ /\n# /3')\n"
+plant "static check fails on a partial cargo command in Markdown" "FAIL  static: README.md names no cargo subcommand" README.md "\nRun cargo fmt --check first.\n"
+plant "static check fails on a cargo command in a TOML comment" "FAIL  static: nextest.toml names no cargo subcommand" nextest.toml "\n# cargo nextest run\n"
+plant "static check fails on a tool flag in Markdown" "FAIL  static: README.md names no tool flag" README.md "\nUse --in-diff locally.\n"
+plant "static check fails on -D warnings in Markdown" "FAIL  static: commands.md names no tool flag" commands.md "\nPass -D warnings.\n"
+plant "static check fails when a rust-toolchain.toml is shipped" "FAIL  static: ships no rust-toolchain.toml" rust-toolchain.toml "[toolchain]\nchannel = \"stable\"\n"
 rm -rf "$WORK/std-copy"; cp -r "$STD" "$WORK/std-copy"
-printf '\nPinned at %s.\n' "$PIN" >> "$WORK/std-copy/README.md"
-refuse "static check fails when Markdown repeats a pinned version" "FAIL" python3 "$WORK/std-copy/test/static_checks.py"
+sed -i 's/ -D warnings//' "$WORK/std-copy/commands.toml"
+refuse "static check fails when the lint command stops denying warnings" "FAIL  static: commands.toml lint denies warnings" python3 -I "$WORK/std-copy/test/static_checks.py"
 rm -rf "$WORK/std-copy"; cp -r "$STD" "$WORK/std-copy"
-printf '\nRun `%s`.\n' "$(cmd lint)" >> "$WORK/std-copy/commands.md"
-refuse "static check fails when Markdown repeats a command" "FAIL" python3 "$WORK/std-copy/test/static_checks.py"
+sed -i '/^\[licenses\.private\]/,+1d' "$WORK/std-copy/deny.toml"
+refuse "static check fails when deny.toml stops ignoring private crates" "FAIL  static: deny.toml ignores private crates" python3 -I "$WORK/std-copy/test/static_checks.py"
 
 echo
 echo "passed=$pass failed=$fail skipped=$skip"

@@ -1,5 +1,0 @@
-# The Rust toolchain every repo pins (copy to the repo root). Rust ships
-# rustc, cargo, clippy and rustfmt as one release, so this is their version.
-[toolchain]
-channel = "1.100.1"
-components = ["rustfmt", "clippy", "llvm-tools-preview"]
