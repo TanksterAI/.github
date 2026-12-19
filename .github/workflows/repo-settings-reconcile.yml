@@ -127,7 +127,7 @@ jobs:
     runs-on: ${{ vars.CI_RUNNER || 'ubuntu-latest' }}
     timeout-minutes: 20
     # REQUIRED, and its absence was a live defect. `permissions: {}` above sets
-    # every scope to none, so actions/checkout could not read this PRIVATE
+    # every scope to none, so actions/checkout could not read this repository (PRIVATE then)
     # repository and failed with "Repository not found" -- GitHub returns 404
     # rather than 403 for an unauthorised private repo, which reads like the
     # repo is missing rather than like a permissions bug. The only scheduled
@@ -139,7 +139,9 @@ jobs:
       # This repository's settings.yml and scripts, also when another repository
       # calls it (a call's checkout would otherwise fetch the caller). A call reads
       # main: the policy as merged. Public, so the caller's token can read it.
-      - uses: actions/checkout@v7.0.1
+      # So a caller's pin fixes this file (its guards) only; settings.yml and the
+      # scripts come from main, which is reviewed like this file.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: ${{ github.repository_owner }}/.github
           ref: ${{ github.repository == format('{0}/.github', github.repository_owner) && github.sha || 'main' }}
@@ -335,10 +337,10 @@ jobs:
     # Any bot is held, not one login: a name that does not match (an App named
     # differently, a mistyped variable) must not lift the restriction.
     # And only in this repository: a call from another repository never prunes.
-    if: github.repository == format('{0}/.github', github.repository_owner) && (github.event_name != 'workflow_dispatch' || (inputs.repo == '' && !endsWith(github.triggering_actor, '[bot]')))
+    if: github.repository == format('{0}/.github', github.repository_owner) && inputs.repo == '' && (github.event_name != 'workflow_dispatch' || !endsWith(github.triggering_actor, '[bot]'))
     runs-on: ${{ vars.CI_RUNNER || 'ubuntu-latest' }}
     timeout-minutes: 30
-    # Checkout of this private repository only; every API call uses
+    # Checkout of this repository (public) only; every API call uses
     # ORG_ADMIN_TOKEN, never GITHUB_TOKEN.
     permissions:
       contents: read
@@ -409,7 +411,7 @@ jobs:
     name: Reconcile review-gate rulesets
     runs-on: ${{ vars.CI_RUNNER || 'ubuntu-latest' }}
     timeout-minutes: 20
-    # Checkout of this private repository only; every API call uses
+    # Checkout of this repository (public) only; every API call uses
     # ORG_ADMIN_TOKEN (Administration: write), never GITHUB_TOKEN.
     permissions:
       contents: read
