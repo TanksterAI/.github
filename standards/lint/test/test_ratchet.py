@@ -94,6 +94,28 @@ class Ratchet(unittest.TestCase):
         self.assertEqual(r.returncode, 1)
         self.assertIn("clippy::too_many_lines: 0 -> 1", r.stderr)
 
+    def test_clippy_level_filter_keeps_only_that_level(self) -> None:
+        span = {"is_primary": True, "file_name": "src/lib.rs", "line_start": 1, "column_start": 1}
+
+        def msg(code: str, level: str, line: int) -> str:
+            sp = [{**span, "line_start": line}]
+            body = {"code": {"code": code}, "spans": sp, "level": level}
+            return json.dumps({"reason": "compiler-message", "message": body})
+
+        text = "\n".join(
+            [msg("clippy::unwrap_used", "error", 1), msg("clippy::too_many_lines", "warning", 2)]
+        )
+        self.base.write_text(json.dumps({"clippy::too_many_lines": 1}))
+        args = ["--format", "clippy", "--baseline", str(self.base)]
+        self.assertEqual(run([*args, "--level", "warning"], text).returncode, 0)
+        self.assertEqual(run(args, text).returncode, 1)  # without the filter the error counts too
+        self.assertEqual(
+            run(
+                ["--format", "ruff", "--baseline", str(self.base), "--level", "warning"], "[]"
+            ).returncode,
+            2,
+        )
+
     def test_golangci_report_is_counted_by_linter(self) -> None:
         report = json.dumps({"Issues": [{"FromLinter": "gocognit"}, {"FromLinter": "gocognit"}]})
         self.base.write_text(json.dumps({"gocognit": 2}))

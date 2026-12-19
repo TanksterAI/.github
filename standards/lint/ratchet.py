@@ -21,7 +21,7 @@ input error.
 Formats read from standard input: `ruff` (a JSON array of findings with a
 `code`), `clippy` (cargo's JSON message lines, `--message-format json`),
 `golangci` (golangci-lint's JSON report) and `counts` (a JSON object of
-rule to count).
+rule to count). For clippy, `--level warning` counts only warnings.
 """
 
 from __future__ import annotations
@@ -58,7 +58,7 @@ def parse_json_line(line: str) -> dict[str, Any] | None:
     return data if isinstance(data, dict) else None
 
 
-def count_clippy(text: str) -> Counter[str]:
+def count_clippy(text: str, level: str | None = None) -> Counter[str]:
     seen: set[tuple[str, str, int, int]] = set()
     counts: Counter[str] = Counter()
     for line in text.splitlines():
@@ -66,6 +66,8 @@ def count_clippy(text: str) -> Counter[str]:
         if msg is None or msg.get("reason") != "compiler-message":
             continue
         body = msg.get("message", {})
+        if level is not None and body.get("level") != level:
+            continue
         code = (body.get("code") or {}).get("code")
         spans = [s for s in body.get("spans", []) if s.get("is_primary")]
         if not code or not spans:
@@ -129,12 +131,25 @@ def main(argv: list[str] | None = None) -> int:
     )
     ap.add_argument("--format", choices=sorted(FORMATS), required=True)
     ap.add_argument("--baseline", type=Path, required=True)
+    ap.add_argument(
+        "--level",
+        help="clippy only: count findings of this level (for example warning); a passing repo "
+        "has no others, because the blocking command already denies them",
+    )
     ap.add_argument("--update", action="store_true", help="lower the baseline to today's counts")
     ap.add_argument("--init", action="store_true", help="with --update: create a missing baseline")
     args = ap.parse_args(argv)
 
     try:
-        current = FORMATS[args.format](sys.stdin.read())
+        text = sys.stdin.read()
+        if args.level is not None and args.format != "clippy":
+            err("ratchet: --level applies to the clippy format only")
+            return 2
+        current = (
+            count_clippy(text, args.level)
+            if args.format == "clippy"
+            else FORMATS[args.format](text)
+        )
         baseline = load_baseline(args.baseline)
     except (ValueError, KeyError, TypeError) as exc:  # JSONDecodeError is a ValueError
         err(f"ratchet: cannot read input: {exc}")
