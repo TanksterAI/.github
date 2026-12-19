@@ -1,0 +1,18 @@
+# The exact commands every Rust repo exposes under these names. CI, the local
+# hooks and test/run.sh all read this file; commands.md only explains it.
+# Run from the workspace root.
+
+[commands]
+fmt = "cargo fmt --all -- --check"
+lint = "cargo clippy --workspace --all-targets --all-features -- -D warnings"
+# nextest does not run doctests, so test is two commands and both must pass.
+test = "cargo nextest run --workspace --all-features --profile ci"
+test-doc = "cargo test --workspace --doc"
+# Add --fail-under-lines N per repo once a floor is chosen; only ever raise it.
+coverage = "cargo llvm-cov nextest --workspace --all-features --lcov --output-path lcov.info"
+# BASE_REF is the branch the change will merge into.
+mutation-diff = "git diff \"${BASE_REF:-origin/main}...HEAD\" > mutants.diff && cargo mutants --in-diff mutants.diff --test-tool nextest --no-shuffle -j 2"
+# Nightly only. Same denominator and arguments in every shard; SHARD is K/N.
+mutation-shard = "cargo mutants --shard \"${SHARD:?set SHARD to K/N}\" --test-tool nextest --no-shuffle -j 2"
+# Always the three named checks: advisories are osv-scanner's job.
+deps = "cargo deny check licenses bans sources"
