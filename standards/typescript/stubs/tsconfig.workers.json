@@ -1,0 +1,7 @@
+{
+  "extends": "./.tankster/tsconfig.bundler.json",
+  "compilerOptions": {
+    "types": ["./worker-configuration.d.ts", "@cloudflare/vitest-plugin/types"]
+  },
+  "include": ["src", "test", "*.ts", "worker-configuration.d.ts"]
+}

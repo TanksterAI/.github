@@ -1,0 +1,8 @@
+{
+  "name": "unused-code",
+  "private": true,
+  "type": "module",
+  "devDependencies": {
+    "left-pad": "1.3.0"
+  }
+}

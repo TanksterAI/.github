@@ -1,0 +1,39 @@
+# npm scripts every TypeScript repo exposes
+
+Every TypeScript repository has the same eight script names, so a person, an agent, a git hook
+and CI all type the same thing. The commands behind them are written down once, in
+[`package-scripts.json`](package-scripts.json), per repo type (`node`, `workers`, `astro`). The
+exact-pinned dev dependencies come from [`versions.json`](versions.json). Nothing here repeats
+them.
+
+Print the fragment to merge into `package.json`:
+
+```sh
+node standards/typescript/package-fragment.mjs node     # or workers, astro
+```
+
+| Script          | Purpose                                                                              | Fails when                             |
+| --------------- | ------------------------------------------------------------------------------------ | -------------------------------------- |
+| `lint`          | lint rules only, including the type-aware promise rules                              | a rule at `error` fires                |
+| `format`        | writes formatting and import order                                                   | never (it fixes)                       |
+| `format:check`  | checks formatting and import order, changes nothing                                  | a file would change                    |
+| `typecheck`     | the type gate (Astro: Astro's own checker; Workers: generates runtime types first)   | any type error                         |
+| `test`          | the unit tests, once                                                                 | a test fails                           |
+| `test:coverage` | the tests with coverage and the thresholds in the Vitest config                      | a threshold is missed                  |
+| `test:mutation` | Stryker over everything the config mutates                                           | the score is under its break threshold |
+| `check`         | `lint`, `format:check`, `typecheck`, `test`: the fast gate, run by the pre-push hook | any step fails                         |
+
+Also defined for every repo type: `knip` (unused files, exports and dependencies),
+`test:mutation:diff` (Stryker on what changed against the base branch) and `check:full` (`check`,
+then `knip`, coverage and the diff-scoped mutation run).
+
+Rules for the scripts:
+
+- `lint` and `format:check` split the work of one Biome pass, because formatting and import order
+  are not lint rules. Between them nothing is skipped, and they do not overlap.
+- Keep the eight names exact. Add scripts of your own beside them, never instead of them.
+- CI calls these scripts and nothing else, so a passing `npm run check` locally means a passing
+  check in CI.
+- Dependencies are pinned exactly: no `^`, no `~`.
+- A repo adopting in steps can point `test:mutation` at a command that fails with a message, so
+  the name exists and the gap is loud.
