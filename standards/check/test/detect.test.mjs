@@ -2,20 +2,21 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { writeFileSync, chmodSync } from 'node:fs';
 import { join } from 'node:path';
-import { makeRepo, makeTools, run, TS_PKG } from './helpers.mjs';
+import { makeRepo, makeTools, run, installCheck, TS_PKG } from './helpers.mjs';
 
 const ALL = ['npm', 'ruff', 'mypy', 'pytest', 'mutmut', 'cargo', 'python3', 'python'];
 
-test('typescript repo: runs the five npm scripts in order and passes', () => {
+test('typescript repo: runs the npm scripts in order, the suite once (coverage runs it), and passes', () => {
   const dir = makeRepo({ 'package.json': TS_PKG });
   const t = makeTools(ALL);
   const r = run(dir, [], { bin: t.bin });
   assert.equal(r.code, 0, r.all);
   const npm = t.calls().filter((c) => c.startsWith('npm'));
   assert.deepEqual(npm.map((c) => c.split(' ').slice(0, 3).join(' ')), [
-    'npm run --silent', 'npm run --silent', 'npm run --silent', 'npm run --silent', 'npm run --silent',
+    'npm run --silent', 'npm run --silent', 'npm run --silent', 'npm run --silent',
   ]);
-  assert.deepEqual(npm.map((c) => c.split(' ')[3]), ['format:check', 'lint', 'typecheck', 'test', 'test:coverage']);
+  assert.deepEqual(npm.map((c) => c.split(' ')[3]), ['format:check', 'lint', 'typecheck', 'test:coverage']);
+  assert.match(r.out, /SKIP.*typescript.*test.*test:coverage/);
   assert.match(r.out, /PASS/);
 });
 
@@ -65,19 +66,22 @@ test('python repo: ruff and mypy absent is MISSING for each, tests still run', (
   assert.equal(r.code, 0, r.all);
   assert.match(r.out, /MISSING.*ruff.*pip install ruff/);
   assert.match(r.out, /MISSING.*mypy/);
-  assert.match(r.out, /PASS.*python.*test/);
+  assert.match(r.out, /PASS.*python.*coverage/);   // the suite runs once, through coverage
   assert.doesNotMatch(r.all, /TypeError/);
 });
 
-test('rust repo: fmt, clippy -D warnings, nextest', () => {
+test('rust repo: the commands come from standards/rust/commands.toml, run through sh with its expansions', () => {
   const dir = makeRepo({ 'Cargo.toml': '[package]\nname="x"\nversion="0.1.0"\n' });
   const t = makeTools(ALL);
-  const r = run(dir, [], { bin: t.bin });
+  const r = run(dir, [], { bin: t.bin, script: installCheck() });
   assert.equal(r.code, 0, r.all);
   const c = t.calls().join('\n');
-  assert.match(c, /cargo fmt --check/);
-  assert.match(c, /cargo clippy --all-targets -- -D warnings/);
-  assert.match(c, /cargo nextest run/);
+  assert.match(c, /^cargo fmt --all -- --check$/m);
+  assert.match(c, /^cargo clippy --workspace --all-features --all-targets -- -D warnings$/m);   // ${CARGO_SCOPE---workspace --all-features} defaulted
+  assert.match(c, /^cargo nextest run --workspace --all-features --profile ci$/m);
+  assert.match(c, /^cargo test --workspace --all-features --doc$/m);
+  assert.match(c, /^cargo deny check licenses bans sources$/m);
+  assert.ok(c.indexOf('nextest run') < c.indexOf('--doc'), 'test, then test-doc');
 });
 
 test('rust repo: cargo-nextest not installed is MISSING with the install hint', () => {
@@ -85,7 +89,7 @@ test('rust repo: cargo-nextest not installed is MISSING with the install hint', 
   const t = makeTools([]);
   writeFileSync(join(t.bin, 'cargo'), '#!/bin/sh\ncase "$1" in nextest) exit 101;; esac\nexit 0\n');
   chmodSync(join(t.bin, 'cargo'), 0o755);
-  const r = run(dir, [], { bin: t.bin });
+  const r = run(dir, [], { bin: t.bin, script: installCheck() });
   assert.equal(r.code, 0, r.all);
   assert.match(r.out, /MISSING.*test.*cargo nextest/);
   assert.match(r.out, /cargo install cargo-nextest/);
@@ -94,7 +98,7 @@ test('rust repo: cargo-nextest not installed is MISSING with the install hint', 
 test('polyglot repo runs every language it finds', () => {
   const dir = makeRepo({ 'package.json': TS_PKG, 'Cargo.toml': '[package]\nname="x"\nversion="0.1.0"\n' });
   const t = makeTools(ALL);
-  const r = run(dir, [], { bin: t.bin });
+  const r = run(dir, [], { bin: t.bin, script: installCheck() });
   assert.equal(r.code, 0, r.all);
   assert.match(r.out, /typescript/);
   assert.match(r.out, /rust/);

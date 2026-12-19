@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { join } from 'node:path';
 import { writeFileSync, chmodSync, readFileSync } from 'node:fs';
-import { makeRepo, makeTools, run, git, write, TS_PKG } from './helpers.mjs';
+import { makeRepo, makeTools, run, git, write, installCheck, TS_PKG } from './helpers.mjs';
 
 const ALL = ['npm', 'ruff', 'mypy', 'pytest', 'mutmut', 'cargo', 'python3', 'python'];
 const names = (t) => t.calls().filter((c) => c.startsWith('npm')).map((c) => c.split(' ')[3]);
@@ -52,12 +52,12 @@ test('--mutation is opt-in, diff-scoped, and advisory unless enforced', () => {
   const dir = makeRepo({ 'package.json': TS_PKG, 'src/a.ts': 'a' });
   git(dir, 'checkout', '-q', '-b', 'topic');
   write(dir, 'src/a.ts', 'changed'); git(dir, 'commit', '-qam', 'change');
-  const t = makeTools(ALL, { failOn: { npm: ['test:mutation'] } });
+  const t = makeTools(ALL, { failOn: { npm: ['test:mutation:diff'] } });
   const plain = run(dir, [], { bin: t.bin, env: { GITHUB_BASE_REF: 'main' } });
-  assert.ok(!names(t).includes('test:mutation'), 'not run without --mutation');
+  assert.ok(!names(t).includes('test:mutation:diff'), 'not run without --mutation');
   assert.equal(plain.code, 0);
   const r = run(dir, ['--mutation', '--base', 'main'], { bin: t.bin });
-  assert.ok(names(t).includes('test:mutation'));
+  assert.ok(names(t).includes('test:mutation:diff'));
   assert.equal(r.code, 0, 'advisory by default: a survivor does not fail');
   assert.match(r.out, /WARN.*mutation/);
   write(dir, '.github/quality.json', { version: 1, advisory: [] });
@@ -69,7 +69,7 @@ test('--mutation without a resolvable base says so instead of mutating everythin
   const dir = makeRepo({ 'package.json': TS_PKG });
   const t = makeTools(ALL);
   const r = run(dir, ['--mutation', '--base', 'nope'], { bin: t.bin });
-  assert.ok(!names(t).includes('test:mutation'));
+  assert.ok(!names(t).includes('test:mutation:diff'));
   assert.match(r.out, /MISSING.*mutation.*base/);
 });
 
@@ -78,9 +78,9 @@ test('--mutation on rust passes cargo-mutants a diff file via --in-diff', () => 
   git(dir, 'checkout', '-q', '-b', 'topic');
   write(dir, 'src/lib.rs', '//b'); git(dir, 'commit', '-qam', 'c');
   const t = makeTools(ALL);
-  const r = run(dir, ['--mutation', '--base', 'main'], { bin: t.bin });
+  const r = run(dir, ['--mutation', '--base', 'main'], { bin: t.bin, script: installCheck() });
   assert.equal(r.code, 0, r.all);
-  assert.match(t.calls().join('\n'), /cargo mutants --in-diff \S+\.diff/);
+  assert.match(t.calls().join('\n'), /cargo mutants --in-diff \S+mutants\.diff --no-shuffle -j 2/);
 });
 
 test('usage errors exit 2', () => {
@@ -175,7 +175,7 @@ test('a Python coverage floor is enforced by pytest, so it is not reported as un
 
 test('a Rust coverage floor has no tool at all: reported', () => {
   const dir = makeRepo({ 'Cargo.toml': '[package]\nname="x"\nversion="0.1.0"\n', '.github/quality.json': floorQ({ coverage_lines: 70 }) });
-  const r = run(dir, [], { bin: makeTools(ALL).bin });
+  const r = run(dir, [], { bin: makeTools(ALL).bin, script: installCheck() });
   assert.match(r.out, /floor set but not enforced for rust: coverage_lines=70/);
 });
 

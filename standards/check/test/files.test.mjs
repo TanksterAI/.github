@@ -111,7 +111,7 @@ function configValues() {
   const example = read('quality.example.json');
   const schema = read('quality.schema.json');
   const limits = JSON.parse(realLimits().text);
-  const numbers = new Set([limits.max_changed_lines, check.DEFAULT_LIMIT, ...Object.values(example.floors || {})].filter((n) => Number.isFinite(n)));
+  const numbers = new Set([limits.max_changed_lines, limits.max_source_lines, check.DEFAULT_SOURCE_LIMIT, check.DEFAULT_TOTAL_LIMIT, ...Object.values(example.floors || {})].filter((n) => Number.isFinite(n)));
   // list-shaped values: "a", "b" lists of steps, defaults, and the example's own arrays
   const lists = [];
   const add = (a) => { if (Array.isArray(a) && a.length) lists.push(a); };

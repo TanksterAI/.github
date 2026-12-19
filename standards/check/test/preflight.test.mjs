@@ -1,11 +1,11 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, writeFileSync, chmodSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, writeFileSync, chmodSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { makeRepo, makeTools, run, git, write, TS_PKG } from './helpers.mjs';
+import { makeRepo, makeTools, run, git, write, installCheck, TS_PKG } from './helpers.mjs';
 
 const check = await import(join(dirname(fileURLToPath(import.meta.url)), '..', 'check.mjs'));
 const ALL = ['npm', 'python3', 'python', 'cargo'];
@@ -19,7 +19,7 @@ test('--preflight on a fresh branch: branch, base, tools, quality.json, limits',
   assert.match(r.out, /fresh/);
   assert.match(r.out, /tools ok: typescript: npm/);
   assert.match(r.out, /floors: coverage_lines=75/);
-  assert.match(r.out, new RegExp(`size limit: ${check.DEFAULT_LIMIT}`));
+  assert.match(r.out, new RegExp(`size limit: ${check.DEFAULT_SOURCE_LIMIT} source lines, ${check.DEFAULT_TOTAL_LIMIT} total`));
   assert.doesNotMatch(r.out, /MISSING/);
 });
 
@@ -105,4 +105,57 @@ test('a hung tool cannot hold --preflight for long: probes have a short timeout'
   const r = run(dir, ['--preflight'], { bin: t.bin });
   assert.equal(r.code, 0);
   assert.ok(Date.now() - t0 < 12000, 'preflight must not wait out a hung probe');
+});
+
+// ---- jj colocated repositories: a detached HEAD is the normal state there
+
+function colocated() {
+  const dir = makeRepo({ 'package.json': TS_PKG });
+  git(dir, 'checkout', '-q', '-b', 'feature/jj');
+  write(dir, 'a.txt', '1'); git(dir, 'add', '-A'); git(dir, 'commit', '-qm', 'work');
+  git(dir, 'checkout', '-q', '--detach');
+  mkdirSync(join(dir, '.jj'));   // no jj binary needed: the directory is the signal
+  return dir;
+}
+
+test('--preflight in a jj colocated repo does not warn about a detached HEAD', () => {
+  const dir = colocated();
+  const r = run(dir, ['--preflight', '--base', 'main'], { bin: makeTools(ALL).bin });
+  assert.equal(r.code, 0, r.all);
+  assert.doesNotMatch(r.out, /WARN default branch/);
+  assert.doesNotMatch(r.out, /WARN/);
+  assert.match(r.out, /branch: .*jj/);
+});
+
+test('--preflight in a jj colocated repo still reports staleness against the base', () => {
+  const dir = colocated();
+  git(dir, 'checkout', '-q', 'main');
+  write(dir, 'x.txt', '1'); git(dir, 'add', '-A'); git(dir, 'commit', '-qm', 'main moves');
+  git(dir, 'checkout', '-q', 'feature/jj'); git(dir, 'checkout', '-q', '--detach');
+  const r = run(dir, ['--preflight', '--base', 'main'], { bin: makeTools(ALL).bin });
+  assert.match(r.out, /WARN stale: 1 commit.* behind main/);
+  assert.doesNotMatch(r.out, /WARN default branch/);
+});
+
+test('--preflight on a plain detached HEAD (no .jj) still warns', () => {
+  const dir = makeRepo({ 'package.json': TS_PKG });
+  git(dir, 'checkout', '-q', '--detach');
+  const r = run(dir, ['--preflight', '--base', 'main'], { bin: makeTools(ALL).bin });
+  assert.match(r.out, /WARN default branch: .*detached HEAD/);
+});
+
+test('--preflight in a jj repo sitting on the default branch still warns about the default branch', () => {
+  const dir = makeRepo({ 'package.json': TS_PKG });
+  mkdirSync(join(dir, '.jj'));
+  const r = run(dir, ['--preflight', '--base', 'main'], { bin: makeTools(ALL).bin });
+  assert.match(r.out, /WARN default branch/);
+});
+
+test('--preflight for rust names a missing commands.toml next to check.mjs', () => {
+  const dir = makeRepo({ 'Cargo.toml': '[package]\nname="x"\nversion="0.1.0"\n' });
+  git(dir, 'checkout', '-q', '-b', 'feature/r');
+  const bad = run(dir, ['--preflight', '--base', 'main'], { bin: makeTools(ALL).bin, script: installCheck({ commands: null }) });
+  assert.match(bad.out, /MISSING rust standards\/rust\/commands\.toml/);
+  const good = run(dir, ['--preflight', '--base', 'main'], { bin: makeTools(ALL).bin, script: installCheck() });
+  assert.doesNotMatch(good.out, /commands\.toml/);
 });

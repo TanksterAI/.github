@@ -43,8 +43,10 @@
           "format",
           "lint",
           "typecheck",
+          "knip",
           "test",
           "coverage",
+          "deps",
           "mutation"
         ]
       },
@@ -61,8 +63,10 @@
           "format",
           "lint",
           "typecheck",
+          "knip",
           "test",
           "coverage",
+          "deps",
           "mutation"
         ]
       },

@@ -1,6 +1,9 @@
 {
-  "_comment": "Org defaults for pr_policy.py. A repository may override keys in .github/pr-policy.json, which is always read from the base commit so a pull request cannot loosen the bar it is judged by. Every check is advisory until the lane is switched to enforce.",
-  "max_changed_lines": 400,
+  "_comment": "Org defaults for pr_policy.py. The size rule counts hand-written source lines (max_source_lines): files matching a non_source glob (tests, fixtures, snapshots, docs, generated, lockfiles) do not count toward it, and anything unrecognised counts as source. max_changed_lines is a ceiling on the total of everything not under exclude. The target_ keys are the plan's goals, documented here and never enforced. A repository may override keys in .github/pr-policy.json, which is always read from the base commit so a pull request cannot loosen the bar it is judged by. Every check is advisory until the lane is switched to enforce.",
+  "max_source_lines": 400,
+  "max_changed_lines": 2000,
+  "target_source_lines": 300,
+  "target_merge": "same-day",
   "max_changed_files": null,
   "max_branch_age_days": 2,
   "require_test_change": true,
@@ -12,6 +15,10 @@
     "tests-with-change": "no-test-needed"
   },
   "waive_body_prefix": "no-test-needed:",
+  "waiver_reason_prefix": "waiver-reason:",
+  "min_waiver_reason_chars": 10,
+  "min_waiver_reason_distinct_chars": 4,
+  "placeholder_reasons": ["todo", "tbd", "fixme", "xxx", "reason", "none", "n/a", "na", "waiver", "why", "wip"],
   "exempt_authors": ["renovate[bot]", "dependabot[bot]", "tankster-standards-sync[bot]"],
   "exclude": {
     "lockfiles": [
@@ -25,7 +32,21 @@
     ],
     "vendored": ["vendor/", "node_modules/", "third_party/"]
   },
-  "non_source": ["*.d.ts", "*.config.*", "*.config"],
+  "non_source": {
+    "tests": [
+      "tests/", "test/", "__tests__/", "spec/", "specs/", "e2e/", "cypress/",
+      "*.test.*", "*.spec.*", "*.e2e-spec.*", "*.cy.*", "test_*.py", "*_test.py", "*_test.go", "*_test.rs", "conftest.py"
+    ],
+    "fixtures": ["fixtures/", "__fixtures__/", "testdata/", "test-data/", "*.fixture.*", "*.fixtures.*"],
+    "snapshots": ["__snapshots__/", "*.snap", "*.snapshot"],
+    "docs": ["docs/", "*.md", "*.mdx", "*.rst", "*.txt", "*.adoc"],
+    "generated": ["*.generated.*", "*.gen.*", "*.pb.go", "*_pb2.py", "worker-configuration.d.ts"],
+    "lockfiles": [
+      "package-lock.json", "npm-shrinkwrap.json", "pnpm-lock.yaml", "yarn.lock", "bun.lock", "bun.lockb",
+      "Cargo.lock", "uv.lock", "poetry.lock", "Pipfile.lock", "go.sum", "Gemfile.lock", "composer.lock", "*.lock"
+    ]
+  },
+  "tests_exempt": ["*.d.ts", "*.config.*", "*.config"],
   "source_extensions": [
     ".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".astro", ".vue", ".svelte",
     ".py", ".rs", ".go", ".java", ".kt", ".rb", ".php"

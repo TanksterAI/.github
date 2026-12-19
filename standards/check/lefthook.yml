@@ -1,5 +1,7 @@
 # Tankster AI shared hooks (lefthook). Both hooks call the same script CI
-# runs, so a hook that passes here is a CI job that passes.
+# runs (standards/check/check.mjs), so a hook that passes here is a CI job that
+# passes. pre-commit runs `--fast` (staged files, untyped lint tier); pre-push
+# runs `--full` (typed lint rules, typecheck, tests). `--help` lists what each does.
 #
 # Use it one of two ways:
 #   1. Copy this file to the repo root as lefthook.yml (check.mjs lives at

@@ -61,8 +61,8 @@ exit 0
 }
 
 /** Run check.mjs in `cwd`. PATH is the shim dir plus the system dirs (git lives there). */
-export function run(cwd, args = [], { bin, env = {} } = {}) {
-  const r = spawnSync(process.execPath, [CHECK, ...args], {
+export function run(cwd, args = [], { bin, env = {}, script = CHECK } = {}) {
+  const r = spawnSync(process.execPath, [script, ...args], {
     cwd,
     encoding: 'utf8',
     env: { PATH: `${bin || '/nonexistent'}:/usr/bin:/bin`, HOME: cwd, ...env },
@@ -72,9 +72,25 @@ export function run(cwd, args = [], { bin, env = {} } = {}) {
 
 export const TS_PKG = {
   name: 'x',
-  scripts: { lint: 'biome lint .', 'format:check': 'biome format .', typecheck: 'tsc --noEmit', test: 'node --test', 'test:coverage': 'c8 node --test', 'test:mutation': 'stryker run' },
+  scripts: { lint: 'biome lint .', 'format:check': 'biome format .', typecheck: 'tsc --noEmit', test: 'node --test', 'test:coverage': 'c8 node --test', 'test:mutation': 'stryker run', 'test:mutation:diff': 'node standards/typescript/mutate-diff.mjs --base origin/main' },
 };
 export const exists = existsSync;
+
+/**
+ * check.mjs reads the Rust commands from standards/rust/ NEXT TO ITSELF (never from the repository
+ * being checked: that copy can be a pull request's own). So a Rust test installs a copy of check.mjs
+ * into a throw-away standards/ tree that holds the given commands.toml and versions.toml, and runs that.
+ */
+export function installCheck({ commands = realRust().commands.text, versions = realRust().versions.text } = {}) {
+  const root = mkdtempSync(join(tmpdir(), 'check-install-'));
+  mkdirSync(join(root, 'standards/check'), { recursive: true });
+  mkdirSync(join(root, 'standards/rust'), { recursive: true });
+  const script = join(root, 'standards/check/check.mjs');
+  writeFileSync(script, readFileSync(CHECK, 'utf8'));
+  if (commands !== null) writeFileSync(join(root, 'standards/rust/commands.toml'), commands);
+  if (versions !== null) writeFileSync(join(root, 'standards/rust/versions.toml'), versions);
+  return script;
+}
 
 // The real org limits file and the real repository-template seed. Each is read from the
 // tree if it is there, else from git (the branch that owns it), else from the copy in
@@ -95,3 +111,8 @@ function realOrFixture(treePath, ref, gitPath, fixture) {
 }
 export const realLimits = () => realOrFixture('standards/pr-policy/limits.json', 'standards/trunk-xp', 'standards/pr-policy/limits.json', 'limits.json');
 export const realSeed = () => realOrFixture('standards/template/common/quality.json', 'standards/sync-and-template', 'standards/template/common/quality.json', 'seed-quality.json');
+
+export const realRust = () => ({
+  commands: realOrFixture('standards/rust/commands.toml', 'standards/rust', 'standards/rust/commands.toml', 'rust-commands.toml'),
+  versions: realOrFixture('standards/rust/versions.toml', 'standards/rust', 'standards/rust/versions.toml', 'rust-versions.toml'),
+});

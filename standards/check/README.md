@@ -8,6 +8,15 @@ described by `quality.schema.json` (defaults live there) with a worked example
 in `quality.example.json`. This file states no value that either of those
 holds: read them.
 
+## Rust commands
+
+Rust steps run the command strings in `standards/rust/commands.toml`, read from
+the `standards/rust/` directory next to this file (never from the repository
+being checked, whose copy can be a pull request's own), with the toolchain
+channel from `versions.toml` there. `sh -c` is used only for those strings,
+never with text from a pull request or an agent interpolated into them: the
+base ref reaches them as `BASE_REF`, after a safe-name check.
+
 ## Where it lives
 
 The one canonical path in a repository is `standards/check/check.mjs`. The
