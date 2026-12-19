@@ -1,0 +1,103 @@
+# Reusable trunk-based and XP checks on a pull request: size, branch age, tests
+# with change, coverage ratchet and a weak test-first signal. See
+# docs/trunk-based-and-xp.md and standards/pr-policy/pr_policy.py.
+#
+# Off by default, so moving the @v1 tag changes nothing for any caller. The lane
+# is the stricter of the `lane` input and the org variable CI_QUALITY_LANE
+# (off | advisory | enforce). While it is off the job is skipped before it takes
+# a runner, so it costs no minutes. Unrecognised values mean off.
+#
+# Caller (the pull_request event only; never pull_request_target):
+#
+#   pr-policy:
+#     uses: TanksterAI/.github/.github/workflows/pr-policy.yml@v1
+#     with:
+#       lane: advisory      # optional; the org variable can switch it on instead
+#
+# Safety: nothing from the pull request (branch name, author, labels, body) is
+# placed in a script; it all arrives through `env:` and is only compared and
+# counted. The repository's own code is never executed, so a hostile pull
+# request cannot run anything here. No secrets, read-only token.
+name: pr-policy
+
+on:
+  workflow_call:
+    inputs:
+      lane:
+        description: off, advisory or enforce. The org variable CI_QUALITY_LANE can only raise it.
+        type: string
+        default: off
+      coverage:
+        description: >-
+          Optional. Measured coverage percent for this pull request (from an
+          earlier job's output). Empty skips the coverage check.
+        type: string
+        default: ""
+      coverage-base:
+        description: Optional. Coverage percent measured on the base, for the no-drop check.
+        type: string
+        default: ""
+      standards-ref:
+        description: Ref of TanksterAI/.github that supplies pr_policy.py and limits.json.
+        type: string
+        default: v1
+      runs-on:
+        description: >-
+          Runner label. Empty uses the CI_RUNNER variable, then ubuntu-latest,
+          like the other reusable workflows.
+        type: string
+        default: ""
+
+permissions:
+  contents: read
+
+jobs:
+  pr-policy:
+    name: PR policy
+    # Skipped (no runner, no minutes) unless the input or the org variable
+    # names advisory or enforce. contains() on an array is case-insensitive.
+    if: >-
+      contains(fromJSON('["advisory","enforce"]'), inputs.lane)
+      || contains(fromJSON('["advisory","enforce"]'), vars.CI_QUALITY_LANE)
+    runs-on: ${{ inputs.runs-on || vars.CI_RUNNER || 'ubuntu-latest' }}
+    timeout-minutes: 5
+    # An advisory run must never turn a pull request red, even if the runner fails.
+    continue-on-error: ${{ !(contains(fromJSON('["enforce"]'), inputs.lane) || contains(fromJSON('["enforce"]'), vars.CI_QUALITY_LANE)) }}
+    permissions:
+      contents: read
+    steps:
+      - name: Check out the pull request (full history, no token kept)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Fetch the policy script (public repository, no token)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: TanksterAI/.github
+          ref: ${{ inputs.standards-ref }}
+          path: .pr-policy-standards
+          sparse-checkout: standards/pr-policy
+          persist-credentials: false
+
+      - name: Run the policy
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 -I .pr-policy-standards/standards/pr-policy/pr_policy.py check \
+            --base "${BASE_SHA}" --head "${HEAD_SHA}" \
+            --lane "${LANE_INPUT}" --lane-var "${LANE_VAR}" \
+            --coverage "${COVERAGE}" --coverage-base "${COVERAGE_BASE}"
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          LANE_INPUT: ${{ inputs.lane }}
+          LANE_VAR: ${{ vars.CI_QUALITY_LANE }}
+          COVERAGE: ${{ inputs.coverage }}
+          COVERAGE_BASE: ${{ inputs.coverage-base }}
+          # Untrusted text: only ever read by the script as data.
+          PR_AUTHOR: ${{ github.event.pull_request.user.login }}
+          PR_HEAD_REF: ${{ github.event.pull_request.head.ref }}
+          PR_LABELS: ${{ toJSON(github.event.pull_request.labels.*.name) }}
+          PR_BODY: ${{ github.event.pull_request.body }}

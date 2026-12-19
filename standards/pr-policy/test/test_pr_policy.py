@@ -1,0 +1,654 @@
+"""Tests for standards/pr-policy/pr_policy.py.
+
+Each test builds a real git repository in a temp directory, makes a base commit
+and one or more branch commits, and runs the script exactly as the workflow
+does. Every rule is shown both catching what it is for and staying quiet on a
+change it must allow.
+
+    python3 -m unittest discover -s standards/pr-policy/test -v
+
+Standard library only; nothing is installed and no network is used.
+"""
+
+import json
+import os
+import re
+import subprocess
+import sys
+import tempfile
+import unittest
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+ROOT = os.path.dirname(HERE)
+SCRIPT = os.path.join(ROOT, "pr_policy.py")
+WORKFLOW = os.path.join(os.path.dirname(os.path.dirname(ROOT)), ".github", "workflows", "pr-policy.yml")
+
+DAY = 86400
+T0 = 1_800_000_000  # a fixed "now" far from any real clock
+
+GIT_LOCATION = ("GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY",
+                "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_PREFIX", "GIT_NAMESPACE", "GIT_CEILING_DIRECTORIES")
+POLICY_ENV = ("PR_POLICY_LANE", "PR_POLICY_LANE_VAR", "PR_AUTHOR", "PR_LABELS", "PR_BODY", "PR_HEAD_REF",
+              "GITHUB_ACTIONS", "GITHUB_STEP_SUMMARY")
+
+
+def clean_env():
+    return {k: v for k, v in os.environ.items() if k not in GIT_LOCATION and k not in POLICY_ENV}
+
+
+def load_json(path):
+    with open(path) as fh:
+        return json.load(fh)
+
+
+def lines(n, tag="line"):
+    return "".join(f"{tag} {i}\n" for i in range(n))
+
+
+class Repo:
+    def __init__(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.dir = self.tmp.name
+        self.git("init", "-q", "-b", "main")
+        self.git("config", "user.email", "t@example.invalid")
+        self.git("config", "user.name", "T")
+        self.git("config", "commit.gpgsign", "false")
+
+    def close(self):
+        self.tmp.cleanup()
+
+    def git(self, *args, env=None):
+        e = clean_env()
+        e.update(env or {})
+        p = subprocess.run(["git", *args], cwd=self.dir, capture_output=True, text=True, env=e)
+        if p.returncode != 0:
+            raise RuntimeError(f"git {args} failed: {p.stderr}")
+        return p.stdout.strip()
+
+    def commit(self, files, msg="c", when=T0):
+        """files maps path to text, bytes or None (delete). Returns the sha."""
+        for path, content in files.items():
+            full = os.path.join(self.dir, path)
+            if content is None:
+                os.remove(full)
+                continue
+            os.makedirs(os.path.dirname(full), exist_ok=True)
+            with open(full, "wb") as f:
+                f.write(content if isinstance(content, bytes) else content.encode())
+        self.git("add", "-A")
+        stamp = f"{when} +0000"
+        self.git("commit", "-q", "--allow-empty", "-m", msg,
+                 env={"GIT_AUTHOR_DATE": stamp, "GIT_COMMITTER_DATE": stamp})
+        return self.git("rev-parse", "HEAD")
+
+    def branch(self, name="feature"):
+        self.git("checkout", "-q", "-b", name)
+
+    def run(self, *args, env=None, script_args=True):
+        e = clean_env()
+        e.update(env or {})
+        p = subprocess.run([sys.executable, "-I", SCRIPT, *args], cwd=self.dir, capture_output=True,
+                           text=True, env=e)
+        return p
+
+    def check(self, base, head, *extra, lane="enforce", now=T0, env=None, raw=False):
+        args = ["check", "--base", base, "--head", head, "--lane", lane, "--now", str(now), "--json", *extra]
+        p = self.run(*args, env=env)
+        if raw:
+            return p
+        try:
+            data = json.loads(p.stdout.strip().splitlines()[-1]) if p.stdout.strip() else None
+        except json.JSONDecodeError:
+            data = None
+        return p.returncode, data, p
+
+
+def rules(data):
+    return sorted({f["rule"] for f in data["findings"] if f["severity"] == "violation"})
+
+
+def notes(data):
+    return sorted({f["rule"] for f in data["findings"] if f["severity"] == "note"})
+
+
+class Base(unittest.TestCase):
+    def setUp(self):
+        self.r = Repo()
+        self.addCleanup(self.r.close)
+        self.base = self.r.commit({"README.md": "x\n", "src/app.ts": "export const a = 1\n"}, "base")
+        self.r.branch()
+
+
+class SizeRule(Base):
+    def test_small_change_passes(self):
+        h = self.r.commit({"src/app.ts": lines(50), "src/app.test.ts": lines(10)})
+        rc, d, _ = self.r.check(self.base, h)
+        self.assertEqual(rc, 0, d)
+        self.assertNotIn("size", rules(d))
+
+    def test_over_limit_is_flagged_and_fails_in_enforce(self):
+        h = self.r.commit({"src/app.ts": lines(390), "src/app.test.ts": lines(30)})
+        rc, d, _ = self.r.check(self.base, h)
+        self.assertEqual(rc, 1)
+        self.assertEqual(rules(d), ["size"])
+
+    def test_limit_is_inclusive(self):
+        # src/app.ts has 1 line at base: 399 new lines is +399 -1 = 400, exactly the limit.
+        h = self.r.commit({"src/app.ts": lines(399)})
+        rc, d, _ = self.r.check(self.base, h, "--labels", "no-test-needed")
+        self.assertEqual(d["stats"]["changed_lines"], 400)
+        self.assertNotIn("size", rules(d))
+        h2 = self.r.commit({"src/app.ts": lines(400)})
+        rc, d, _ = self.r.check(self.base, h2, "--labels", "no-test-needed")
+        self.assertEqual(d["stats"]["changed_lines"], 401)
+        self.assertIn("size", rules(d))
+
+    def test_lockfile_is_excluded(self):
+        h = self.r.commit({"package-lock.json": lines(5000), "pnpm-lock.yaml": lines(900), "Cargo.lock": lines(900),
+                           "src/app.ts": lines(5), "src/app.test.ts": "t\n"})
+        rc, d, _ = self.r.check(self.base, h)
+        self.assertEqual(rc, 0, d)
+
+    def test_generated_and_vendored_are_excluded(self):
+        h = self.r.commit({"dist/bundle.js": lines(900), "public/app.min.js": lines(900),
+                           "test/__snapshots__/a.snap": lines(900), "worker-configuration.d.ts": lines(900),
+                           "vendor/tankster-ui/x.css": lines(900), "e2e/vendor/checks.mjs": lines(900),
+                           "src/gen.generated.ts": lines(900), "src/app.ts": lines(5), "src/app.test.ts": "t\n"})
+        rc, d, _ = self.r.check(self.base, h)
+        self.assertEqual(rc, 0, d)
+        self.assertEqual(d["stats"]["changed_lines"], 7)
+
+    def test_binary_files_count_zero(self):
+        h = self.r.commit({"img/logo.png": bytes(range(256)) * 400, "src/app.ts": lines(3), "src/app.test.ts": "t\n"})
+        rc, d, _ = self.r.check(self.base, h)
+        self.assertNotIn("size", rules(d))
+
+    def test_pure_rename_costs_nothing(self):
+        self.r.git("checkout", "-q", "main")
+        b2 = self.r.commit({"src/big.ts": lines(600)}, "big")
+        self.r.branch("renamer")
+        self.r.git("mv", "src/big.ts", "src/large.ts")
+        h = self.r.commit({}, "rename")
+        rc, d, _ = self.r.check(b2, h)
+        self.assertNotIn("size", rules(d), d)
+
+    def test_exempt_author_skips_size(self):
+        h = self.r.commit({"src/app.ts": lines(900), "src/app.test.ts": "t\n"})
+        rc, d, _ = self.r.check(self.base, h, "--author", "renovate[bot]")
+        self.assertEqual(rc, 0, d)
+
+    def test_override_label_waives_size(self):
+        h = self.r.commit({"src/app.ts": lines(900), "src/app.test.ts": "t\n"})
+        rc, d, _ = self.r.check(self.base, h, "--labels", json.dumps(["size/override"]))
+        self.assertEqual(rc, 0, d)
+        self.assertTrue(any(w["rule"] == "size" for w in d["waived"]))
+
+    def test_exempt_head_branch_skips_size_and_age(self):
+        h = self.r.commit({"src/app.ts": lines(900), "src/app.test.ts": "t\n"}, when=T0 - 10 * DAY)
+        rc, d, _ = self.r.check(self.base, h, "--head-ref", "release/2026-12")
+        self.assertEqual(rc, 0, d)
+        rc, d, _ = self.r.check(self.base, h, "--head-ref", "develop")
+        self.assertEqual(rc, 0, d)
+        rc, d, _ = self.r.check(self.base, h, "--head-ref", "feature/x")
+        self.assertEqual(rc, 1)
+
+    def test_repo_config_from_base_changes_the_limit(self):
+        self.r.git("checkout", "-q", "main")
+        b2 = self.r.commit({".github/pr-policy.json": json.dumps({"max_changed_lines": 1000})}, "cfg")
+        self.r.branch("f2")
+        h = self.r.commit({"src/app.ts": lines(900), "src/app.test.ts": "t\n"})
+        rc, d, _ = self.r.check(b2, h)
+        self.assertEqual(rc, 0, d)
+
+    def test_pull_request_cannot_loosen_its_own_limit(self):
+        h = self.r.commit({".github/pr-policy.json": json.dumps({"max_changed_lines": 100000}),
+                           "src/app.ts": lines(900), "src/app.test.ts": "t\n"})
+        rc, d, _ = self.r.check(self.base, h)
+        self.assertEqual(rc, 1)
+        self.assertIn("size", rules(d))
+
+    def test_invalid_repo_config_falls_back_to_defaults_with_a_note(self):
+        self.r.git("checkout", "-q", "main")
+        b2 = self.r.commit({".github/pr-policy.json": "{not json"}, "cfg")
+        self.r.branch("f3")
+        h = self.r.commit({"src/app.ts": lines(900), "src/app.test.ts": "t\n"})
+        rc, d, _ = self.r.check(b2, h)
+        self.assertIn("size", rules(d))
+        self.assertIn("config", notes(d))
+
+
+class BranchAge(Base):
+    def test_old_branch_is_flagged(self):
+        h = self.r.commit({"src/app.ts": "a\n", "src/app.test.ts": "t\n"}, when=T0 - 3 * DAY)
+        rc, d, _ = self.r.check(self.base, h)
+        self.assertEqual(rules(d), ["branch-age"])
+        self.assertEqual(rc, 1)
+
+    def test_young_branch_passes(self):
+        h = self.r.commit({"src/app.ts": "a\n", "src/app.test.ts": "t\n"}, when=T0 - DAY)
+        rc, d, _ = self.r.check(self.base, h)
+        self.assertEqual(rc, 0, d)
+
+    def test_exactly_two_days_passes(self):
+        h = self.r.commit({"src/app.ts": "a\n", "src/app.test.ts": "t\n"}, when=T0 - 2 * DAY)
+        rc, d, _ = self.r.check(self.base, h)
+        self.assertEqual(rc, 0, d)
+
+    def test_age_is_measured_from_the_oldest_commit(self):
+        self.r.commit({"a.txt": "1\n"}, when=T0 - 5 * DAY)
+        h = self.r.commit({"src/app.ts": "a\n", "src/app.test.ts": "t\n"}, when=T0 - 60)
+        rc, d, _ = self.r.check(self.base, h)
+        self.assertIn("branch-age", rules(d))
+
+    def test_rebase_does_not_reset_the_age(self):
+        # The committer date moves on a rebase; the author date does not.
+        self.r.commit({"src/app.ts": "a\n", "src/app.test.ts": "t\n"}, when=T0 - 4 * DAY)
+        self.r.git("commit", "-q", "--amend", "--no-edit", "--date", f"{T0 - 4 * DAY} +0000",
+                   env={"GIT_COMMITTER_DATE": f"{T0} +0000"})
+        h = self.r.git("rev-parse", "HEAD")
+        rc, d, _ = self.r.check(self.base, h)
+        self.assertIn("branch-age", rules(d))
+
+    def test_no_commits_beyond_base_is_clean(self):
+        rc, d, _ = self.r.check(self.base, self.base)
+        self.assertEqual(rc, 0)
+        self.assertEqual(d["findings"], [])
+
+    def test_trunk_false_in_base_config_turns_age_off(self):
+        self.r.git("checkout", "-q", "main")
+        b2 = self.r.commit({".github/pr-policy.json": json.dumps({"trunk": False})}, "cfg")
+        self.r.branch("long")
+        h = self.r.commit({"src/app.ts": "a\n", "src/app.test.ts": "t\n"}, when=T0 - 9 * DAY)
+        rc, d, _ = self.r.check(b2, h)
+        self.assertEqual(rc, 0, d)
+
+
+class TestsWithChange(Base):
+    def test_source_without_test_is_flagged(self):
+        h = self.r.commit({"src/app.ts": lines(5)})
+        rc, d, _ = self.r.check(self.base, h)
+        self.assertEqual(rules(d), ["tests-with-change"])
+        self.assertEqual(rc, 1)
+
+    def test_source_with_test_passes(self):
+        h = self.r.commit({"src/app.ts": lines(5), "src/app.test.ts": "t\n"})
+        self.assertEqual(self.r.check(self.base, h)[0], 0)
+
+    def test_python_test_prefix_and_tests_dir(self):
+        h = self.r.commit({"pkg/mod.py": "x = 1\n", "tests/test_mod.py": "t\n"})
+        self.assertEqual(self.r.check(self.base, h)[0], 0)
+        self.r.git("reset", "-q", "--hard", self.base)
+        h = self.r.commit({"pkg/mod.py": "x = 1\n"})
+        self.assertIn("tests-with-change", rules(self.r.check(self.base, h)[1]))
+
+    def test_docs_config_and_workflows_need_no_test(self):
+        h = self.r.commit({"README.md": "y\n", "docs/a.md": "y\n", "package.json": "{}\n", "tsconfig.json": "{}\n",
+                           ".github/workflows/x.yml": "a: b\n", "vite.config.ts": "export default {}\n",
+                           "types/api.d.ts": "export {}\n"})
+        rc, d, _ = self.r.check(self.base, h)
+        self.assertEqual(rc, 0, d)
+
+    def test_generated_and_vendored_source_needs_no_test(self):
+        h = self.r.commit({"vendor/lib/a.js": "x\n", "dist/a.js": "x\n", "src/a.generated.ts": "x\n"})
+        self.assertEqual(self.r.check(self.base, h)[0], 0)
+
+    def test_test_only_change_passes(self):
+        h = self.r.commit({"src/app.test.ts": "t\n"})
+        self.assertEqual(self.r.check(self.base, h)[0], 0)
+
+    def test_deleting_a_test_does_not_count_as_a_test_change(self):
+        self.r.git("checkout", "-q", "main")
+        b2 = self.r.commit({"src/old.test.ts": "t\n"}, "add test")
+        self.r.branch("del")
+        h = self.r.commit({"src/old.test.ts": None, "src/app.ts": lines(3)})
+        rc, d, _ = self.r.check(b2, h)
+        self.assertIn("tests-with-change", rules(d))
+
+    def test_rust_inline_test_module_counts(self):
+        self.r.git("checkout", "-q", "main")
+        b2 = self.r.commit({"src/lib.rs": "pub fn a() {}\n"}, "rust")
+        self.r.branch("rs")
+        h = self.r.commit({"src/lib.rs": "pub fn a() {}\n#[cfg(test)]\nmod tests {\n#[test]\nfn t() {}\n}\n"})
+        self.assertEqual(self.r.check(b2, h)[0], 0)
+        self.r.git("reset", "-q", "--hard", b2)
+        h = self.r.commit({"src/lib.rs": "pub fn a() {}\npub fn b() {}\n"})
+        self.assertIn("tests-with-change", rules(self.r.check(b2, h)[1]))
+
+    def test_label_waives(self):
+        h = self.r.commit({"src/app.ts": lines(5)})
+        rc, d, _ = self.r.check(self.base, h, "--labels", "no-test-needed")
+        self.assertEqual(rc, 0, d)
+        self.assertTrue(any(w["rule"] == "tests-with-change" for w in d["waived"]))
+
+    def test_body_line_waives_only_with_a_reason(self):
+        h = self.r.commit({"src/app.ts": lines(5)})
+        rc, d, _ = self.r.check(self.base, h, env={"PR_BODY": "Summary\n\nno-test-needed: pure type rename\n"})
+        self.assertEqual(rc, 0, d)
+        rc, d, _ = self.r.check(self.base, h, env={"PR_BODY": "no-test-needed:\n"})
+        self.assertIn("tests-with-change", rules(d))
+        rc, d, _ = self.r.check(self.base, h, env={"PR_BODY": "we do not say no-test-needed: here"})
+        self.assertIn("tests-with-change", rules(d))
+
+    def test_rule_can_be_switched_off_in_base_config(self):
+        self.r.git("checkout", "-q", "main")
+        b2 = self.r.commit({".github/pr-policy.json": json.dumps({"require_test_change": False})}, "cfg")
+        self.r.branch("nt")
+        h = self.r.commit({"src/app.ts": lines(5)})
+        self.assertEqual(self.r.check(b2, h)[0], 0)
+
+
+class CoverageRatchet(Base):
+    def floor(self, value):
+        self.r.git("checkout", "-q", "main")
+        b = self.r.commit({".github/pr-policy.json": json.dumps({"coverage_floor": value})}, "floor")
+        self.r.branch(f"cov{value}")
+        return b
+
+    def test_below_floor_is_flagged(self):
+        b = self.floor(80)
+        h = self.r.commit({"src/app.ts": "a\n", "src/app.test.ts": "t\n"})
+        rc, d, _ = self.r.check(b, h, "--coverage", "79.9")
+        self.assertEqual(rules(d), ["coverage"])
+        self.assertEqual(rc, 1)
+
+    def test_at_or_above_floor_passes(self):
+        b = self.floor(80)
+        h = self.r.commit({"src/app.ts": "a\n", "src/app.test.ts": "t\n"})
+        self.assertEqual(self.r.check(b, h, "--coverage", "80")[0], 0)
+        self.assertEqual(self.r.check(b, h, "--coverage", "93.5")[0], 0)
+
+    def test_measured_drop_against_base_is_flagged_even_above_floor(self):
+        b = self.floor(50)
+        h = self.r.commit({"src/app.ts": "a\n", "src/app.test.ts": "t\n"})
+        rc, d, _ = self.r.check(b, h, "--coverage", "88", "--coverage-base", "91")
+        self.assertIn("coverage", rules(d))
+        self.assertEqual(self.r.check(b, h, "--coverage", "91", "--coverage-base", "91")[0], 0)
+
+    def test_lowering_the_floor_in_a_pr_is_flagged(self):
+        b = self.floor(80)
+        h = self.r.commit({".github/pr-policy.json": json.dumps({"coverage_floor": 60}),
+                           "src/app.ts": "a\n", "src/app.test.ts": "t\n"})
+        rc, d, _ = self.r.check(b, h, "--coverage", "95")
+        self.assertIn("coverage", rules(d))
+
+    def test_raising_the_floor_is_fine(self):
+        b = self.floor(80)
+        h = self.r.commit({".github/pr-policy.json": json.dumps({"coverage_floor": 85}),
+                           "src/app.ts": "a\n", "src/app.test.ts": "t\n"})
+        self.assertEqual(self.r.check(b, h, "--coverage", "90")[0], 0)
+
+    def test_deleting_the_floor_is_flagged(self):
+        b = self.floor(80)
+        h = self.r.commit({".github/pr-policy.json": None, "src/app.ts": "a\n", "src/app.test.ts": "t\n"})
+        self.assertIn("coverage", rules(self.r.check(b, h, "--coverage", "95")[1]))
+
+    def test_no_measurement_is_skipped_not_failed(self):
+        b = self.floor(80)
+        h = self.r.commit({"src/app.ts": "a\n", "src/app.test.ts": "t\n"})
+        rc, d, _ = self.r.check(b, h)
+        self.assertEqual(rc, 0)
+        self.assertTrue(any(s["rule"] == "coverage" for s in d["skipped"]))
+
+    def test_no_floor_and_no_measurement_is_silent(self):
+        h = self.r.commit({"src/app.ts": "a\n", "src/app.test.ts": "t\n"})
+        rc, d, _ = self.r.check(self.base, h)
+        self.assertEqual(d["findings"], [])
+
+    def test_garbage_measurement_is_a_note(self):
+        h = self.r.commit({"src/app.ts": "a\n", "src/app.test.ts": "t\n"})
+        rc, d, _ = self.r.check(self.base, h, "--coverage", "lots")
+        self.assertEqual(rc, 0)
+        self.assertIn("coverage", notes(d))
+
+    def test_ratchet_command_only_raises(self):
+        cfg = os.path.join(self.r.dir, ".github", "pr-policy.json")
+        os.makedirs(os.path.dirname(cfg), exist_ok=True)
+        with open(cfg, "w") as f:
+            json.dump({"coverage_floor": 80, "max_changed_lines": 300}, f)
+        p = self.r.run("ratchet", "--coverage", "91.37", "--config", cfg)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        data = load_json(cfg)
+        self.assertEqual(data["coverage_floor"], 91.3)  # rounded down, never up
+        self.assertEqual(data["max_changed_lines"], 300)  # other keys kept
+        p = self.r.run("ratchet", "--coverage", "70", "--config", cfg)
+        self.assertEqual(load_json(cfg)["coverage_floor"], 91.3)
+        self.assertIn("unchanged", p.stdout)
+
+    def test_ratchet_creates_the_file_at_the_current_level(self):
+        cfg = os.path.join(self.r.dir, ".github", "pr-policy.json")
+        p = self.r.run("ratchet", "--coverage", "64.99", "--config", cfg)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertEqual(load_json(cfg)["coverage_floor"], 64.9)
+
+
+class TddEvidence(Base):
+    def test_tests_after_source_is_a_note_and_never_fails(self):
+        self.r.commit({"src/app.ts": lines(5)}, "impl")
+        h = self.r.commit({"src/app.test.ts": "t\n"}, "tests later")
+        rc, d, _ = self.r.check(self.base, h)
+        self.assertEqual(rc, 0, d)
+        self.assertEqual(rules(d), [])
+        self.assertEqual(notes(d), ["tdd-evidence"])
+
+    def test_tests_first_is_quiet(self):
+        self.r.commit({"src/app.test.ts": "t\n"}, "red")
+        h = self.r.commit({"src/app.ts": lines(5)}, "green")
+        rc, d, _ = self.r.check(self.base, h)
+        self.assertEqual(d["findings"], [])
+
+    def test_same_commit_is_quiet(self):
+        h = self.r.commit({"src/app.ts": lines(5), "src/app.test.ts": "t\n"})
+        self.assertEqual(self.r.check(self.base, h)[1]["findings"], [])
+
+    def test_switched_off_in_base_config(self):
+        self.r.git("checkout", "-q", "main")
+        b2 = self.r.commit({".github/pr-policy.json": json.dumps({"tdd_evidence": False})}, "cfg")
+        self.r.branch("nt2")
+        self.r.commit({"src/app.ts": lines(5)})
+        h = self.r.commit({"src/app.test.ts": "t\n"})
+        self.assertEqual(self.r.check(b2, h)[1]["findings"], [])
+
+
+class Lanes(Base):
+    def over(self):
+        return self.r.commit({"src/app.ts": lines(900)})
+
+    def test_off_is_a_total_no_op(self):
+        h = self.over()
+        p = self.r.check(self.base, h, lane="off", raw=True)
+        self.assertEqual(p.returncode, 0)
+        data = json.loads(p.stdout.strip().splitlines()[-1])
+        self.assertEqual(data["effective_lane"], "off")
+        self.assertEqual(data["findings"], [])
+
+    def test_off_never_touches_git(self):
+        with tempfile.TemporaryDirectory() as empty:
+            p = subprocess.run([sys.executable, "-I", SCRIPT, "check", "--base", "nope", "--head", "nada",
+                                "--lane", "off"], cwd=empty, capture_output=True, text=True, env=clean_env())
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertEqual(p.stderr, "")
+
+    def test_default_lane_is_off(self):
+        h = self.over()
+        p = self.r.run("check", "--base", self.base, "--head", h)
+        self.assertEqual(p.returncode, 0)
+
+    def test_off_ignores_bad_arguments(self):
+        p = self.r.run("check", "--lane", "off", "--bogus")
+        self.assertEqual(p.returncode, 0)
+
+    def test_advisory_reports_but_exits_zero(self):
+        h = self.over()
+        rc, d, p = self.r.check(self.base, h, lane="advisory")
+        self.assertEqual(rc, 0)
+        self.assertIn("size", rules(d))
+        self.assertIn("advisory", p.stdout)
+
+    def test_enforce_fails_on_violation(self):
+        h = self.over()
+        self.assertEqual(self.r.check(self.base, h, lane="enforce")[0], 1)
+
+    def test_enforce_passes_when_clean(self):
+        h = self.r.commit({"src/app.ts": "a\n", "src/app.test.ts": "t\n"})
+        self.assertEqual(self.r.check(self.base, h, lane="enforce")[0], 0)
+
+    def test_unknown_lane_means_off(self):
+        h = self.over()
+        for value in ("", "ENFORCED", "yes", "1", "advisory; rm -rf /"):
+            p = self.r.check(self.base, h, lane=value, raw=True)
+            self.assertEqual(p.returncode, 0, value)
+            self.assertEqual(json.loads(p.stdout.strip().splitlines()[-1])["effective_lane"], "off", value)
+
+    def test_lane_is_case_insensitive(self):
+        h = self.over()
+        self.assertEqual(self.r.check(self.base, h, lane="ENFORCE")[0], 1)
+
+    def test_org_variable_switches_the_lane_on(self):
+        h = self.over()
+        p = self.r.check(self.base, h, "--lane-var", "Enforce", lane="off", raw=True)
+        self.assertEqual(p.returncode, 1)
+        p = self.r.check(self.base, h, "--lane-var", "advisory", lane="off", raw=True)
+        self.assertEqual(p.returncode, 0)
+        self.assertEqual(json.loads(p.stdout.strip().splitlines()[-1])["effective_lane"], "advisory")
+
+    def test_the_stricter_of_input_and_variable_wins(self):
+        h = self.over()
+        p = self.r.check(self.base, h, "--lane-var", "advisory", lane="enforce", raw=True)
+        self.assertEqual(p.returncode, 1)
+
+    def test_lane_comes_from_the_environment_too(self):
+        h = self.over()
+        p = self.r.run("check", "--base", self.base, "--head", h, "--now", str(T0), env={"PR_POLICY_LANE": "enforce"})
+        self.assertEqual(p.returncode, 1)
+
+    def test_internal_failure_is_fatal_only_in_enforce(self):
+        for lane, want in (("advisory", 0), ("enforce", 2)):
+            p = self.r.check("deadbeef" * 5, "cafebabe" * 5, lane=lane, raw=True)
+            self.assertEqual(p.returncode, want, (lane, p.stdout, p.stderr))
+
+    def test_notes_never_fail_enforce(self):
+        self.r.commit({"src/app.ts": lines(3)}, "impl")
+        h = self.r.commit({"src/app.test.ts": "t\n"})
+        self.assertEqual(self.r.check(self.base, h)[0], 0)
+
+
+class InjectionGuard(Base):
+    def test_options_cannot_be_smuggled_through_revisions(self):
+        h = self.r.commit({"src/app.ts": "a\n", "src/app.test.ts": "t\n"})
+        target = os.path.join(self.r.dir, "pwned.txt")
+        for bad in (f"--output={target}", "-x", "HEAD;touch pwned.txt", "$(touch pwned.txt)", "a b", "--help"):
+            p = self.r.check(bad, h, raw=True)
+            self.assertEqual(p.returncode, 2, bad)
+            p = self.r.check(self.base, bad, raw=True)
+            self.assertEqual(p.returncode, 2, bad)
+        self.assertFalse(os.path.exists(target))
+        self.assertFalse(os.path.exists(os.path.join(self.r.dir, "pwned.txt")))
+
+    def test_pr_text_is_data_never_commands(self):
+        h = self.r.commit({"src/app.ts": lines(900)})
+        evil = "x\n::error title=pwned::boom\n$(touch pwned.txt) `touch pwned.txt` ; touch pwned.txt"
+        env = {"PR_AUTHOR": evil, "PR_HEAD_REF": evil, "PR_BODY": evil, "PR_LABELS": json.dumps([evil]),
+               "GITHUB_ACTIONS": "true"}
+        p = self.r.check(self.base, h, env=env, raw=True)
+        self.assertEqual(p.returncode, 1)
+        self.assertFalse(os.path.exists(os.path.join(self.r.dir, "pwned.txt")))
+        for line in p.stdout.splitlines():
+            if line.startswith("::"):
+                self.assertRegex(line, r"^::(warning|error|notice) title=pr-policy [a-z-]+::[^\n]*$")
+        self.assertNotIn("pwned", p.stdout.replace('"effective_lane"', ""))
+
+    def test_hostile_file_names_cannot_forge_annotations(self):
+        name = "src/a\n::error::forged\n.ts"
+        h = self.r.commit({name: "x\n", "src/b.ts": "y\n"})
+        p = self.r.check(self.base, h, env={"GITHUB_ACTIONS": "true"}, raw=True)
+        self.assertEqual(p.returncode, 1)
+        for line in p.stdout.splitlines():
+            if line.startswith("::"):
+                self.assertRegex(line, r"^::(warning|error|notice) title=pr-policy [a-z-]+::[^\n]*$")
+        self.assertNotIn("\n::error::forged", p.stdout)
+
+    def test_malformed_labels_are_ignored(self):
+        h = self.r.commit({"src/app.ts": lines(900)})
+        p = self.r.check(self.base, h, env={"PR_LABELS": "{{{ not json"}, raw=True)
+        self.assertEqual(p.returncode, 1)
+
+    def test_step_summary_is_written_when_asked(self):
+        h = self.r.commit({"src/app.ts": lines(900)})
+        summary = os.path.join(self.r.dir, "summary.md")
+        self.r.check(self.base, h, env={"GITHUB_STEP_SUMMARY": summary}, raw=True)
+        with open(summary) as fh:
+            self.assertIn("size", fh.read())
+
+
+class WorkflowFile(unittest.TestCase):
+    """The reusable workflow is checked as text: no YAML library is needed."""
+
+    def setUp(self):
+        with open(WORKFLOW) as f:
+            self.text = f.read()
+
+    def run_blocks(self):
+        blocks, cur, indent = [], None, 0
+        for line in self.text.splitlines():
+            m = re.match(r"^(\s*)(?:- )?run:\s*(.*)$", line)
+            if m and cur is None:
+                if m.group(2) in ("|", ">", "|-", ">-"):
+                    cur, indent = [], len(m.group(1))
+                else:
+                    blocks.append(m.group(2))
+                continue
+            if cur is not None:
+                if line.strip() == "" or len(line) - len(line.lstrip()) > indent:
+                    cur.append(line)
+                else:
+                    blocks.append("\n".join(cur))
+                    cur = None
+                    m = re.match(r"^(\s*)(?:- )?run:\s*(.*)$", line)
+                    if m:
+                        if m.group(2) in ("|", ">", "|-", ">-"):
+                            cur, indent = [], len(m.group(1))
+                        else:
+                            blocks.append(m.group(2))
+        if cur is not None:
+            blocks.append("\n".join(cur))
+        return blocks
+
+    def test_there_are_run_blocks_to_check(self):
+        self.assertGreaterEqual(len(self.run_blocks()), 1)
+
+    def test_no_expression_is_ever_inlined_in_a_run_block(self):
+        for block in self.run_blocks():
+            self.assertNotIn("${{", block, block)
+
+    def test_is_reusable_with_lane_defaulting_to_off(self):
+        self.assertRegex(self.text, r"(?m)^on:\s*\n\s+workflow_call:")
+        m = re.search(r"(?ms)^\s+lane:\s*\n(.*?)(?=^\s{6}\w[\w-]*:\s*$|^permissions:)", self.text)
+        self.assertIsNotNone(m)
+        self.assertRegex(m.group(1), r"default:\s*off")
+
+    def test_minimal_permissions_and_no_secrets(self):
+        self.assertRegex(self.text, r"(?m)^permissions:\s*\n\s+contents:\s*read\s*$")
+        self.assertNotRegex(self.text, r"(?m)^\s+(?!#).*permissions:\s*\n(\s+)(?!contents: read)\w+:\s*write")
+        self.assertNotIn("secrets:", re.sub(r"(?m)^\s*#.*$", "", self.text))
+        self.assertNotIn("secrets.", re.sub(r"(?m)^\s*#.*$", "", self.text))
+        self.assertNotIn("pull_request_target", re.sub(r"(?m)^\s*#.*$", "", self.text))
+
+    def test_job_is_skipped_entirely_while_off(self):
+        code = re.sub(r"(?m)^\s*#.*$", "", self.text)
+        self.assertRegex(code, r"(?ms)^\s+if:\s*>-\s*\n\s+contains\([^\n]*inputs\.lane")
+        self.assertIn("vars.CI_QUALITY_LANE", self.text)
+
+    def test_checkouts_do_not_persist_credentials(self):
+        n_uses = len(re.findall(r"uses:\s*actions/checkout@", self.text))
+        n_off = len(re.findall(r"persist-credentials:\s*false", self.text))
+        self.assertGreaterEqual(n_uses, 1)
+        self.assertEqual(n_uses, n_off)
+
+    def test_actions_are_pinned_like_the_rest_of_the_repo(self):
+        code = re.sub(r"(?m)^\s*#.*$", "", self.text)
+        for m in re.finditer(r"(?m)^\s+-?\s*uses:\s*(\S+)", code):
+            self.assertRegex(m.group(1), r"@(?:[0-9a-f]{40}|v\d+\.\d+\.\d+)$", m.group(1))
+
+
+if __name__ == "__main__":
+    unittest.main()
