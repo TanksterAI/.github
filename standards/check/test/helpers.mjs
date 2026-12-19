@@ -1,0 +1,77 @@
+// Test helpers: throw-away git repos in temp dirs, and fake tools on PATH.
+import { spawnSync } from 'node:child_process';
+import { mkdtempSync, mkdirSync, writeFileSync, chmodSync, readFileSync, existsSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, dirname } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+export const CHECK = join(dirname(fileURLToPath(import.meta.url)), '..', 'check.mjs');
+
+export function git(cwd, ...args) {
+  const r = spawnSync('git', args, { cwd, encoding: 'utf8', env: { ...process.env, GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@t', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@t' } });
+  if (r.status !== 0) throw new Error(`git ${args.join(' ')}: ${r.stderr}`);
+  return r.stdout.trim();
+}
+
+export function write(dir, rel, content) {
+  const p = join(dir, rel);
+  mkdirSync(dirname(p), { recursive: true });
+  writeFileSync(p, typeof content === 'string' ? content : JSON.stringify(content, null, 2));
+  return p;
+}
+
+/** A repo on branch main with the given files committed. */
+export function makeRepo(files = {}) {
+  const dir = mkdtempSync(join(tmpdir(), 'check-fixture-'));
+  git(dir, 'init', '-q', '-b', 'main');
+  for (const [rel, content] of Object.entries(files)) write(dir, rel, typeof content === 'string' ? content : JSON.stringify(content, null, 2));
+  git(dir, 'add', '-A');
+  git(dir, 'commit', '-q', '-m', 'init', '--allow-empty');
+  return dir;
+}
+
+/**
+ * Fake tools. Each shim appends "name args" to the log, then exits 1 when the
+ * arguments contain one of `failOn` (substring), otherwise 0. `--version`
+ * probes always succeed unless `broken` is set. Returns { bin, log(), calls() }.
+ */
+export function makeTools(names, { failOn = {}, broken = [] } = {}) {
+  const bin = mkdtempSync(join(tmpdir(), 'check-bin-'));
+  const logFile = join(bin, 'calls.log');
+  writeFileSync(logFile, '');
+  for (const name of names) {
+    const pats = (failOn[name] || []).map((p) => `*"${p}"*) exit 1;;`).join('\n');
+    const body = broken.includes(name)
+      ? 'exit 127'
+      : `#!/bin/sh
+echo "${name} $*" >> "${logFile}"
+case "$*" in
+--version|*" --version") exit 0;;
+*"pytest --help"*|"--help") echo "--cov  --cov-fail-under"; exit 0;;
+${pats}
+esac
+exit 0
+`;
+    const p = join(bin, name);
+    writeFileSync(p, body.startsWith('#!') ? body : `#!/bin/sh\n${body}\n`);
+    chmodSync(p, 0o755);
+  }
+  const calls = () => readFileSync(logFile, 'utf8').split('\n').filter(Boolean).filter((l) => !/--version/.test(l));
+  return { bin, calls };
+}
+
+/** Run check.mjs in `cwd`. PATH is the shim dir plus the system dirs (git lives there). */
+export function run(cwd, args = [], { bin, env = {} } = {}) {
+  const r = spawnSync(process.execPath, [CHECK, ...args], {
+    cwd,
+    encoding: 'utf8',
+    env: { PATH: `${bin || '/nonexistent'}:/usr/bin:/bin`, HOME: cwd, ...env },
+  });
+  return { code: r.status, out: r.stdout, err: r.stderr, all: r.stdout + r.stderr };
+}
+
+export const TS_PKG = {
+  name: 'x',
+  scripts: { lint: 'biome lint .', 'format:check': 'biome format .', typecheck: 'tsc --noEmit', test: 'node --test', 'test:coverage': 'c8 node --test', 'test:mutation': 'stryker run' },
+};
+export const exists = existsSync;

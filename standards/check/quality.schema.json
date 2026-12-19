@@ -1,0 +1,44 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/TanksterAI/.github/blob/main/standards/check/quality.schema.json",
+  "title": "Tankster AI .github/quality.json",
+  "description": "Per-repository quality policy read by standards/check/check.mjs. It is read from the base commit too, and a pull request may not loosen it: floors only go up, nothing may be added to skip or advisory, strict_missing and lint_scope only tighten.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["version"],
+  "properties": {
+    "$schema": { "type": "string" },
+    "version": { "const": 1 },
+    "floors": {
+      "description": "Minimums, in percent. A floor can be raised, never lowered or removed.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "coverage_lines": { "type": "number", "minimum": 0, "maximum": 100, "description": "Line coverage floor. Passed to pytest as --cov-fail-under and to every command as QUALITY_COVERAGE_LINES." },
+        "mutation_score_min": { "type": "number", "minimum": 0, "maximum": 100, "description": "Mutation score floor. Passed to commands as QUALITY_MUTATION_SCORE_MIN." }
+      }
+    },
+    "advisory": {
+      "description": "Steps whose failure is reported as WARN, not FAIL. Default: [\"mutation\"]. Entries cannot be added.",
+      "type": "array",
+      "uniqueItems": true,
+      "items": { "enum": ["format", "lint", "typecheck", "test", "coverage", "mutation"] }
+    },
+    "skip": {
+      "description": "Steps that are not run at all. Default: none. Entries cannot be added.",
+      "type": "array",
+      "uniqueItems": true,
+      "items": { "enum": ["format", "lint", "typecheck", "test", "coverage", "mutation"] }
+    },
+    "strict_missing": {
+      "description": "Treat a missing tool or script as a failure. Once true it cannot be turned off.",
+      "type": "boolean",
+      "default": false
+    },
+    "lint_scope": {
+      "description": "diff: format and lint only files changed against the base. all: the whole repository (today's behaviour). Once all it cannot go back to diff.",
+      "enum": ["diff", "all"],
+      "default": "all"
+    }
+  }
+}

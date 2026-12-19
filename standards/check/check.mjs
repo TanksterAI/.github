@@ -1,0 +1,484 @@
+#!/usr/bin/env node
+// The one command: `node check.mjs`.
+//
+// Detects the languages in the repository from their manifests, reads
+// .github/quality.json, runs each language's uniform command set, prints a
+// pass/fail summary and exits with a code a hook or a CI step can act on.
+// Local hooks and the `quality` composite action run this same file, so "it
+// passes here" means "it passes in CI".
+//
+// Zero dependencies (node: modules only), no network, no secrets: commands
+// get an allow-listed environment and the environment is never printed.
+//
+// Exit codes: 0 pass (or advisory), 1 a check failed or the quality.json
+// ratchet was broken, 2 bad usage or an invalid quality.json.
+import { spawnSync } from 'node:child_process';
+import { readFileSync, existsSync, mkdtempSync, writeFileSync, appendFileSync, statSync, realpathSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, dirname, basename } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+export const STEPS = ['format', 'lint', 'typecheck', 'test', 'coverage', 'mutation'];
+export const QUALITY_KEYS = ['$schema', 'version', 'floors', 'advisory', 'skip', 'strict_missing', 'lint_scope'];
+export const FLOOR_KEYS = ['coverage_lines', 'mutation_score_min'];
+const MODES = { fast: ['format', 'lint'], full: ['format', 'lint', 'typecheck', 'test'], all: ['format', 'lint', 'typecheck', 'test', 'coverage'] };
+const DEFAULT_LIMIT = 400;
+const WARN_RATIO = 0.75;
+const STEP_TIMEOUT_MS = 30 * 60 * 1000;
+
+// ---------------------------------------------------------------- quality.json
+
+export function validateQuality(q) {
+  const errs = [];
+  if (q === null || typeof q !== 'object' || Array.isArray(q)) return ['must be a JSON object'];
+  for (const k of Object.keys(q)) if (!QUALITY_KEYS.includes(k)) errs.push(`unknown key "${k}"`);
+  if (q.version !== 1) errs.push('"version" must be 1');
+  if ('floors' in q) {
+    if (q.floors === null || typeof q.floors !== 'object' || Array.isArray(q.floors)) errs.push('"floors" must be an object');
+    else for (const [k, v] of Object.entries(q.floors)) {
+      if (!FLOOR_KEYS.includes(k)) errs.push(`unknown floor "${k}"`);
+      else if (typeof v !== 'number' || !Number.isFinite(v) || v < 0 || v > 100) errs.push(`floors.${k} must be a number from 0 to 100`);
+    }
+  }
+  for (const k of ['advisory', 'skip']) {
+    if (!(k in q)) continue;
+    if (!Array.isArray(q[k]) || q[k].some((s) => !STEPS.includes(s))) errs.push(`"${k}" must be a list of: ${STEPS.join(', ')}`);
+  }
+  if ('strict_missing' in q && typeof q.strict_missing !== 'boolean') errs.push('"strict_missing" must be true or false');
+  if ('lint_scope' in q && !['diff', 'all'].includes(q.lint_scope)) errs.push('"lint_scope" must be "diff" or "all"');
+  return errs;
+}
+
+export function withDefaults(q = {}) {
+  return {
+    floors: { ...(q.floors || {}) },
+    advisory: q.advisory ? [...q.advisory] : ['mutation'],
+    skip: q.skip ? [...q.skip] : [],
+    strict_missing: q.strict_missing === true,
+    lint_scope: q.lint_scope || 'all',
+  };
+}
+
+/** Floors only go up; nothing may be added to skip or advisory; strict only tightens. */
+export function ratchet(base, head) {
+  const b = withDefaults(base), h = withDefaults(head);
+  const violations = [];
+  const eff = { floors: { ...h.floors }, advisory: h.advisory.filter((s) => b.advisory.includes(s)), skip: h.skip.filter((s) => b.skip.includes(s)), strict_missing: b.strict_missing || h.strict_missing, lint_scope: b.lint_scope === 'all' ? 'all' : h.lint_scope };
+  for (const [k, v] of Object.entries(b.floors)) {
+    const hv = h.floors[k];
+    if (hv === undefined) violations.push(`ratchet: floors.${k} was removed (base ${v})`);
+    else if (hv < v) violations.push(`ratchet: floors.${k} fell from ${v} to ${hv}`);
+    eff.floors[k] = Math.max(v, hv ?? v);
+  }
+  for (const k of ['skip', 'advisory']) for (const s of h[k]) if (!b[k].includes(s)) violations.push(`ratchet: ${k} gained "${s}" (it loosens the bar; base has: ${b[k].join(', ') || 'none'})`);
+  if (b.strict_missing && !h.strict_missing) violations.push('ratchet: strict_missing was turned off');
+  if (b.lint_scope === 'all' && h.lint_scope !== 'all') violations.push('ratchet: lint_scope went from "all" back to "diff"');
+  return { violations, effective: eff };
+}
+
+// ------------------------------------------------------------------------- git
+
+function sh(cmd, args, cwd) {
+  const r = spawnSync(cmd, args, { cwd, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, env: gitEnv() });
+  return r.error ? { status: null, stdout: '', stderr: String(r.error.code || r.error.message) } : { status: r.status, stdout: r.stdout, stderr: r.stderr };
+}
+function gitEnv() {
+  const e = {};
+  for (const k of ['PATH', 'HOME', 'USERPROFILE', 'TMPDIR', 'LANG', 'SystemRoot']) if (process.env[k] !== undefined) e[k] = process.env[k];
+  e.GIT_OPTIONAL_LOCKS = '0';
+  return e;
+}
+const git = (cwd, ...a) => sh('git', a, cwd);
+const isRepo = (cwd) => git(cwd, 'rev-parse', '--is-inside-work-tree').stdout.trim() === 'true';
+const hasRef = (cwd, ref) => git(cwd, 'rev-parse', '--verify', '--quiet', `${ref}^{commit}`).status === 0;
+
+/** The branch work is judged against: --base, then the PR's base branch, then the usual names. */
+export function resolveBase(cwd, explicit, env = process.env) {
+  if (!isRepo(cwd)) return null;
+  const want = explicit || env.GITHUB_BASE_REF || '';
+  if (want) {
+    for (const c of [`origin/${want}`, want]) if (hasRef(cwd, c)) return c;
+    return null;
+  }
+  for (const c of ['origin/HEAD', 'origin/main', 'main', 'origin/master', 'master']) if (hasRef(cwd, c)) return c;
+  return null;
+}
+const mergeBase = (cwd, ref) => (ref && git(cwd, 'merge-base', ref, 'HEAD').stdout.trim()) || 'HEAD';
+const stagedFiles = (cwd) => git(cwd, 'diff', '--cached', '--name-only', '--diff-filter=ACMR', '-z').stdout.split('\0').filter(Boolean);
+const changedSince = (cwd, mb) => git(cwd, 'diff', '--name-only', '--no-renames', '--diff-filter=ACMR', '-z', mb).stdout.split('\0').filter(Boolean);
+
+function readFromRef(cwd, ref, path) {
+  const r = git(cwd, 'show', `${ref}:${path}`);
+  return r.status === 0 ? r.stdout : null;
+}
+
+// ------------------------------------------------------------------ environment
+
+const ENV_EXACT = new Set(['PATH', 'HOME', 'USER', 'LOGNAME', 'SHELL', 'TMPDIR', 'TEMP', 'TMP', 'LANG', 'TERM', 'CI', 'NO_COLOR', 'FORCE_COLOR', 'SystemRoot', 'PATHEXT', 'COMSPEC', 'VIRTUAL_ENV', 'CONDA_PREFIX']);
+const ENV_PREFIX = ['LC_', 'XDG_', 'NODE_', 'NPM_CONFIG_', 'npm_config_', 'CARGO_', 'RUST', 'PYTHON', 'UV_', 'VOLTA_', 'NVM_', 'FNM_', 'PNPM_', 'COREPACK_'];
+const SECRETISH = /(TOKEN|SECRET|PASSW|CREDENTIAL|AUTH|PRIVATE|KEY|COOKIE|SESSION)/i;
+
+/** What a command gets: a short allow-list, never anything that looks like a secret. */
+export function childEnv(source, extra = {}) {
+  const out = {};
+  const named = new Set((source.CHECK_PASS_ENV || '').split(',').map((s) => s.trim()).filter(Boolean));
+  for (const [k, v] of Object.entries(source)) {
+    if (v === undefined || SECRETISH.test(k)) continue;
+    if (ENV_EXACT.has(k) || ENV_PREFIX.some((p) => k.startsWith(p)) || named.has(k)) out[k] = v;
+  }
+  return { ...out, ...extra };
+}
+
+// -------------------------------------------------------------------- languages
+
+export function detectLanguages(cwd) {
+  const has = (f) => existsSync(join(cwd, f));
+  const langs = [];
+  if (has('package.json')) langs.push('typescript');
+  if (['pyproject.toml', 'setup.py', 'setup.cfg', 'requirements.txt'].some(has)) langs.push('python');
+  if (has('Cargo.toml')) langs.push('rust');
+  return langs;
+}
+
+const EXT = { typescript: /\.(ts|tsx|js|jsx|mjs|cjs|mts|cts|json|jsonc|css)$/, python: /\.pyi?$/, rust: /\.rs$/ };
+const HINT = {
+  npm: 'install Node.js (it ships npm)',
+  ruff: 'pip install ruff, or uv tool install ruff',
+  mypy: 'pip install mypy',
+  pytest: 'pip install pytest',
+  mutmut: 'pip install mutmut',
+  'pytest-cov': 'pip install pytest-cov',
+  cargo: 'install Rust with rustup',
+  'cargo fmt': 'rustup component add rustfmt',
+  'cargo clippy': 'rustup component add clippy',
+  'cargo nextest': 'cargo install cargo-nextest --locked',
+  'cargo mutants': 'cargo install cargo-mutants --locked',
+};
+const missing = (tool, why) => ({ status: 'missing', detail: `${tool} ${why || 'is not installed'} (${HINT[tool] || 'install it'})` });
+
+function probe(cwd, cmd, args = ['--version']) {
+  const r = spawnSync(cmd[0], [...cmd.slice(1), ...args], { cwd, encoding: 'utf8', env: childEnv(process.env), timeout: 60000 });
+  return !r.error && r.status === 0 ? r : null;
+}
+function pyTool(cwd, tool) {
+  for (const c of [[tool], ['python3', '-m', tool], ['python', '-m', tool]]) if (probe(cwd, c)) return c;
+  return null;
+}
+
+/** Plans one step for one language: a command to run, or a reason not to. */
+function plan(lang, step, ctx) {
+  const { cwd, scope, base } = ctx;
+  const files = scope ? scope.filter((f) => EXT[lang].test(f)) : null;
+  const scoped = step === 'format' || step === 'lint';
+  if (scoped && files && files.length === 0) return { status: 'skip', detail: `no ${ctx.scopeName} ${lang} files` };
+
+  if (lang === 'typescript') {
+    const scripts = ctx.pkg.scripts || {};
+    const name = { format: 'format:check', lint: 'lint', typecheck: 'typecheck', test: 'test', coverage: 'test:coverage', mutation: 'test:mutation' }[step];
+    if (!probe(cwd, [process.platform === 'win32' ? 'npm.cmd' : 'npm'])) return missing('npm');
+    if (typeof scripts[name] !== 'string') return { status: 'missing', detail: `no "${name}" script in package.json` };
+    return { cmd: ['npm', 'run', '--silent', name, ...(scoped && files ? ['--', ...files] : [])] };
+  }
+
+  if (lang === 'python') {
+    const need = (t) => pyTool(cwd, t);
+    const tgt = scoped && files ? files : ['.'];
+    if (step === 'format' || step === 'lint') {
+      const ruff = need('ruff');
+      if (!ruff) return missing('ruff');
+      return { cmd: step === 'lint' ? [...ruff, 'check', ...tgt] : [...ruff, 'format', '--check', ...tgt] };
+    }
+    if (step === 'typecheck') {
+      const mypy = need('mypy');
+      if (!mypy) return missing('mypy');
+      const toml = existsSync(join(cwd, 'pyproject.toml')) ? readFileSync(join(cwd, 'pyproject.toml'), 'utf8') : '';
+      return { cmd: [...mypy, ...(/\[tool\.mypy\][^[]*\nfiles\s*=/.test(toml) ? [] : ['.'])] };
+    }
+    if (step === 'test' || step === 'coverage') {
+      const py = need('pytest');
+      if (!py) return missing('pytest');
+      if (step === 'test') return { cmd: [...py, '-q'] };
+      const help = probe(cwd, py, ['--help']);
+      if (!help || !/--cov\b/.test(help.stdout)) return missing('pytest-cov', 'plugin is not installed');
+      const f = ctx.cfg.floors.coverage_lines;
+      return { cmd: [...py, '-q', '--cov', '--cov-branch', ...(f !== undefined ? [`--cov-fail-under=${f}`] : [])] };
+    }
+    if (step === 'mutation') {
+      const m = need('mutmut');
+      if (!m) return missing('mutmut');
+      return { cmd: [...m, 'run'] };
+    }
+  }
+
+  if (lang === 'rust') {
+    if (!probe(cwd, ['cargo'])) return missing('cargo');
+    const sub = (s) => (probe(cwd, ['cargo', s]) ? null : missing(`cargo ${s}`));
+    if (step === 'format') return sub('fmt') || { cmd: ['cargo', 'fmt', '--check'] };
+    if (step === 'lint') return sub('clippy') || { cmd: ['cargo', 'clippy', '--all-targets', '--', '-D', 'warnings'] };
+    if (step === 'typecheck') return { status: 'na', detail: 'covered by clippy' };
+    if (step === 'coverage') return { status: 'na', detail: 'not in the uniform command set' };
+    if (step === 'test') return sub('nextest') || { cmd: ['cargo', 'nextest', 'run'] };
+    if (step === 'mutation') {
+      const s = sub('mutants');
+      if (s) return s;
+      if (!base) return { status: 'missing', detail: 'no base ref to scope the mutation run against (use --base)' };
+      const d = git(cwd, 'diff', ctx.mb, 'HEAD').stdout;
+      if (!d.trim()) return { status: 'skip', detail: 'no changes against base' };
+      const f = join(mkdtempSync(join(tmpdir(), 'check-mut-')), 'mutation.diff');
+      writeFileSync(f, d);
+      return { cmd: ['cargo', 'mutants', '--in-diff', f] };
+    }
+  }
+  return { status: 'na', detail: 'not defined' };
+}
+
+// ---------------------------------------------------------------------- running
+
+function runCmd(cmd, cwd, env, toStderr) {
+  const t0 = Date.now();
+  (toStderr ? console.error : console.log)(`$ ${cmd.join(" ")}`);
+  const r = spawnSync(cmd[0], cmd.slice(1), { cwd, env, stdio: ['ignore', toStderr ? 2 : 1, 2], timeout: STEP_TIMEOUT_MS });
+  const ms = Date.now() - t0;
+  if (r.error) return r.error.code === 'ENOENT' ? { status: 'missing', detail: `${cmd[0]} not found`, ms } : { status: 'fail', detail: r.error.code === 'ETIMEDOUT' ? 'timed out' : String(r.error.message), ms };
+  return r.status === 0 ? { status: 'pass', ms } : { status: 'fail', detail: `exit ${r.status ?? r.signal}`, ms };
+}
+
+// ---------------------------------------------------------------------- limits
+
+const DEFAULT_EXCLUDE = ['package-lock.json', 'pnpm-lock.yaml', 'yarn.lock', 'Cargo.lock', 'uv.lock', 'poetry.lock', 'bun.lock', 'bun.lockb', '*.lock', '*.snap', '*.min.js', '*.min.css', 'dist/**', 'build/**', 'vendor/**', 'node_modules/**'];
+function globToRe(g) {
+  let re = '';
+  for (let i = 0; i < g.length; i++) {
+    const c = g[i];
+    if (c === '*') { if (g[i + 1] === '*') { re += '.*'; i++; if (g[i + 1] === '/') i++; } else re += '[^/]*'; }
+    else if (c === '?') re += '[^/]';
+    else re += c.replace(/[.+^${}()|[\]\\]/g, '\\$&');
+  }
+  return new RegExp(`^${re}$`);
+}
+const excluded = (path, globs) => globs.some((g) => (g.includes('/') ? globToRe(g).test(path) : globToRe(g).test(basename(path)) || globToRe(g).test(path)));
+
+export function loadLimits(cwd, scriptDir = dirname(fileURLToPath(import.meta.url))) {
+  for (const p of [join(cwd, 'standards/pr-policy/limits.json'), join(scriptDir, '..', 'pr-policy', 'limits.json')]) {
+    if (!existsSync(p)) continue;
+    try {
+      const j = JSON.parse(readFileSync(p, 'utf8'));
+      const n = [j.max_changed_lines, j.max_lines, j.limit].find((v) => Number.isInteger(v) && v > 0);
+      if (!n) throw new Error('no limit');
+      return { limit: n, exclude: [...DEFAULT_EXCLUDE, ...(Array.isArray(j.exclude) ? j.exclude.filter((s) => typeof s === 'string') : [])], source: 'file' };
+    } catch { return { limit: DEFAULT_LIMIT, exclude: DEFAULT_EXCLUDE, source: 'unreadable' }; }
+  }
+  return { limit: DEFAULT_LIMIT, exclude: DEFAULT_EXCLUDE, source: 'default' };
+}
+
+export function sizeAlarm(cwd, baseArg, env = process.env) {
+  try {
+    if (!isRepo(cwd)) return 'size-alarm: skipped (not a git repository)';
+    const lim = loadLimits(cwd);
+    const base = resolveBase(cwd, baseArg, env);
+    const mb = mergeBase(cwd, base);
+    let n = 0;
+    for (const line of git(cwd, 'diff', '--numstat', '--no-renames', mb).stdout.split('\n')) {
+      const m = /^(\d+)\t(\d+)\t(.+)$/.exec(line);
+      if (m && !excluded(m[3], lim.exclude)) n += Number(m[1]) + Number(m[2]);
+    }
+    for (const f of git(cwd, 'ls-files', '--others', '--exclude-standard', '-z').stdout.split('\0').filter(Boolean)) {
+      if (excluded(f, lim.exclude)) continue;
+      try {
+        const p = join(cwd, f);
+        if (statSync(p).size > 2 * 1024 * 1024) continue;
+        const buf = readFileSync(p);
+        if (buf.includes(0)) continue;
+        n += buf.toString('utf8').split('\n').length - (buf.length && buf[buf.length - 1] === 10 ? 1 : 0);
+      } catch { /* unreadable file: not counted */ }
+    }
+    const pct = Math.round((n / lim.limit) * 100);
+    const note = lim.source === 'unreadable' ? ' (limits.json unreadable; default limit)' : base ? '' : ' (no base ref; uncommitted work only)';
+    if (n > lim.limit) return `size-alarm: OVER ${n}/${lim.limit} (${pct}%) changed lines - split the pull request${note}`;
+    if (n >= lim.limit * WARN_RATIO) return `size-alarm: WARN ${n}/${lim.limit} (${pct}%) changed lines - commit and open a pull request soon${note}`;
+    return `size-alarm: ok ${n}/${lim.limit} (${pct}%)${note}`;
+  } catch (e) {
+    return `size-alarm: skipped (${String(e.message || e).split('\n')[0].slice(0, 80)})`;
+  }
+}
+
+// -------------------------------------------------------------------- config io
+
+function loadConfig(cwd) {
+  const p = join(cwd, '.github/quality.json');
+  if (!existsSync(p)) return { present: false, raw: {}, errors: [] };
+  let raw;
+  try { raw = JSON.parse(readFileSync(p, 'utf8')); } catch (e) { return { present: true, raw: {}, errors: [`not valid JSON (${e.message.split('\n')[0]})`] }; }
+  return { present: true, raw, errors: validateQuality(raw) };
+}
+
+// -------------------------------------------------------------------- preflight
+
+export function preflight(cwd, baseArg, env = process.env) {
+  const out = [];
+  const cfg = loadConfig(cwd);
+  if (!isRepo(cwd)) out.push('git: not a git repository (no branch or base checks)');
+  else {
+    const branch = git(cwd, 'symbolic-ref', '--short', '-q', 'HEAD').stdout.trim();
+    const base = resolveBase(cwd, baseArg, env);
+    out.push(`branch: ${branch || '(detached HEAD)'}`);
+    const short = base ? base.replace(/^origin\//, '') : 'main';
+    if (!branch || branch === short || branch === 'main' || branch === 'master') out.push(`WARN default branch: work on a feature branch, not ${branch || 'a detached HEAD'}`);
+    else if (!base) out.push('base: none found (cannot tell if the branch is fresh)');
+    else {
+      const behind = Number(git(cwd, 'rev-list', '--count', `HEAD..${base}`).stdout.trim() || 0);
+      const ahead = Number(git(cwd, 'rev-list', '--count', `${base}..HEAD`).stdout.trim() || 0);
+      out.push(behind ? `stale: ${behind} commit${behind === 1 ? '' : 's'} behind ${base}; rebase before more work` : `fresh: 0 commits behind ${base} (${ahead} ahead)`);
+    }
+  }
+  const langs = detectLanguages(cwd);
+  out.push(`languages: ${langs.join(', ') || 'none found'}`);
+  const ctx = { cwd, pkg: {}, cfg: withDefaults() };
+  for (const lang of langs) {
+    if (lang === 'typescript') {
+      try { ctx.pkg = JSON.parse(readFileSync(join(cwd, 'package.json'), 'utf8')); } catch { /* reported below */ }
+      if (probe(cwd, [process.platform === 'win32' ? 'npm.cmd' : 'npm'])) {
+        out.push(`  ${lang}  npm  ok`);
+        const absent = ['format:check', 'lint', 'typecheck', 'test', 'test:coverage', 'test:mutation'].filter((s) => typeof (ctx.pkg.scripts || {})[s] !== 'string');
+        if (absent.length) out.push(`  MISSING  ${lang}  package.json scripts: ${absent.join(', ')}`);
+      } else out.push(`  MISSING  ${lang}  npm  ${HINT.npm}`);
+    } else if (lang === 'python') {
+      for (const t of ['ruff', 'mypy', 'pytest', 'mutmut']) out.push(pyTool(cwd, t) ? `  ${lang}  ${t}  ok` : `  MISSING  ${lang}  ${t}  ${HINT[t]}`);
+    } else if (!probe(cwd, ['cargo'])) out.push(`  MISSING  ${lang}  cargo  ${HINT.cargo}`);
+    else for (const s of ['fmt', 'clippy', 'nextest', 'mutants']) out.push(probe(cwd, ['cargo', s]) ? `  ${lang}  cargo ${s}  ok` : `  MISSING  ${lang}  cargo ${s}  ${HINT[`cargo ${s}`]}`);
+  }
+  if (!cfg.present) out.push('quality.json: none (defaults apply; see standards/check/quality.example.json)');
+  else if (cfg.errors.length) out.push(`quality.json: INVALID - ${cfg.errors.join('; ')}`);
+  else out.push('quality.json: loaded (.github/quality.json)');
+  if (!cfg.errors.length) {
+    const c = withDefaults(cfg.raw);
+    out.push(`limits: floors ${Object.entries(c.floors).map(([k, v]) => `${k}=${v}`).join(' ') || 'none'}; advisory ${c.advisory.join(',') || 'none'}; skip ${c.skip.join(',') || 'none'}; strict_missing ${c.strict_missing}; lint_scope ${c.lint_scope}`);
+  }
+  const lim = loadLimits(cwd);
+  out.push(`size limit: ${lim.limit} changed lines per pull request${lim.source === 'default' ? ' (default)' : lim.source === 'unreadable' ? ' (limits.json unreadable; default)' : ''}`);
+  return out.join('\n');
+}
+
+// ------------------------------------------------------------------------- main
+
+const HELP = `usage: node check.mjs [mode] [options]
+
+modes (default: everything except mutation)
+  --fast        format + lint on staged files        (pre-commit)
+  --full        format, lint, typecheck, test        (pre-push)
+  --mutation    also run the diff-scoped mutation step (opt-in, advisory unless quality.json says otherwise)
+  --preflight   branch fresh? tools present? quality.json and limits; always exits 0
+  --size-alarm  one line: running diff against the PR size limit; always exits 0
+
+options
+  --base REF       branch to judge against (default: GITHUB_BASE_REF, else origin/HEAD, main, master)
+  --advisory       report failures but exit 0
+  --json           machine-readable summary on stdout (command output goes to stderr)
+  --summary-file F append a markdown summary (use $GITHUB_STEP_SUMMARY in CI)
+  --help
+
+exit: 0 pass, 1 check failed or ratchet broken, 2 usage error or invalid .github/quality.json`;
+
+function parseArgs(argv) {
+  const o = { mode: null, mutation: false, json: false, advisory: false, base: '', summaryFile: '', preflight: false, sizeAlarm: false, help: false };
+  const bad = [];
+  for (let i = 0; i < argv.length; i++) {
+    const a = argv[i];
+    if (a === '--fast' || a === '--full') { if (o.mode && o.mode !== a.slice(2)) bad.push('--fast and --full are exclusive'); o.mode = a.slice(2); }
+    else if (a === '--mutation') o.mutation = true;
+    else if (a === '--json') o.json = true;
+    else if (a === '--advisory') o.advisory = true;
+    else if (a === '--preflight') o.preflight = true;
+    else if (a === '--size-alarm') o.sizeAlarm = true;
+    else if (a === '--help' || a === '-h') o.help = true;
+    else if (a === '--base' || a === '--summary-file') { if (!argv[i + 1]) bad.push(`${a} needs a value`); else o[a === '--base' ? 'base' : 'summaryFile'] = argv[++i]; }
+    else bad.push(`unknown option ${a}`);
+  }
+  return { o, bad };
+}
+
+export function main(argv, cwd = process.cwd(), env = process.env) {
+  const { o, bad } = parseArgs(argv);
+  if (bad.length) { console.error(`check: ${bad.join('; ')}\n\n${HELP}`); return 2; }
+  if (o.help) { console.log(HELP); return 0; }
+  if (o.sizeAlarm) { console.log(sizeAlarm(cwd, o.base, env)); return 0; }
+  if (o.preflight) { console.log(preflight(cwd, o.base, env)); return 0; }
+
+  const mode = o.mode || 'all';
+  const cfgFile = loadConfig(cwd);
+  if (cfgFile.errors.length) { console.error(`check: .github/quality.json is invalid: ${cfgFile.errors.join('; ')}`); return 2; }
+
+  const repo = isRepo(cwd);
+  const base = resolveBase(cwd, o.base, env);
+  const mb = base ? mergeBase(cwd, base) : null;
+  let baseRaw = null;
+  if (base) {
+    const txt = readFromRef(cwd, base, '.github/quality.json');
+    if (txt !== null) { try { const j = JSON.parse(txt); if (!validateQuality(j).length) baseRaw = j; } catch { /* unreadable base file: nothing to ratchet against */ } }
+  }
+  const ratcheted = baseRaw ? ratchet(baseRaw, cfgFile.raw) : { violations: [], effective: withDefaults(cfgFile.raw) };
+  const cfg = ratcheted.effective;
+
+  const stepsWanted = [...MODES[mode], ...(o.mutation ? ['mutation'] : [])];
+  const langs = detectLanguages(cwd);
+  const rows = [];
+  const toStderr = o.json;
+  const say = (s) => (toStderr ? console.error(s) : console.log(s));
+
+  let scope = null, scopeName = '';
+  if (mode === 'fast' && repo) { scope = stagedFiles(cwd); scopeName = 'staged'; }
+  else if (cfg.lint_scope === 'diff' && repo && mb) { scope = changedSince(cwd, mb); scopeName = 'changed'; }
+
+  let changedFile = '';
+  const extra = {};
+  if (cfg.floors.coverage_lines !== undefined) extra.QUALITY_COVERAGE_LINES = String(cfg.floors.coverage_lines);
+  if (cfg.floors.mutation_score_min !== undefined) extra.QUALITY_MUTATION_SCORE_MIN = String(cfg.floors.mutation_score_min);
+  if (o.mutation && mb) {
+    changedFile = join(mkdtempSync(join(tmpdir(), 'check-changed-')), 'changed-files.txt');
+    writeFileSync(changedFile, changedSince(cwd, mb).join('\n') + '\n');
+    extra.QUALITY_BASE_REF = base;
+    extra.QUALITY_CHANGED_FILES_FILE = changedFile;
+  }
+  const env2 = childEnv(env, extra);
+
+  for (const lang of langs) {
+    let pkg = {};
+    if (lang === 'typescript') { try { pkg = JSON.parse(readFileSync(join(cwd, 'package.json'), 'utf8')); } catch { pkg = {}; } }
+    for (const step of stepsWanted) {
+      const row = { language: lang, step, status: 'skip', detail: '' };
+      rows.push(row);
+      if (cfg.skip.includes(step)) { row.detail = 'skipped in quality.json'; continue; }
+      if (step === 'mutation' && !mb) { row.status = 'missing'; row.detail = 'no base ref to scope the mutation run against (use --base)'; continue; }
+      if (step === 'mutation' && !changedSince(cwd, mb).length && lang !== 'rust') { row.detail = 'no changes against base'; continue; }
+      const p = plan(lang, step, { cwd, pkg, cfg, scope, scopeName, base, mb });
+      if (!p.cmd) { row.status = p.status; row.detail = p.detail || ''; continue; }
+      const r = runCmd(p.cmd, cwd, env2, toStderr);
+      Object.assign(row, r);
+      if (row.status === 'fail' && cfg.advisory.includes(step)) { row.status = 'warn'; row.detail += ' (advisory step)'; }
+    }
+  }
+
+  // ---- summary
+  const label = { pass: 'PASS', fail: 'FAIL', warn: 'WARN', missing: 'MISSING', skip: 'SKIP', na: 'N/A' };
+  const failing = rows.filter((r) => r.status === 'fail' || (r.status === 'missing' && cfg.strict_missing));
+  const problems = [...ratcheted.violations];
+  if (!langs.length) { say('check: no supported language found (looked for package.json, pyproject.toml/setup.py/setup.cfg/requirements.txt, Cargo.toml)'); if (cfg.strict_missing) problems.push('strict_missing: no language found'); }
+  say('');
+  say(`check (${mode}${o.mutation ? ' + mutation' : ''}) base: ${base || 'none'}`);
+  for (const r of rows) say(`${label[r.status].padEnd(8)} ${r.language.padEnd(11)} ${r.step.padEnd(10)} ${r.detail || ''}`.trimEnd());
+  for (const v of problems) say(`FAIL     ${v}`);
+  if (!baseRaw && base) say('note: no .github/quality.json at the base commit, so no ratchet to apply');
+  const failed = failing.length > 0 || problems.length > 0;
+  const exit = failed && !o.advisory ? 1 : 0;
+  say(`result: ${failed ? 'FAIL' : 'PASS'}${failed && o.advisory ? ' (advisory run: not enforced, exit 0)' : ''}`);
+
+  if (o.json) console.log(JSON.stringify({ result: failed ? 'fail' : 'pass', mode, base, steps: rows, violations: problems, effective: cfg }, null, 2));
+  if (o.summaryFile) {
+    const md = [`### Quality check (${mode}${o.mutation ? ' + mutation' : ''})`, '', '| | language | step | detail |', '|---|---|---|---|', ...rows.map((r) => `| ${label[r.status]} | ${r.language} | ${r.step} | ${(r.detail || '').replace(/\|/g, '/')} |`), ...problems.map((v) => `| FAIL | | ratchet | ${v.replace(/\|/g, '/')} |`), '', `**${failed ? 'FAIL' : 'PASS'}**${failed && o.advisory ? ' (advisory: not enforced)' : ''}`, ''].join('\n');
+    try { appendFileSync(o.summaryFile, md); } catch { /* summary is a courtesy */ }
+  }
+  return exit;
+}
+
+const invoked = process.argv[1] && (() => { try { return realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); } catch { return false; } })();
+if (invoked) process.exitCode = main(process.argv.slice(2));
