@@ -64,16 +64,30 @@ on:
     - cron: "0 4 * * 1"
   # A REPOSITORY EVENT, for one repository (added 2026-12-19). GitHub cannot
   # trigger Actions on an org-level event, so the org webhook's receiver (the
-  # repo-settings-hook Worker, TanksterAI/repo-settings-hook) starts this
-  # workflow with `repo` set when a repository is created, transferred in,
-  # unarchived or changes visibility, with dry-run false and rulesets apply.
+  # repo-settings-hook Worker, TanksterAI/repo-settings-hook) starts that
+  # repository's own trigger workflow, which calls this one (workflow_call)
+  # with `repo` set, pinned by commit.
   #
-  # Its token is a GitHub App installed on this repository only, with Actions:
-  # write and nothing else. Not repository_dispatch: that needs Contents: write
-  # here, which could push tags (callers pin this repository's workflows at
-  # v1). Actions: write could start this workflow any way, so a run started by
-  # any bot (the App's login ends in [bot]) is held to one repository and
-  # never prunes, whatever its inputs say.
+  # The receiver's GitHub App is installed on repo-settings-hook only, with
+  # Actions: write, so a stolen key reaches that small repository's runs and
+  # never this one's (its old branches, the v1 tag mover, its other workflows).
+  # A run hosted outside this repository (a call) must name one repository and
+  # never prunes, whatever its inputs say; so must any run a bot dispatches.
+  workflow_call:
+    inputs:
+      repo:
+        description: One repository of the org (its name, not owner/name). Required for a call.
+        type: string
+        required: true
+      dry-run:
+        type: boolean
+        default: false
+      rulesets:
+        type: string
+        default: apply
+    secrets:
+      ORG_ADMIN_TOKEN:
+        required: true
   workflow_dispatch:
     inputs:
       repo:
@@ -122,7 +136,14 @@ jobs:
     permissions:
       contents: read
     steps:
+      # This repository's settings.yml and scripts, also when another repository
+      # calls it (a call's checkout would otherwise fetch the caller). A call reads
+      # main: the policy as merged. Public, so the caller's token can read it.
       - uses: actions/checkout@v7.0.1
+        with:
+          repository: ${{ github.repository_owner }}/.github
+          ref: ${{ github.repository == format('{0}/.github', github.repository_owner) && github.sha || 'main' }}
+          persist-credentials: false
 
       - name: Reconcile
         env:
@@ -163,8 +184,8 @@ jobs:
           echo "dependabot alerts: ${WANT_ALERTS} | security updates: ${WANT_FIXES}"
           echo
 
-          if [ "${GITHUB_EVENT_NAME}" = workflow_dispatch ] && [[ "${GITHUB_TRIGGERING_ACTOR}" == *'[bot]' ]] && [ -z "${ONE_REPO}" ]; then
-            echo "::error::a run started by a bot (the repository-event receiver, ${HOOK_LOGIN}) must name one repository"
+          if [ -z "${ONE_REPO}" ] && { [ "${GITHUB_REPOSITORY}" != "${ORG}/.github" ] || { [ "${GITHUB_EVENT_NAME}" = workflow_dispatch ] && [[ "${GITHUB_TRIGGERING_ACTOR}" == *'[bot]' ]]; }; }; then
+            echo "::error::a run called from another repository, or started by a bot (the repository-event receiver, ${HOOK_LOGIN}), must name one repository"
             exit 1
           fi
           if [ -n "${ONE_REPO}" ]; then
@@ -313,7 +334,8 @@ jobs:
     # deleted branch is not undone by rerunning anything.
     # Any bot is held, not one login: a name that does not match (an App named
     # differently, a mistyped variable) must not lift the restriction.
-    if: github.event_name != 'workflow_dispatch' || (inputs.repo == '' && !endsWith(github.triggering_actor, '[bot]'))
+    # And only in this repository: a call from another repository never prunes.
+    if: github.repository == format('{0}/.github', github.repository_owner) && (github.event_name != 'workflow_dispatch' || (inputs.repo == '' && !endsWith(github.triggering_actor, '[bot]')))
     runs-on: ${{ vars.CI_RUNNER || 'ubuntu-latest' }}
     timeout-minutes: 30
     # Checkout of this private repository only; every API call uses
@@ -328,6 +350,8 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          repository: ${{ github.repository_owner }}/.github
+          ref: ${{ github.repository == format('{0}/.github', github.repository_owner) && github.sha || 'main' }}
           persist-credentials: false
 
       - name: Decide mode
@@ -399,6 +423,8 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          repository: ${{ github.repository_owner }}/.github
+          ref: ${{ github.repository == format('{0}/.github', github.repository_owner) && github.sha || 'main' }}
           persist-credentials: false
 
       - name: Decide mode
@@ -438,8 +464,8 @@ jobs:
             exit 1
           fi
           command -v yq >/dev/null || { echo "::error::yq not found on runner"; exit 1; }
-          if [ "${GITHUB_EVENT_NAME}" = workflow_dispatch ] && [[ "${GITHUB_TRIGGERING_ACTOR}" == *'[bot]' ]] && [ -z "${ONE_REPO}" ]; then
-            echo "::error::a run started by a bot (the repository-event receiver, ${HOOK_LOGIN}) must name one repository"
+          if [ -z "${ONE_REPO}" ] && { [ "${GITHUB_REPOSITORY}" != "${ORG}/.github" ] || { [ "${GITHUB_EVENT_NAME}" = workflow_dispatch ] && [[ "${GITHUB_TRIGGERING_ACTOR}" == *'[bot]' ]]; }; }; then
+            echo "::error::a run called from another repository, or started by a bot (the repository-event receiver, ${HOOK_LOGIN}), must name one repository"
             exit 1
           fi
           bash scripts/reconcile-rulesets.sh --org "${ORG}" ${ONE_REPO:+--repo "${ONE_REPO}"} --mode "${MODE}" --policy settings.yml
