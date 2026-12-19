@@ -72,7 +72,7 @@ on:
   # write and nothing else. Not repository_dispatch: that needs Contents: write
   # here, which could push tags (callers pin this repository's workflows at
   # v1). Actions: write could start this workflow any way, so a run started by
-  # that App (vars.REPO_SETTINGS_HOOK_LOGIN) is held to one repository and
+  # any bot (the App's login ends in [bot]) is held to one repository and
   # never prunes, whatever its inputs say.
   workflow_dispatch:
     inputs:
@@ -163,8 +163,8 @@ jobs:
           echo "dependabot alerts: ${WANT_ALERTS} | security updates: ${WANT_FIXES}"
           echo
 
-          if [ "${GITHUB_TRIGGERING_ACTOR}" = "${HOOK_LOGIN}" ] && [ -z "${ONE_REPO}" ]; then
-            echo "::error::a run started by the repository-event receiver must name one repository"
+          if [ "${GITHUB_EVENT_NAME}" = workflow_dispatch ] && [[ "${GITHUB_TRIGGERING_ACTOR}" == *'[bot]' ]] && [ -z "${ONE_REPO}" ]; then
+            echo "::error::a run started by a bot (the repository-event receiver, ${HOOK_LOGIN}) must name one repository"
             exit 1
           fi
           if [ -n "${ONE_REPO}" ]; then
@@ -182,6 +182,10 @@ jobs:
               --jq '.[] | select(.archived == false) | .full_name')
           fi
 
+          if [ -z "${repos}" ] && [ -n "${ONE_REPO}" ]; then
+            echo "::error::${ORG}/${ONE_REPO} is archived, missing, or no longer owned by ${ORG}: nothing to reconcile"
+            exit 1
+          fi
           if [ -z "${repos}" ]; then
             echo "::error::No repositories returned. Either the org is empty or the"
             echo "::error::token cannot see it. Refusing to report success over an"
@@ -307,7 +311,9 @@ jobs:
     name: Prune merged branches
     # Never for one repository: a repository event is about settings, and a
     # deleted branch is not undone by rerunning anything.
-    if: github.event_name != 'workflow_dispatch' || (inputs.repo == '' && github.triggering_actor != (vars.REPO_SETTINGS_HOOK_LOGIN || 'tankster-repo-settings-hook[bot]'))
+    # Any bot is held, not one login: a name that does not match (an App named
+    # differently, a mistyped variable) must not lift the restriction.
+    if: github.event_name != 'workflow_dispatch' || (inputs.repo == '' && !endsWith(github.triggering_actor, '[bot]'))
     runs-on: ${{ vars.CI_RUNNER || 'ubuntu-latest' }}
     timeout-minutes: 30
     # Checkout of this private repository only; every API call uses
@@ -432,8 +438,8 @@ jobs:
             exit 1
           fi
           command -v yq >/dev/null || { echo "::error::yq not found on runner"; exit 1; }
-          if [ "${GITHUB_TRIGGERING_ACTOR}" = "${HOOK_LOGIN}" ] && [ -z "${ONE_REPO}" ]; then
-            echo "::error::a run started by the repository-event receiver must name one repository"
+          if [ "${GITHUB_EVENT_NAME}" = workflow_dispatch ] && [[ "${GITHUB_TRIGGERING_ACTOR}" == *'[bot]' ]] && [ -z "${ONE_REPO}" ]; then
+            echo "::error::a run started by a bot (the repository-event receiver, ${HOOK_LOGIN}) must name one repository"
             exit 1
           fi
           bash scripts/reconcile-rulesets.sh --org "${ORG}" ${ONE_REPO:+--repo "${ONE_REPO}"} --mode "${MODE}" --policy settings.yml
