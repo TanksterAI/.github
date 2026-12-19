@@ -38,7 +38,9 @@ on:
         type: string
         default: ""
       standards-ref:
-        description: Ref of TanksterAI/.github that supplies pr_policy.py and limits.json.
+        description: >-
+          Tag (v1, v1.2, v1.2.3) or full commit SHA of TanksterAI/.github that
+          supplies pr_policy.py and limits.json. Any other ref fails the job.
         type: string
         default: v1
       runs-on:
@@ -66,6 +68,20 @@ jobs:
     permissions:
       contents: read
     steps:
+      # Only a release tag or a full commit SHA may supply the script: a ref such
+      # as refs/pull/N/head would run an unmerged pull request's code.
+      - name: Check standards-ref is a tag or a full SHA
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ "${STANDARDS_REF}" =~ ^v[0-9]+(\.[0-9]+){0,2}$ || "${STANDARDS_REF}" =~ ^[0-9a-f]{40}$ ]]; then
+            exit 0
+          fi
+          echo "::error title=pr-policy::standards-ref must be a tag like v1 or v1.2.3, or a full 40-character commit SHA"
+          exit 1
+        env:
+          STANDARDS_REF: ${{ inputs.standards-ref }}
+
       - name: Check out the pull request (full history, no token kept)
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

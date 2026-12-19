@@ -158,6 +158,19 @@ class SizeRule(Base):
         self.assertEqual(rc, 0, d)
         self.assertEqual(d["stats"]["changed_lines"], 7)
 
+    def test_build_and_dist_are_excluded_only_at_the_root(self):
+        h = self.r.commit({"src/build/real.ts": lines(600), "packages/a/dist/real.ts": lines(600),
+                           "src/app.test.ts": "t\n"})
+        rc, d, _ = self.r.check(self.base, h)
+        self.assertEqual(rc, 1, d)
+        self.assertIn("size", rules(d))
+        self.assertEqual(d["stats"]["changed_lines"], 1201)
+
+    def test_source_under_a_nested_build_dir_needs_a_test(self):
+        h = self.r.commit({"src/build/real.ts": lines(3)})
+        rc, d, _ = self.r.check(self.base, h)
+        self.assertIn("tests-with-change", rules(d))
+
     def test_binary_files_count_zero(self):
         h = self.r.commit({"img/logo.png": bytes(range(256)) * 400, "src/app.ts": lines(3), "src/app.test.ts": "t\n"})
         rc, d, _ = self.r.check(self.base, h)
@@ -183,14 +196,22 @@ class SizeRule(Base):
         self.assertEqual(rc, 0, d)
         self.assertTrue(any(w["rule"] == "size" for w in d["waived"]))
 
-    def test_exempt_head_branch_skips_size_and_age(self):
+    def test_head_branch_name_never_exempts_a_pull_request(self):
         h = self.r.commit({"src/app.ts": lines(900), "src/app.test.ts": "t\n"}, when=T0 - 10 * DAY)
-        rc, d, _ = self.r.check(self.base, h, "--head-ref", "release/2026-12")
-        self.assertEqual(rc, 0, d)
-        rc, d, _ = self.r.check(self.base, h, "--head-ref", "develop")
-        self.assertEqual(rc, 0, d)
-        rc, d, _ = self.r.check(self.base, h, "--head-ref", "feature/x")
-        self.assertEqual(rc, 1)
+        for ref in ("release/2026-12", "develop", "staging", "feature/x"):
+            rc, d, _ = self.r.check(self.base, h, "--head-ref", ref)
+            self.assertEqual(rc, 1, ref)
+            self.assertIn("size", rules(d), ref)
+            self.assertEqual(d["skipped"], [], ref)
+
+    def test_repo_config_cannot_bring_back_a_branch_exemption(self):
+        self.r.git("checkout", "-q", "main")
+        b2 = self.r.commit({".github/pr-policy.json": json.dumps({"exempt_head_branches": ["*"]})}, "cfg")
+        self.r.branch("f4")
+        h = self.r.commit({"src/app.ts": lines(900), "src/app.test.ts": "t\n"})
+        rc, d, p = self.r.check(b2, h, "--head-ref", "anything")
+        self.assertNotEqual(rc, 0, (d, p.stderr))
+        self.assertEqual(d["skipped"] if d else [], [])
 
     def test_repo_config_from_base_changes_the_limit(self):
         self.r.git("checkout", "-q", "main")
@@ -215,6 +236,41 @@ class SizeRule(Base):
         rc, d, _ = self.r.check(b2, h)
         self.assertIn("size", rules(d))
         self.assertIn("config", notes(d))
+
+
+class ConfigErrors(Base):
+    def base_with(self, text):
+        self.r.git("checkout", "-q", "main")
+        b2 = self.r.commit({".github/pr-policy.json": text}, "cfg")
+        self.r.branch("cfgbr")
+        h = self.r.commit({"src/app.ts": lines(3), "src/app.test.ts": "t\n"})
+        return b2, h
+
+    def test_unknown_key_in_base_config_is_exit_2_not_a_traceback(self):
+        b2, h = self.base_with(json.dumps({"bogus_key": 1}))
+        p = self.r.check(b2, h, raw=True)
+        self.assertEqual(p.returncode, 2, (p.stdout, p.stderr))
+        self.assertNotIn("Traceback", p.stderr)
+        self.assertIn("could not run the checks", p.stderr)
+        self.assertIn("bogus_key", p.stderr)
+
+    def test_malformed_value_in_base_config_is_exit_2_not_a_traceback(self):
+        b2, h = self.base_with(json.dumps({"max_changed_lines": "lots"}))
+        p = self.r.check(b2, h, raw=True)
+        self.assertEqual(p.returncode, 2, (p.stdout, p.stderr))
+        self.assertNotIn("Traceback", p.stderr)
+        self.assertIn("max_changed_lines", p.stderr)
+
+    def test_config_errors_do_not_turn_advisory_red(self):
+        b2, h = self.base_with(json.dumps({"bogus_key": 1}))
+        p = self.r.check(b2, h, lane="advisory", raw=True)
+        self.assertEqual(p.returncode, 0, (p.stdout, p.stderr))
+        self.assertNotIn("Traceback", p.stderr)
+
+    def test_underscore_keys_are_comments_and_allowed(self):
+        b2, h = self.base_with(json.dumps({"_note": "hi", "max_changed_lines": 500}))
+        rc, d, _ = self.r.check(b2, h)
+        self.assertEqual(rc, 0, d)
 
 
 class BranchAge(Base):
@@ -643,6 +699,31 @@ class WorkflowFile(unittest.TestCase):
         n_off = len(re.findall(r"persist-credentials:\s*false", self.text))
         self.assertGreaterEqual(n_uses, 1)
         self.assertEqual(n_uses, n_off)
+
+    def ref_check_block(self):
+        blocks = [b for b in self.run_blocks() if "STANDARDS_REF" in b]
+        self.assertEqual(len(blocks), 1, "one step validates standards-ref")
+        return blocks[0]
+
+    def test_standards_ref_is_validated_before_it_is_used(self):
+        code = re.sub(r"(?m)^\s*#.*$", "", self.text)
+        self.assertIn("STANDARDS_REF: ${{ inputs.standards-ref }}", code)
+        self.assertLess(code.index("STANDARDS_REF: ${{"), code.index("ref: ${{ inputs.standards-ref }}"))
+        self.assertLess(code.index("STANDARDS_REF: ${{"), code.index("repository: TanksterAI/.github"))
+
+    def test_standards_ref_check_accepts_tags_and_full_shas_only(self):
+        block = self.ref_check_block()
+        good = ["v1", "v1.2", "v1.2.3", "a" * 40, "0123456789abcdef0123456789abcdef01234567"]
+        bad = ["", "main", "refs/pull/57/head", "refs/tags/v1", "pull/57/head", "v1-rc", "v1.2.3.4", "v",
+               "A" * 40, "a" * 39, "a" * 41, "v1\nmain", "v1 ", "../v1", "v1;id"]
+        for ref in good:
+            p = subprocess.run(["bash", "-c", block], env={"STANDARDS_REF": ref, "PATH": os.environ["PATH"]},
+                               capture_output=True, text=True)
+            self.assertEqual(p.returncode, 0, (ref, p.stderr))
+        for ref in bad:
+            p = subprocess.run(["bash", "-c", block], env={"STANDARDS_REF": ref, "PATH": os.environ["PATH"]},
+                               capture_output=True, text=True)
+            self.assertNotEqual(p.returncode, 0, repr(ref))
 
     def test_actions_are_pinned_like_the_rest_of_the_repo(self):
         code = re.sub(r"(?m)^\s*#.*$", "", self.text)

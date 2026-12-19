@@ -67,7 +67,6 @@ CONFIG_TYPES = {
     "max_changed_lines": (int,), "max_changed_files": (int, type(None)), "max_branch_age_days": (int, float),
     "require_test_change": (bool,), "tdd_evidence": (bool,), "trunk": (bool,),
     "coverage_floor": (int, float, type(None)), "extra_exclude": (list,), "exempt_authors": (list,),
-    "exempt_head_branches": (list,),
 }
 
 
@@ -87,10 +86,10 @@ def clean(text: object, limit: int = 80) -> str:
 
 def glob_re(pattern: str) -> re.Pattern:
     """A small gitignore-style glob: `dir/` matches a directory anywhere, a pattern with
-    a slash is anchored at the root, `*` stays inside one segment and `**` crosses them."""
+    a slash (or a leading one) is anchored at the root, `*` stays inside one segment and `**` crosses them."""
     is_dir = pattern.endswith("/")
     body = pattern.rstrip("/").lstrip("/")
-    anchored = "/" in body
+    anchored = "/" in body or pattern.startswith("/")
     out, i = [], 0
     while i < len(body):
         c = body[i]
@@ -228,14 +227,12 @@ def merge_repo_config(limits: dict, text: str | None, findings: "Findings") -> d
             continue
         kinds = CONFIG_TYPES.get(key)
         if kinds is None:
-            f.note("config", f"{REPO_CONFIG}: unknown key {clean(key, 40)} ignored")
-            continue
+            raise PolicyError(f"{REPO_CONFIG} on the base commit has an unknown key: {clean(key, 40)}")
         if not isinstance(value, kinds) or (isinstance(value, bool) and bool not in kinds):
-            f.note("config", f"{REPO_CONFIG}: {clean(key, 40)} has the wrong type; the default applies")
-            continue
+            raise PolicyError(f"{REPO_CONFIG} on the base commit has a malformed value for {clean(key, 40)}")
         if key == "extra_exclude":
             cfg["exclude_globs"] = cfg["exclude_globs"] + [g for g in value if isinstance(g, str)]
-        elif key in ("exempt_authors", "exempt_head_branches"):
+        elif key == "exempt_authors":
             cfg[key] = list(limits.get(key, [])) + [g for g in value if isinstance(g, str)]
         else:
             cfg[key] = value
@@ -291,8 +288,6 @@ def run_checks(ctx: dict) -> Findings:
     exempt_why = None
     if ctx["author"] and ctx["author"] in cfg.get("exempt_authors", []):
         exempt_why = "author is on the exempt list"
-    elif ctx["head_ref"] and any_match(ctx["head_ref"], [glob_re(g) for g in cfg.get("exempt_head_branches", [])]):
-        exempt_why = "head branch is a documented long-lived branch"
     if exempt_why:
         f.skip("all", exempt_why)
         return f
@@ -552,7 +547,7 @@ def main(argv: list[str] | None = None) -> int:
         if not coverage_raw:
             ctx["coverage_raw"] = None
         findings = run_checks(ctx)
-    except (PolicyError, OSError, ValueError) as e:
+    except Exception as e:  # any failure is "could not run", never a traceback
         msg = f"pr-policy: could not run the checks: {clean(e, 200)}"
         print(msg, file=sys.stderr)
         # A broken check must never make an advisory lane red, but must not pass an enforced one.

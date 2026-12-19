@@ -12,7 +12,7 @@ Owner decisions, in `standards/pr-policy/limits.json`:
 
 | Rule | Default |
 | --- | --- |
-| Pull request size | at most 400 changed lines (added plus removed). Lockfiles, generated files and vendored files do not count |
+| Pull request size | at most 400 changed lines (added plus removed). Lockfiles, generated files and vendored files do not count (`dist/` and `build/` only at the repository root, so source under `src/build/` is counted) |
 | Branch age | at most 2 days since the first commit on the branch (author date, so a rebase does not reset it) |
 | Tests with change | a change to source code changes a test file |
 | Coverage | never below the repo's floor, and never below the base. The floor only ever goes up |
@@ -51,7 +51,7 @@ by, and lowering `coverage_floor` is itself a violation.
 | Practice | Rule | Enforced by |
 | --- | --- | --- |
 | **Short-lived branches** | A branch lives at most 2 days. Merge small and often | `branch-age`: oldest commit on the branch against the base |
-| **No long-lived branches** | The only long-lived branches are `main` and, where a repo documents it, `develop`. Anything else is merged or deleted | `branch-age` on every branch. `develop`, `staging` and `release/*` heads are exempt because they aggregate by design. The nightly branch prune and "Automatically delete head branches" clean up after merge |
+| **No long-lived branches** | The only long-lived branches are `main` and, where a repo documents it, `develop`. Anything else is merged or deleted | `branch-age` on every branch. No branch is exempt by name, because the branch name is chosen by whoever opens the pull request. The nightly branch prune and "Automatically delete head branches" clean up after merge |
 | **Small pull requests** | At most 400 changed lines. One thing per pull request | `size`. Waived by the `size/override` label, and exempt for Renovate and the standards sync bot |
 | **Tests with change** | If source changes, a test changes in the same pull request | `tests-with-change`. Rust inline `#[cfg(test)]` or `#[test]` additions count. Waived by the `no-test-needed` label or a body line `no-test-needed: <reason>` |
 | **Red, green, refactor** | Write the failing test first, make it pass, then clean up | `tdd-evidence`, a note only: it flags a branch whose tests all arrive after the source. The real practice is a reviewer's judgement |
