@@ -58,11 +58,46 @@ test('the default run with --mutation ends with the diff mutation, as check:full
   assert.deepEqual(names(t), ['format:check', 'lint', 'typecheck', 'knip', 'test:coverage', 'test:mutation:diff']);
 });
 
-test('no knip script: the step is skipped with a printed reason, not silently', () => {
+test('no knip script: reported as MISSING, distinctly, and a failure under strict_missing', () => {
   const dir = makeRepo({ 'package.json': TS_PKG });
   const r = run(dir, [], { bin: makeTools(ALL).bin });
   assert.equal(r.code, 0, r.all);
-  assert.match(r.out, /SKIP\s+typescript\s+knip\s+.*no "knip" script/);
+  assert.match(r.out, /MISSING\s+typescript\s+knip\s+.*no "knip" script/);
+  const strict = makeRepo({ 'package.json': TS_PKG, '.github/quality.json': { version: 1, strict_missing: true } });
+  assert.equal(run(strict, [], { bin: makeTools(ALL).bin }).code, 1);
+});
+
+// ---- a delegated coverage failure is a test failure
+
+const advisoryCoverage = { version: 1, advisory: ['coverage'] };
+
+test('a failing suite run by the coverage step still fails when only coverage is advisory', () => {
+  const dir = makeRepo({ 'package.json': TS_PKG, '.github/quality.json': advisoryCoverage });
+  const t = makeTools(ALL, { failOn: { npm: ['test:coverage'] } });
+  const r = run(dir, [], { bin: t.bin });
+  assert.equal(r.code, 1, r.all);
+  assert.match(r.out, /FAIL\s+typescript\s+coverage\s+.*counted as the test step/);
+  assert.doesNotMatch(r.out, /WARN\s+typescript\s+coverage/);
+  assert.equal(names(t).filter((n) => n.startsWith('test')).length, 1, 'the suite still runs once');
+});
+
+test('the same failure is advisory when the test step is advisory', () => {
+  const dir = makeRepo({ 'package.json': TS_PKG, '.github/quality.json': { version: 1, advisory: ['test'] } });
+  const r = run(dir, [], { bin: makeTools(ALL, { failOn: { npm: ['test:coverage'] } }).bin });
+  assert.equal(r.code, 0, r.all);
+  assert.match(r.out, /WARN\s+typescript\s+coverage/);
+});
+
+test('without delegation (--full runs test itself) coverage advisory changes nothing about test', () => {
+  const dir = makeRepo({ 'package.json': TS_PKG, '.github/quality.json': advisoryCoverage });
+  const r = run(dir, ['--full'], { bin: makeTools(ALL, { failOn: { npm: ['run --silent test'] } }).bin });
+  assert.equal(r.code, 1, r.all);
+});
+
+test('a failing pytest --cov run is a test failure too when only coverage is advisory', () => {
+  const dir = makeRepo({ 'pyproject.toml': '[project]\nname="x"\n', '.github/quality.json': advisoryCoverage });
+  const r = run(dir, [], { bin: makeTools(ALL, { failOn: { pytest: ['--cov'] } }).bin });
+  assert.equal(r.code, 1, r.all);
 });
 
 test('no coverage script: the suite runs on its own, still once', () => {
@@ -119,9 +154,29 @@ test('a failing lint:typed fails the run, and is advisory only if lint is', () =
   assert.match(r.out, /FAIL\s+typescript\s+lint:typed/);
 });
 
-test('no lint:typed script: skipped with a printed reason in --full, never silently', () => {
+test('no lint:typed script: MISSING with a printed reason in --full, and a failure under strict_missing', () => {
   const dir = makeRepo({ 'package.json': TS_PKG });
   const r = run(dir, ['--full'], { bin: makeTools(ALL).bin });
   assert.equal(r.code, 0, r.all);
-  assert.match(r.out, /SKIP\s+typescript\s+lint:typed\s+.*no "lint:typed" script/);
+  assert.match(r.out, /MISSING\s+typescript\s+lint:typed\s+.*no "lint:typed" script/);
+  const strict = makeRepo({ 'package.json': TS_PKG, '.github/quality.json': { version: 1, strict_missing: true } });
+  assert.equal(run(strict, ['--full'], { bin: makeTools(ALL).bin }).code, 1);
+});
+
+test('--fast with strict_missing does not demand the typed tier it never runs', () => {
+  const dir = makeRepo({ 'package.json': TS_PKG, 'src/a.ts': 'a', '.github/quality.json': { version: 1, strict_missing: true } });
+  write(dir, 'src/a.ts', 'a2'); git(dir, 'add', 'src/a.ts');
+  assert.equal(run(dir, ['--fast'], { bin: makeTools(ALL).bin }).code, 0);
+});
+
+test('a lint:typed failure is never advisory unless lint is configured advisory', () => {
+  const t = () => makeTools(ALL, { failOn: { npm: ['lint:typed'] } });
+  const plain = run(makeRepo({ 'package.json': pkg(TIERS) }), ['--full'], { bin: t().bin });
+  assert.equal(plain.code, 1);
+  assert.match(plain.out, /FAIL\s+typescript\s+lint:typed/);
+  const mutationOnly = run(makeRepo({ 'package.json': pkg(TIERS), '.github/quality.json': { version: 1, advisory: ['mutation', 'test'] } }), ['--full'], { bin: t().bin });
+  assert.equal(mutationOnly.code, 1, 'advisory test/mutation do not soften lint:typed');
+  const configured = run(makeRepo({ 'package.json': pkg(TIERS), '.github/quality.json': { version: 1, advisory: ['lint'] } }), ['--full'], { bin: t().bin });
+  assert.equal(configured.code, 0, configured.all);
+  assert.match(configured.out, /WARN\s+typescript\s+lint:typed/);
 });

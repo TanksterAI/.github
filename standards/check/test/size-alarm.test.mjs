@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { makeRepo, makeTools, run, git, write, realLimits } from './helpers.mjs';
+import { makeRepo, makeTools, run, git, write, realLimits, installCheck } from './helpers.mjs';
 
 const check = await import(join(dirname(fileURLToPath(import.meta.url)), '..', 'check.mjs'));
 const SRC = check.DEFAULT_SOURCE_LIMIT;
@@ -14,7 +14,8 @@ function topic(files = {}) {
   return dir;
 }
 const commit = (dir) => { git(dir, 'add', '-A'); git(dir, 'commit', '-qm', 'a'); };
-const sa = (dir, extra = []) => run(dir, ['--size-alarm', '--base', 'main', ...extra], { bin: makeTools([]).bin });
+// Runs a copy of check.mjs with no limits file next to it, so a limits file in the repository is the one under test.
+const sa = (dir, extra = [], script = installCheck()) => run(dir, ['--size-alarm', '--base', 'main', ...extra], { bin: makeTools([]).bin, script });
 const real = () => JSON.parse(realLimits().text);
 // The org file's shape: max_changed_lines is the TOTAL ceiling, max_source_lines the source limit,
 // non_source an object of glob lists shaped like exclude (tests, fixtures, snapshots, docs, generated, lockfiles).
@@ -213,4 +214,35 @@ test('outside a git repo or with no base: one line, exit 0', () => {
   assert.equal(r.code, 0);
   assert.equal(r.all.trim().split('\n').length, 1);
   assert.match(r.all, /size-alarm:/);
+});
+
+// ---- where the org limits come from: next to the script, or the base commit; never the working tree
+
+test('a limits file edited in the working tree or on the branch cannot loosen the bar (limit 99999999)', () => {
+  const dir = topic(withLimits());
+  write(dir, 'a.ts', lines(500)); commit(dir);
+  write(dir, 'standards/pr-policy/limits.json', limitsFile({ max_source_lines: 99999999, max_changed_lines: 99999999 }));   // uncommitted
+  assert.match(sa(dir).all, /OVER \d+\/400 source lines/);
+  commit(dir);                                                                                                           // committed on the branch
+  assert.match(sa(dir).all, /OVER \d+\/400 source lines/);
+});
+
+test('a limits file a branch adds when the base has none is ignored', () => {
+  const dir = topic();
+  write(dir, 'a.ts', lines(500)); write(dir, 'standards/pr-policy/limits.json', limitsFile({ max_source_lines: 99999999 })); commit(dir);
+  assert.match(sa(dir).all, new RegExp(`OVER \\d+/${SRC} source lines`));
+});
+
+test('the managed copy next to check.mjs wins over the repository\'s base copy', () => {
+  const dir = topic(withLimits({ max_source_lines: 5000 }));
+  write(dir, 'a.ts', lines(150)); commit(dir);
+  assert.match(sa(dir, [], installCheck({ limits: limitsFile({ max_source_lines: 100 }) })).all, /OVER \d+\/100 source lines/);
+  write(dir, 'standards/pr-policy/limits.json', limitsFile({ max_source_lines: 99999999 })); commit(dir);
+  assert.match(sa(dir, [], installCheck({ limits: limitsFile({ max_source_lines: 100 }) })).all, /OVER \d+\/100 source lines/);
+});
+
+test('a wrong-typed limit is an unreadable file, not "no limit"', () => {
+  const dir = topic(withLimits({ max_source_lines: '400' }));
+  write(dir, 'a.ts', lines(10)); commit(dir);
+  assert.match(sa(dir).all, new RegExp(`ok 10/${SRC} source lines.*limits\\.json unreadable`));
 });

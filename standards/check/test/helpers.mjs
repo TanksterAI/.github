@@ -81,7 +81,7 @@ export const exists = existsSync;
  * being checked: that copy can be a pull request's own). So a Rust test installs a copy of check.mjs
  * into a throw-away standards/ tree that holds the given commands.toml and versions.toml, and runs that.
  */
-export function installCheck({ commands = realRust().commands.text, versions = realRust().versions.text } = {}) {
+export function installCheck({ commands = realRust().commands.text, versions = realRust().versions.text, limits = null } = {}) {
   const root = mkdtempSync(join(tmpdir(), 'check-install-'));
   mkdirSync(join(root, 'standards/check'), { recursive: true });
   mkdirSync(join(root, 'standards/rust'), { recursive: true });
@@ -89,6 +89,7 @@ export function installCheck({ commands = realRust().commands.text, versions = r
   writeFileSync(script, readFileSync(CHECK, 'utf8'));
   if (commands !== null) writeFileSync(join(root, 'standards/rust/commands.toml'), commands);
   if (versions !== null) writeFileSync(join(root, 'standards/rust/versions.toml'), versions);
+  if (limits !== null) { mkdirSync(join(root, 'standards/pr-policy'), { recursive: true }); writeFileSync(join(root, 'standards/pr-policy/limits.json'), limits); }
   return script;
 }
 

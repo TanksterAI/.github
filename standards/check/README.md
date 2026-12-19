@@ -17,6 +17,15 @@ channel from `versions.toml` there. `sh -c` is used only for those strings,
 never with text from a pull request or an agent interpolated into them: the
 base ref reaches them as `BASE_REF`, after a safe-name check.
 
+## What the sync must ship next to this file
+
+The managed copies this script reads sit beside it: everything under
+`standards/rust/` (the command and version files named above) and
+`standards/pr-policy/limits.json`, which the size alarm reads from there. The
+alarm never reads the limits file from the working tree; with no copy beside
+the script it reads the repository's base commit, then falls back to built-in
+defaults. A repository without the Rust files gets MISSING for each Rust step.
+
 ## Where it lives
 
 The one canonical path in a repository is `standards/check/check.mjs`. The

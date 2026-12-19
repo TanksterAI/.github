@@ -156,3 +156,17 @@ test('the drift check fails on a planted number and a planted list', () => {
   assert.equal(driftIn('x.md', `Steps: ${values.lists[0].join(', ')}.`, values).length >= 1, true);
   assert.deepEqual(driftIn('x.md', 'See the schema for the limits and defaults.', values), []);
 });
+
+// ---- the fixtures are copies of files other branches own: they must not drift once those are reachable
+
+import { realRust } from './helpers.mjs';
+test('the limits and Rust fixtures equal the real files when those can be read', async (t) => {
+  const pairs = [['limits.json', realLimits().real], ['rust-commands.toml', realRust().commands.real], ['rust-versions.toml', realRust().versions.real]];
+  let compared = 0;
+  for (const [name, real] of pairs) {
+    if (real === null) continue;
+    compared++;
+    assert.equal(readFileSync(join(HERE, 'test/fixtures', name), 'utf8'), real, `${name}: refresh the fixture from its branch`);
+  }
+  if (!compared) t.skip('none of the owning branches is reachable from this checkout');
+});

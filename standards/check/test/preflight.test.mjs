@@ -137,6 +137,14 @@ test('--preflight in a jj colocated repo still reports staleness against the bas
   assert.doesNotMatch(r.out, /WARN default branch/);
 });
 
+test('--preflight in a jj colocated repo with HEAD detached at main warns about the default branch', () => {
+  const dir = makeRepo({ 'package.json': TS_PKG });
+  git(dir, 'checkout', '-q', '--detach');
+  mkdirSync(join(dir, '.jj'));
+  const r = run(dir, ['--preflight', '--base', 'main'], { bin: makeTools(ALL).bin });
+  assert.match(r.out, /WARN default branch: work on a feature branch, not main/);
+});
+
 test('--preflight on a plain detached HEAD (no .jj) still warns', () => {
   const dir = makeRepo({ 'package.json': TS_PKG });
   git(dir, 'checkout', '-q', '--detach');

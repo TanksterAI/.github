@@ -174,6 +174,21 @@ test('a command the file lacks is MISSING for that step only', () => {
   assert.match(calls(t), /cargo fmt/);
 });
 
+test('a channel that is not a plain toolchain name is never exported', () => {
+  for (const channel of ['1.100.1; touch PWNED', '$(touch PWNED)', 'a b', '1.100/x']) {
+    const dir = makeRepo(CARGO);
+    const t = makeTools(['git']);
+    const out = join(t.bin, 'toolchain.out');
+    writeFileSync(join(t.bin, 'cargo'), `#!/bin/sh\necho "[$RUSTUP_TOOLCHAIN]" >> "${out}"\nexit 0\n`);
+    chmodSync(join(t.bin, 'cargo'), 0o755);
+    const versions = realRust().versions.text.replace(/channel = ".*"/, `channel = "${channel}"`);
+    const r = run(dir, [], { bin: t.bin, script: installCheck({ versions }) });
+    assert.ok(readFileSync(out, 'utf8').split('\n').filter(Boolean).every((l) => l === '[]'), channel);
+    assert.match(r.out, /no usable toolchain channel/, channel);
+    assert.ok(!existsSync(join(dir, 'PWNED')));
+  }
+});
+
 test('no versions.toml: the toolchain is left to the environment and the run says so', () => {
   const dir = makeRepo(CARGO);
   const r = run(dir, [], { bin: makeTools(ALL).bin, script: installCheck({ versions: null }) });

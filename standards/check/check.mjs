@@ -276,7 +276,7 @@ function plan(lang, step, ctx) {
     const lintName = ctx.mode === 'fast' && typeof scripts['lint:fast'] === 'string' ? 'lint:fast' : 'lint';
     const name = { format: 'format:check', lint: lintName, typecheck: 'typecheck', knip: 'knip', test: 'test', coverage: 'test:coverage', mutation: 'test:mutation:diff' }[step];
     if (!probe(cwd, [process.platform === 'win32' ? 'npm.cmd' : 'npm'])) return missing('npm');
-    if (typeof scripts[name] !== 'string') return { status: step === 'knip' ? 'skip' : 'missing', detail: `no "${name}" script in package.json` };
+    if (typeof scripts[name] !== 'string') return { status: 'missing', detail: `no "${name}" script in package.json` };
     // The repository's own mutation script is diff-scoped; the base goes in through its --base option.
     if (step === 'mutation') return { cmd: ['npm', 'run', '--silent', name, '--', '--base', base] };
     return { cmd: ['npm', 'run', '--silent', name, ...(scoped && files ? ['--', ...safeNames(files)] : [])] };
@@ -371,6 +371,7 @@ export const DEFAULT_NON_SOURCE = [
   "tests/", "test/", "__tests__/", "spec/", "specs/", "e2e/", "cypress/", "*.test.*", "*.spec.*", "*.e2e-spec.*", "*.cy.*", "test_*.py", "*_test.py", "*_test.go", "*_test.rs", "conftest.py", "fixtures/", "__fixtures__/", "testdata/", "test-data/", "*.fixture.*", "*.fixtures.*", "__snapshots__/", "*.snap", "*.snapshot", "docs/", "*.md", "*.mdx", "*.rst", "*.txt", "*.adoc", "*.generated.*", "*.gen.*", "*.pb.go", "*_pb2.py", "worker-configuration.d.ts", "package-lock.json", "npm-shrinkwrap.json", "pnpm-lock.yaml", "yarn.lock", "bun.lock", "bun.lockb", "Cargo.lock", "uv.lock", "poetry.lock", "Pipfile.lock", "go.sum", "Gemfile.lock", "composer.lock", "*.lock"
 ];
 const REPO_POLICY = '.github/pr-policy.json';
+const LIMITS_FILE = 'standards/pr-policy/limits.json';
 
 /** The same small gitignore-style glob as the pull request policy: `dir/` matches a directory anywhere,
  * a pattern with a slash (or a leading one) is anchored at the root, `*` stays in one segment, `**` crosses them. */
@@ -395,24 +396,27 @@ const strings = (v) => (Array.isArray(v) ? v.filter((x) => typeof x === 'string'
  * (`max_source_lines`, `max_changed_lines` as the TOTAL ceiling, `exclude` and `non_source` as objects of glob
  * lists; a missing key falls back to the built-in default, an explicit null means no limit), then the repository's
  * .github/pr-policy.json read from the BASE commit so a pull request cannot loosen the bar it is judged by
- * (the working tree when there is no base). The override may only tighten the two limits; `extra_exclude` adds globs.
+ * (the working tree when there is no base). The org file is read from next to the script, else from the base commit. The override may only tighten the two limits; `extra_exclude` adds globs.
  */
 export function loadLimits(cwd, scriptDir = dirname(fileURLToPath(import.meta.url)), base = null) {
   let sourceLimit = DEFAULT_SOURCE_LIMIT, totalLimit = DEFAULT_TOTAL_LIMIT, exclude = [...DEFAULT_EXCLUDE], nonSource = [...DEFAULT_NON_SOURCE], source = 'default';
   const limitOf = (v) => (Number.isInteger(v) && v > 0 ? v : null);
   const globs = (v) => (v && typeof v === 'object' && !Array.isArray(v) ? Object.values(v).flatMap(strings) : strings(v));
-  for (const p of [join(cwd, 'standards/pr-policy/limits.json'), join(scriptDir, '..', 'pr-policy', 'limits.json')]) {
-    if (!existsSync(p)) continue;
+  // The org file comes from next to this script (the managed copy), else from the repository's BASE commit: never from
+  // the working tree, which a pull request can edit to loosen the bar it is judged by.
+  const adjacent = join(scriptDir, '..', 'pr-policy', 'limits.json');
+  const limitsText = existsSync(adjacent) ? readFileSync(adjacent, 'utf8') : base ? readFromRef(cwd, base, LIMITS_FILE) : null;
+  if (limitsText !== null) {
     try {
-      const j = JSON.parse(readFileSync(p, 'utf8'));
+      const j = JSON.parse(limitsText);
       if (j === null || typeof j !== 'object' || Array.isArray(j)) throw new Error('not an object');
+      for (const k of ['max_source_lines', 'max_changed_lines']) if (k in j && j[k] !== null && !(Number.isInteger(j[k]) && j[k] > 0)) throw new Error(`bad ${k}`);
       if ('max_source_lines' in j) sourceLimit = limitOf(j.max_source_lines);
       if ('max_changed_lines' in j) totalLimit = limitOf(j.max_changed_lines);
       if ('exclude' in j) exclude = globs(j.exclude);
       if ('non_source' in j) nonSource = globs(j.non_source);
       source = 'file';
     } catch { sourceLimit = DEFAULT_SOURCE_LIMIT; totalLimit = DEFAULT_TOTAL_LIMIT; exclude = [...DEFAULT_EXCLUDE]; nonSource = [...DEFAULT_NON_SOURCE]; source = 'unreadable'; }
-    break;
   }
   let override = null;
   try {
@@ -508,7 +512,11 @@ function preflightReport(cwd, baseArg, env) {
     base = resolveBase(cwd, baseArg, env);
     const short = base ? base.replace(/^origin\//, '') : 'main';
     // A jj colocated repository keeps git on a detached HEAD by design; that is its normal state, not a mistake.
-    if (!branch && existsSync(join(cwd, '.jj'))) branch = 'jj working copy (detached HEAD is normal here)';
+    // It is still work on the default branch when HEAD sits exactly at the base.
+    if (!branch && existsSync(join(cwd, '.jj'))) {
+      const same = base && git(cwd, 'rev-parse', 'HEAD').stdout.trim() === git(cwd, 'rev-parse', `${base}^{commit}`).stdout.trim();
+      branch = same ? short : 'jj working copy (detached HEAD is normal here)';
+    }
     if (!branch || branch === short || branch === 'main' || branch === 'master') out.push(`WARN default branch: work on a feature branch, not ${branch || 'a detached HEAD'}`);
     else if (!base) out.push(`branch: ${branch}; base: none found (cannot tell if the branch is fresh)`);
     else {
@@ -670,6 +678,7 @@ export function main(argv, cwd = process.cwd(), env = process.env) {
   const scriptDir = dirname(fileURLToPath(import.meta.url));
   const rust = langs.includes('rust') ? loadRust(scriptDir) : null;
   const wantsCoverage = stepsWanted.includes('coverage') && !cfg.skip.includes('coverage');
+  const delegated = new Set();   // languages whose test step is run by their coverage step
 
   for (const lang of langs) {
     let pkg = {};
@@ -685,6 +694,7 @@ export function main(argv, cwd = process.cwd(), env = process.env) {
       // The coverage step runs the suite itself, so with it in the run the test step must not run it a second time.
       if (step === 'test' && wantsCoverage && (lang === 'typescript' || lang === 'python') && plan(lang, 'coverage', ctx).cmd) {
         row.detail = `run by the coverage step (${lang === 'typescript' ? 'test:coverage' : 'pytest --cov'}); the suite runs once`;
+        delegated.add(lang);
         continue;
       }
       const p = plan(lang, step, ctx);
@@ -703,7 +713,10 @@ export function main(argv, cwd = process.cwd(), env = process.env) {
       Object.assign(row, r);
       if (p.skipOnExit3 && row.status === 'fail' && row.detail === 'exit 3') { row.status = 'skip'; row.detail = 'no changed source file to mutate'; }
       if (p.note) row.detail = `${row.detail ? `${row.detail}; ` : ''}${p.note}`;
-      if (row.status === 'fail' && cfg.advisory.includes(step)) { row.status = 'warn'; row.detail += ' (advisory step)'; }
+      // When coverage ran the suite for the test step, its failure is a failure of the tests: it is advisory only if `test` is.
+      const counted = step === 'coverage' && delegated.has(lang) ? 'test' : step;
+      if (counted !== step && row.status === 'fail') row.detail += ' (the suite ran here: counted as the test step)';
+      if (row.status === 'fail' && cfg.advisory.includes(counted)) { row.status = 'warn'; row.detail += ' (advisory step)'; }
       if (row.status !== 'missing') floorNote(lang, step);
 
       // The typed ESLint rules (type information, slow) are their own row: with the full run and CI, not at commit.
@@ -713,7 +726,7 @@ export function main(argv, cwd = process.cwd(), env = process.env) {
         if (mode === 'fast') { if (has) { typed.detail = 'typed ESLint rules run in --full and CI, not at commit'; rows.push(typed); } }
         else {
           rows.push(typed);
-          if (!has) typed.detail = 'no "lint:typed" script in package.json: typed ESLint rules not run';
+          if (!has) { typed.status = 'missing'; typed.detail = 'no "lint:typed" script in package.json: typed ESLint rules not run'; }
           else {
             Object.assign(typed, runCmd(['npm', 'run', '--silent', 'lint:typed'], cwd, env2, toStderr));
             if (typed.status === 'fail' && cfg.advisory.includes('lint')) { typed.status = 'warn'; typed.detail += ' (advisory step)'; }
