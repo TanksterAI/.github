@@ -130,7 +130,7 @@ class SizeRule(Base):
         self.assertNotIn("size", rules(d))
 
     def test_over_limit_is_flagged_and_fails_in_enforce(self):
-        h = self.r.commit({"src/app.ts": lines(390), "src/app.test.ts": lines(30)})
+        h = self.r.commit({"src/app.ts": lines(450), "src/app.test.ts": lines(30)})
         rc, d, _ = self.r.check(self.base, h)
         self.assertEqual(rc, 1)
         self.assertEqual(rules(d), ["size"])
@@ -218,14 +218,15 @@ class SizeRule(Base):
 
     def test_repo_config_from_base_changes_the_limit(self):
         self.r.git("checkout", "-q", "main")
-        b2 = self.r.commit({".github/pr-policy.json": json.dumps({"max_changed_lines": 1000})}, "cfg")
+        b2 = self.r.commit({".github/pr-policy.json": json.dumps({"max_source_lines": 100})}, "cfg")
         self.r.branch("f2")
-        h = self.r.commit({"src/app.ts": lines(900), "src/app.test.ts": "t\n"})
+        h = self.r.commit({"src/app.ts": lines(150), "src/app.test.ts": "t\n"})
         rc, d, _ = self.r.check(b2, h)
-        self.assertEqual(rc, 0, d)
+        self.assertEqual(rc, 1, d)
+        self.assertIn("size", rules(d))
 
     def test_pull_request_cannot_loosen_its_own_limit(self):
-        h = self.r.commit({".github/pr-policy.json": json.dumps({"max_changed_lines": 100000}),
+        h = self.r.commit({".github/pr-policy.json": json.dumps({"max_changed_lines": 100000, "max_source_lines": 100000}),
                            "src/app.ts": lines(900), "src/app.test.ts": "t\n"})
         rc, d, _ = self.r.check(self.base, h)
         self.assertEqual(rc, 1)
@@ -239,6 +240,183 @@ class SizeRule(Base):
         rc, d, _ = self.r.check(b2, h)
         self.assertIn("size", rules(d))
         self.assertIn("config", notes(d))
+
+
+class SourceSizeRule(Base):
+    """Owner decision, 19 Dec: the size rule counts hand-written source lines. Tests, fixtures, snapshots,
+    docs, generated files and lockfiles do not count toward the source limit; a ceiling on the total stays."""
+
+    def limits(self):
+        return load_json(os.path.join(ROOT, "limits.json"))
+
+    def test_limits_file_has_the_agreed_keys(self):
+        lim = self.limits()
+        self.assertEqual(lim["max_source_lines"], 400)
+        self.assertEqual(lim["max_changed_lines"], 2000)
+        self.assertEqual(lim["max_branch_age_days"], 2)
+        self.assertIsInstance(lim["exclude"], dict)
+        self.assertEqual(sorted(lim["non_source"]),
+                         ["docs", "fixtures", "generated", "lockfiles", "snapshots", "tests"])
+        for globs in lim["non_source"].values():
+            self.assertIsInstance(globs, list)
+        self.assertTrue(any(k.startswith("target_") for k in lim), "the plan's target is documented as a target_ key")
+
+    def test_lots_of_tests_and_a_little_source_passes_the_source_rule_but_fails_the_total_ceiling(self):
+        h = self.r.commit({"src/app.ts": lines(100), "src/app.test.ts": lines(3000)})
+        rc, d, _ = self.r.check(self.base, h)
+        self.assertEqual(d["stats"]["source_lines"], 100 + 1)  # +100 new lines, -1 old line
+        self.assertEqual(rules(d), ["size"])
+        msgs = [f["message"] for f in d["findings"] if f["rule"] == "size"]
+        self.assertEqual(len(msgs), 1)
+        self.assertIn("ceiling", msgs[0])
+        self.assertEqual(rc, 1)
+
+    def test_tests_up_to_the_ceiling_with_little_source_pass(self):
+        h = self.r.commit({"src/app.ts": lines(100), "src/app.test.ts": lines(1500)})
+        rc, d, _ = self.r.check(self.base, h)
+        self.assertEqual(rc, 0, d)
+        self.assertEqual(d["stats"]["source_lines"], 101)
+        self.assertEqual(d["stats"]["changed_lines"], 1601)
+
+    def test_five_hundred_source_lines_fail_the_source_rule(self):
+        h = self.r.commit({"src/app.ts": lines(500), "src/app.test.ts": "t\n"})
+        rc, d, _ = self.r.check(self.base, h)
+        self.assertEqual(rc, 1)
+        self.assertEqual(rules(d), ["size"])
+        self.assertIn("source", [f for f in d["findings"] if f["rule"] == "size"][0]["message"])
+
+    def test_source_limit_is_inclusive(self):
+        h = self.r.commit({"src/app.ts": lines(399), "src/app.test.ts": "t\n"})  # +399 -1 = 400
+        d = self.r.check(self.base, h)[1]
+        self.assertEqual(d["stats"]["source_lines"], 400)
+        self.assertNotIn("size", rules(d))
+        h2 = self.r.commit({"src/app.ts": lines(400)})
+        d = self.r.check(self.base, h2)[1]
+        self.assertEqual(d["stats"]["source_lines"], 401)
+        self.assertIn("size", rules(d))
+
+    def test_fixtures_docs_snapshots_generated_and_lockfiles_do_not_count_as_source(self):
+        h = self.r.commit({"test/fixtures/data.ts": lines(300), "docs/guide.md": lines(300),
+                           "src/__snapshots__/a.snap": lines(300), "src/api.generated.ts": lines(300),
+                           "package-lock.json": lines(300), "src/app.ts": lines(10), "src/app.test.ts": "t\n"})
+        rc, d, _ = self.r.check(self.base, h)
+        self.assertEqual(rc, 0, d)
+        self.assertEqual(d["stats"]["source_lines"], 11)
+
+    def test_non_source_that_is_not_excluded_counts_in_the_total_only(self):
+        h = self.r.commit({"fixtures/a.json": lines(1200), "docs/a.md": lines(1200), "src/app.test.ts": "t\n"})
+        rc, d, _ = self.r.check(self.base, h)
+        self.assertEqual(d["stats"]["source_lines"], 0)
+        self.assertEqual(d["stats"]["changed_lines"], 2401)
+        self.assertEqual(rules(d), ["size"])
+
+    def test_unknown_extensions_count_as_source(self):
+        h = self.r.commit({"src/thing.zig": lines(450), "src/app.test.ts": "t\n"})
+        d = self.r.check(self.base, h)[1]
+        self.assertEqual(d["stats"]["source_lines"], 450)
+        self.assertIn("size", rules(d))
+        h2 = self.r.commit({"scripts/run.weird": lines(450), "Makefile": lines(450)})
+        d = self.r.check(self.base, h2)[1]
+        self.assertIn("size", rules(d))
+
+    def test_test_globs_are_matched_the_way_excludes_are_root_versus_any_depth(self):
+        # a dir name without a slash in the pattern matches at any depth; so does a file pattern
+        h = self.r.commit({"packages/a/test/helpers.ts": lines(300), "packages/a/foo_test.go": lines(300),
+                           "packages/a/src/a.test.tsx": lines(300), "src/app.ts": lines(5)})
+        d = self.r.check(self.base, h)[1]
+        self.assertEqual(d["stats"]["source_lines"], 6)
+
+    def test_a_source_dir_that_merely_contains_a_test_like_word_still_counts(self):
+        h = self.r.commit({"src/contest/engine.ts": lines(450), "src/attestation.ts": lines(10)})
+        d = self.r.check(self.base, h)[1]
+        self.assertGreaterEqual(d["stats"]["source_lines"], 460)
+        self.assertIn("size", rules(d))
+
+    def test_binary_files_count_zero_in_both(self):
+        h = self.r.commit({"img/logo.png": bytes(range(256)) * 400, "src/app.test.ts": "t\n"})
+        d = self.r.check(self.base, h)[1]
+        self.assertEqual(d["stats"]["source_lines"], 0)
+        self.assertEqual(d["stats"]["changed_lines"], 1)
+
+    def test_pure_rename_costs_nothing_in_both(self):
+        self.r.git("checkout", "-q", "main")
+        b2 = self.r.commit({"src/big.ts": lines(600)}, "big")
+        self.r.branch("renamer2")
+        self.r.git("mv", "src/big.ts", "src/large.ts")
+        h = self.r.commit({}, "rename")
+        d = self.r.check(b2, h)[1]
+        self.assertEqual(d["stats"]["source_lines"], 0)
+        self.assertNotIn("size", rules(d))
+
+    def test_deleting_source_counts_as_source(self):
+        self.r.git("checkout", "-q", "main")
+        b2 = self.r.commit({"src/big.ts": lines(600)}, "big")
+        self.r.branch("deleter")
+        h = self.r.commit({"src/big.ts": None, "src/app.test.ts": "t\n"})
+        d = self.r.check(b2, h)[1]
+        self.assertEqual(d["stats"]["source_lines"], 600)
+        self.assertIn("size", rules(d))
+
+    def test_override_label_with_reason_waives_both_limits(self):
+        h = self.r.commit({"src/app.ts": lines(500), "src/app.test.ts": lines(3000)})
+        rc, d, _ = self.r.check(self.base, h, "--labels", json.dumps(["size/override"]), env=REASON)
+        self.assertEqual(rc, 0, d)
+        self.assertEqual([w["rule"] for w in d["waived"]], ["size"])
+
+    def test_override_label_without_reason_does_not_waive_in_enforce(self):
+        h = self.r.commit({"src/app.ts": lines(500), "src/app.test.ts": "t\n"})
+        rc, d, _ = self.r.check(self.base, h, "--labels", json.dumps(["size/override"]))
+        self.assertEqual(rc, 1)
+
+    def repo_with(self, config):
+        self.r.git("checkout", "-q", "main")
+        b2 = self.r.commit({".github/pr-policy.json": json.dumps(config)}, "cfg")
+        self.r.branch("cfg-" + str(abs(hash(json.dumps(config)))))
+        return b2
+
+    def test_repo_config_cannot_raise_the_source_limit(self):
+        b2 = self.repo_with({"max_source_lines": 900})
+        h = self.r.commit({"src/app.ts": lines(500), "src/app.test.ts": "t\n"})
+        rc, d, _ = self.r.check(b2, h)
+        self.assertEqual(rc, 1, d)
+        self.assertIn("size", rules(d))
+        self.assertIn("config", notes(d))
+
+    def test_repo_config_cannot_raise_the_total_ceiling(self):
+        b2 = self.repo_with({"max_changed_lines": 100000})
+        h = self.r.commit({"src/app.ts": lines(10), "src/app.test.ts": lines(3000)})
+        rc, d, _ = self.r.check(b2, h)
+        self.assertEqual(rc, 1, d)
+        self.assertIn("size", rules(d))
+
+    def test_repo_config_cannot_raise_the_branch_age(self):
+        b2 = self.repo_with({"max_branch_age_days": 30})
+        h = self.r.commit({"src/app.ts": "a\n", "src/app.test.ts": "t\n"}, when=T0 - 9 * DAY)
+        rc, d, _ = self.r.check(b2, h)
+        self.assertIn("branch-age", rules(d))
+
+    def test_repo_config_may_tighten_each_limit(self):
+        b2 = self.repo_with({"max_source_lines": 50, "max_changed_lines": 200, "max_branch_age_days": 1})
+        h = self.r.commit({"src/app.ts": lines(80), "src/app.test.ts": "t\n"}, when=T0 - 1.5 * DAY)
+        rc, d, _ = self.r.check(b2, h)
+        self.assertEqual(rules(d), ["branch-age", "size"])
+        h = self.r.commit({"src/app.ts": lines(10), "src/app.test.ts": lines(300)}, when=T0)
+        d = self.r.check(b2, h)[1]
+        self.assertIn("size", rules(d))
+
+    def test_malformed_source_limit_in_repo_config_is_exit_2(self):
+        b2 = self.repo_with({"max_source_lines": "lots"})
+        h = self.r.commit({"src/app.ts": lines(3), "src/app.test.ts": "t\n"})
+        p = self.r.check(b2, h, raw=True)
+        self.assertEqual(p.returncode, 2, (p.stdout, p.stderr))
+        self.assertIn("max_source_lines", p.stderr)
+
+    def test_extra_exclude_still_works_and_cannot_be_used_to_make_source_non_source(self):
+        b2 = self.repo_with({"extra_exclude": ["generated-by-us/"]})
+        h = self.r.commit({"generated-by-us/x.ts": lines(900), "src/app.ts": lines(5), "src/app.test.ts": "t\n"})
+        rc, d, _ = self.r.check(b2, h)
+        self.assertEqual(rc, 0, d)
+        self.assertEqual(d["stats"]["source_lines"], 6)
 
 
 class ConfigErrors(Base):
@@ -719,7 +897,8 @@ class DocsHoldNoConfig(unittest.TestCase):
         limits = load_json(os.path.join(ROOT, "limits.json"))
         numbers, strings = set(), set()
         for key, value in limits.items():
-            if key.startswith("_") or key in ("source_extensions", "placeholder_reasons"):
+            if key.startswith("_") or key in ("source_extensions", "placeholder_reasons", "non_source",
+                                              "tests_exempt"):
                 continue
             stack = [value]
             while stack:
@@ -736,6 +915,7 @@ class DocsHoldNoConfig(unittest.TestCase):
                     stack.extend(v.values())
         self.assertIn("size/override", strings)
         self.assertIn(400, numbers)
+        self.assertIn(2000, numbers)
         for path in self.markdown_files():
             with open(path, encoding="utf-8") as fh:
                 text = fh.read()
@@ -912,5 +1092,19 @@ class WorkflowFile(unittest.TestCase):
             self.assertRegex(m.group(1), r"@(?:[0-9a-f]{40}|v\d+\.\d+\.\d+)$", m.group(1))
 
 
+class ScriptHoldsNoLimit(unittest.TestCase):
+    """The script's docstring says what each check does, never what the limit is."""
+
+    def test_docstring_restates_no_limits_number(self):
+        with open(SCRIPT, encoding="utf-8") as fh:
+            src = fh.read()
+        doc = src.split('"""')[1]
+        limits = load_json(os.path.join(ROOT, "limits.json"))
+        for key in ("max_source_lines", "max_changed_lines", "target_source_lines"):
+            self.assertIsNone(re.search(rf"(?<!\d){limits[key]}(?!\d)", doc), f"docstring restates {key}")
+        self.assertNotIn("default 2", doc)
+
+
 if __name__ == "__main__":
     unittest.main()
+

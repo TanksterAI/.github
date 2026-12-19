@@ -15,6 +15,15 @@ repeats none of them: read the file. A repository tunes them in
 change, a coverage ratchet and a weak test-first signal; the script's docstring
 in `standards/pr-policy/pr_policy.py` defines each one.
 
+The size rule counts **hand-written source lines**. Tests, fixtures, snapshots,
+docs, generated files and lockfiles are listed under `non_source` in
+`limits.json` and do not count toward the source limit; anything the lists do
+not recognise counts as source. A separate ceiling bounds the total of
+everything else that is not excluded, so a huge test or docs change is still
+caught. The plan's smaller target is recorded as `target_` keys in
+`limits.json` and is never enforced. A repository may tighten any of these
+limits in its own file, never raise them.
+
 ## Lanes: advisory until CI minutes return
 
 CI minutes are unavailable for now, so every check ships dark.
@@ -37,7 +46,8 @@ python3 standards/pr-policy/pr_policy.py check --base origin/main --head HEAD --
 
 A repository tunes the numbers in `.github/pr-policy.json`. That file is read
 from the **base** commit, so a pull request cannot loosen the bar it is judged
-by, and lowering `coverage_floor` is itself a violation.
+by, and lowering `coverage_floor` is itself a violation. A size or branch-age
+value above the org's is ignored with a note: a repository may only tighten.
 
 The keys it accepts are the ones in `limits.json` (the script rejects unknown
 ones).
@@ -48,7 +58,7 @@ ones).
 | --- | --- | --- |
 | **Short-lived branches** | Branches are short-lived (limit in `limits.json`). Merge small and often | `branch-age`: oldest commit on the branch against the base |
 | **No long-lived branches** | The only long-lived branches are `main` and, where a repo documents it, `develop`. Anything else is merged or deleted | `branch-age` on every branch. No branch is exempt by name, because the branch name is chosen by whoever opens the pull request. The nightly branch prune and "Automatically delete head branches" clean up after merge |
-| **Small pull requests** | Keep pull requests small (limit in `limits.json`). One thing per pull request | `size`. Waivable with a label and a reason (see Waivers); some bot authors are exempt (list in `limits.json`) |
+| **Small pull requests** | Keep pull requests small: hand-written source lines, with a ceiling on the total (both in `limits.json`). One thing per pull request | `size`. Waivable with a label and a reason (see Waivers); some bot authors are exempt (list in `limits.json`) |
 | **Tests with change** | If source changes, a test changes in the same pull request | `tests-with-change`. Rust inline `#[cfg(test)]` or `#[test]` additions count. Waivable with a label and a reason (see Waivers); the body-line waiver counts in the advisory lane only |
 | **Red, green, refactor** | Write the failing test first, make it pass, then clean up | `tdd-evidence`, a note only: it flags a branch whose tests all arrive after the source. The real practice is a reviewer's judgement |
 | **Coverage ratchet** | Coverage never goes down. Raise the floor whenever you are above it | `coverage`: measured against the floor and the base. `pr_policy.py ratchet --coverage N` raises the floor and refuses to lower it |

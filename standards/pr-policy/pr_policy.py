@@ -10,10 +10,13 @@ The checks (limits live in limits.json; a repository overrides them in
 .github/pr-policy.json, read from the BASE commit so a pull request cannot
 loosen the bar it is judged by):
 
-  size               changed lines at most max_changed_lines (default 400),
-                     lockfiles, generated and vendored files excluded
+  size               hand-written source lines at most max_source_lines, and every
+                     changed line at most the max_changed_lines ceiling. Files under
+                     `exclude` count for neither; files matching a `non_source` glob (tests,
+                     fixtures, snapshots, docs, generated, lockfiles) count for the ceiling
+                     only; anything unrecognised is source
   branch-age         oldest commit on the branch at most max_branch_age_days
-                     old (default 2), by author date, so a rebase does not
+                     old (limit in limits.json), by author date, so a rebase does not
                      reset it
   tests-with-change  a change to source code changes a test file too
   coverage           measured coverage is not below the repo's floor, and not
@@ -65,12 +68,15 @@ SAFE_REV = re.compile(r"^(?!-)[A-Za-z0-9][A-Za-z0-9._/@^~{}-]{0,199}$")
 
 # Keys a repository's .github/pr-policy.json may set, with their types.
 CONFIG_TYPES = {
-    "max_changed_lines": (int,), "max_changed_files": (int, type(None)), "max_branch_age_days": (int, float),
+    "max_changed_lines": (int,), "max_source_lines": (int,), "max_changed_files": (int, type(None)), "max_branch_age_days": (int, float),
     "require_test_change": (bool,), "tdd_evidence": (bool,), "trunk": (bool,),
     "coverage_floor": (int, float, type(None)), "extra_exclude": (list,), "exempt_authors": (list,),
 }
 
 
+
+# Limits a repository may only tighten: a value above the org's is ignored, with a note.
+TIGHTEN_ONLY = ("max_changed_lines", "max_source_lines", "max_changed_files", "max_branch_age_days")
 
 
 class PolicyError(Exception):
@@ -286,6 +292,7 @@ def load_limits(path: str) -> dict:
 def merge_repo_config(limits: dict, text: str | None, findings: "Findings") -> dict:
     cfg = dict(limits)
     cfg["exclude_globs"] = [g for group in limits.get("exclude", {}).values() for g in group]
+    cfg["non_source_globs"] = [g for group in limits.get("non_source", {}).values() for g in group]
     if text is None:
         return cfg
     try:
@@ -307,6 +314,14 @@ def merge_repo_config(limits: dict, text: str | None, findings: "Findings") -> d
             cfg["exclude_globs"] = cfg["exclude_globs"] + [g for g in value if isinstance(g, str)]
         elif key == "exempt_authors":
             cfg[key] = list(limits.get(key, [])) + [g for g in value if isinstance(g, str)]
+        elif key in TIGHTEN_ONLY:
+            org = limits.get(key)
+            if isinstance(org, (int, float)) and not isinstance(org, bool) and (
+                    not isinstance(value, (int, float)) or isinstance(value, bool) or value > org):
+                findings.note("config", f"{REPO_CONFIG} sets {key} above the org limit; a repository may only "
+                                        f"tighten it, so the org value applies")
+            else:
+                cfg[key] = value
         else:
             cfg[key] = value
     return cfg
@@ -353,7 +368,8 @@ def run_checks(ctx: dict) -> Findings:
     base, head = ctx["base"], ctx["head"]
     cfg = merge_repo_config(ctx["limits"], file_at(base, REPO_CONFIG), f)
     excludes = [glob_re(g) for g in cfg["exclude_globs"]]
-    non_source = [glob_re(g) for g in cfg.get("non_source", [])]
+    non_source = [glob_re(g) for g in cfg["non_source_globs"]]
+    no_test_needed = non_source + [glob_re(g) for g in cfg.get("tests_exempt", [])]
     exts = tuple(cfg.get("source_extensions", []))
     labels = ctx["labels"]
     waive_labels = cfg.get("waive_labels", {})
@@ -405,17 +421,29 @@ def run_checks(ctx: dict) -> Findings:
     stat_rows = numstat(base, head)
     kept = [(p, n) for p, n in stat_rows if not any_match(p, excludes)]
     changed_lines = sum(n for _, n in kept)
-    f.stats.update(changed_lines=changed_lines, changed_files=len(kept),
+    # Hand-written source: anything not explicitly recognised as a test, fixture, snapshot, doc, generated or
+    # lock file. Unknown extensions and unknown paths are source.
+    source_lines = sum(n for p, n in kept if not is_test(p) and not any_match(p, non_source))
+    f.stats.update(changed_lines=changed_lines, source_lines=source_lines, changed_files=len(kept),
                    excluded_files=len(stat_rows) - len(kept))
 
     # size
+    problems = []
+    source_limit = cfg.get("max_source_lines")
+    if isinstance(source_limit, int) and source_lines > source_limit:
+        problems.append(f"{source_lines} hand-written source lines, limit {source_limit} (tests, fixtures, "
+                        f"snapshots, docs, generated, lock and vendored files do not count). Split it into "
+                        f"smaller pull requests")
     limit = cfg.get("max_changed_lines")
-    if isinstance(limit, int) and changed_lines > limit and not waived("size"):
-        f.violation("size", f"{changed_lines} changed lines, limit {limit} (lockfiles, generated and vendored files "
-                            f"excluded). Split it into smaller pull requests")
+    if isinstance(limit, int) and changed_lines > limit:
+        problems.append(f"{changed_lines} changed lines in total, ceiling {limit} (lockfiles, generated and "
+                        f"vendored files excluded). Split it into smaller pull requests")
     files_limit = cfg.get("max_changed_files")
-    if isinstance(files_limit, int) and len(kept) > files_limit and not waived("size"):
-        f.violation("size", f"{len(kept)} changed files, limit {files_limit}")
+    if isinstance(files_limit, int) and len(kept) > files_limit:
+        problems.append(f"{len(kept)} changed files, limit {files_limit}")
+    if problems and not waived("size"):
+        for msg in problems:
+            f.violation("size", msg)
 
     # branch age
     if cfg.get("trunk", True):
@@ -431,7 +459,7 @@ def run_checks(ctx: dict) -> Findings:
     # tests with change
     status = [(c, p) for c, p in name_status(base, head)]
     live = [(c, p) for c, p in status if c != "D" and not any_match(p, excludes)]
-    sources = [p for c, p in live if p.endswith(exts) and not is_test(p) and not any_match(p, non_source)]
+    sources = [p for c, p in live if p.endswith(exts) and not is_test(p) and not any_match(p, no_test_needed)]
     test_changed = any(is_test(p) for c, p in live)
     if not test_changed:
         test_changed = any(p.endswith(".rs") and any(RUST_TEST_LINE.match(ln) for ln in added_lines(base, head, p))
@@ -476,7 +504,7 @@ def run_checks(ctx: dict) -> Findings:
             first_src = first_test = None
             for i, rows in enumerate(commit_touches(base, head)):
                 live_rows = [(c, p) for c, p in rows if c != "D" and not any_match(p, excludes)]
-                if first_src is None and any(p.endswith(exts) and not is_test(p) and not any_match(p, non_source)
+                if first_src is None and any(p.endswith(exts) and not is_test(p) and not any_match(p, no_test_needed)
                                              for c, p in live_rows):
                     first_src = i
                 if first_test is None and any(is_test(p) for c, p in live_rows):
