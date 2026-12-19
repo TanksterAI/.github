@@ -1,0 +1,20 @@
+id: test-without-assert
+language: python
+severity: error
+message: A test function that asserts nothing. Add the assertion that fails when the code is wrong.
+files:
+  - '**/tests/**'
+  - '**/test_*.py'
+  - '**/*_test.py'
+rule:
+  kind: function_definition
+  has:
+    field: name
+    regex: '^test_'
+  not:
+    has:
+      stopBy: end
+      any:
+        - kind: assert_statement
+        - kind: call
+          regex: '^(?:self\.assert|pytest\.(?:raises|fail|warns))'

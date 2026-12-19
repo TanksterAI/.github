@@ -1,0 +1,10 @@
+id: ignore-needs-reason
+language: python
+severity: error
+message: A type or lint ignore must name its code and give a written reason after a second comment marker.
+note: 'Write: "# type: ignore[code]  # reason: why", or "# noqa: CODE  # reason: why".'
+rule:
+  kind: comment
+  regex: '(?:type:\s*ignore|noqa)'
+  not:
+    regex: '(?:type:\s*ignore\[[^\]]+\]|noqa:\s*[A-Z0-9, ]+?)\s+#\s*reason:\s*\S'

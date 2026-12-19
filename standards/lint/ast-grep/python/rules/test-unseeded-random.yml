@@ -1,0 +1,16 @@
+id: test-unseeded-random
+language: python
+severity: error
+message: Unseeded randomness in a test. Use random.Random(seed), or a Hypothesis strategy.
+files:
+  - '**/tests/**'
+  - '**/test_*.py'
+  - '**/*_test.py'
+  - '**/conftest.py'
+rule:
+  kind: call
+  pattern: random.$F($$$)
+  not:
+    any:
+      - pattern: random.Random($$$)
+      - pattern: random.seed($$$)

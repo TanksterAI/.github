@@ -1,0 +1,13 @@
+id: test-sleep
+language: python
+severity: error
+message: A sleep in a test. Wait on the condition, or inject a fake clock.
+files:
+  - '**/tests/**'
+  - '**/test_*.py'
+  - '**/*_test.py'
+  - '**/conftest.py'
+rule:
+  any:
+    - pattern: time.sleep($$$)
+    - pattern: asyncio.sleep($$$)

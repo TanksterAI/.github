@@ -1,0 +1,16 @@
+id: test-wall-clock
+language: python
+severity: error
+message: Real time in a test. Pass the time in, or freeze it.
+files:
+  - '**/tests/**'
+  - '**/test_*.py'
+  - '**/*_test.py'
+  - '**/conftest.py'
+rule:
+  any:
+    - pattern: time.time()
+    - pattern: time.monotonic()
+    - pattern: datetime.now($$$)
+    - pattern: datetime.datetime.now($$$)
+    - pattern: datetime.today()

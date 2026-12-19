@@ -1,0 +1,11 @@
+id: hypothesis-settings-in-profiles
+language: python
+severity: error
+message: Hypothesis settings belong in a registered profile (settings.register_profile), not on one test.
+files:
+  - '**/tests/**'
+  - '**/test_*.py'
+  - '**/*_test.py'
+rule:
+  kind: decorator
+  pattern: '@settings($$$)'

@@ -12,12 +12,11 @@ to PyPI (set UV_CACHE_DIR to reuse a cache). Set STD_PY_KEEP=1 to keep the temp
 directory for inspection.
 """
 
-# ruff: noqa: PT009, S101, S603
-# (unittest style and plain asserts on purpose: this is a standard-library script that
-# needs no pytest; S603: it runs fixed tool commands in temp directories.)
+# ruff: noqa: PT009, S101, S603  # reason: unittest style, plain asserts and fixed tool commands in temp dirs
 from __future__ import annotations
 
 import importlib.util
+import json
 import os
 import re
 import shutil
@@ -33,18 +32,10 @@ HERE = Path(__file__).resolve().parent
 STD = HERE.parent
 MUTMUT_DIFF = STD / "mutmut-diff.py"
 
-# One place the tests know the pins. README.md and commands.md must agree.
-PINS = {
-    "uv": "0.14.0",
-    "ruff": "0.17.8",
-    "mypy": "2.5.0",
-    "ty": "1.5.0",
-    "pytest": "9.2.0",
-    "pytest-cov": "7.1.0",
-    "hypothesis": "6.177.1",
-    "mutmut": "3.10.0",
-}
-TOOLS_IN_DEV_GROUP = ["ruff", "mypy", "pytest", "pytest-cov", "hypothesis", "mutmut"]
+# The pins and the dev-group come from versions.toml, the one place they are written.
+VERSIONS = tomllib.loads((STD / "versions.toml").read_text(encoding="utf-8"))
+PINS = VERSIONS["tools"]
+TOOLS_IN_DEV_GROUP = VERSIONS["dev-group"]["tools"]
 
 TYPED = '''\
 """A small, fully typed module."""
@@ -56,7 +47,7 @@ def add(x: int, y: int) -> int:
     return x + y
 
 
-def clamp(value: int, low: int, high: int) -> int:
+def clamp(value: int, low: int, *, high: int) -> int:
     return max(low, min(value, high))
 '''
 
@@ -80,16 +71,21 @@ BAD_FORMAT = "def f( x:int )->int :\n    return   x\n"
 
 TEST_CALC = """\
 from fixture_pkg.calc import add, clamp
+from fixture_pkg.service.use import quadruple
 
 
 def test_add() -> None:
     assert add(1, 2) == 3
 
 
+def test_layers() -> None:
+    assert quadruple(2) == 8
+
+
 def test_clamp() -> None:
-    assert clamp(5, 0, 3) == 3
-    assert clamp(-1, 0, 3) == 0
-    assert clamp(2, 0, 3) == 2
+    assert clamp(5, 0, high=3) == 3
+    assert clamp(-1, 0, high=3) == 0
+    assert clamp(2, 0, high=3) == 2
 """
 
 
@@ -137,9 +133,22 @@ class Fixture:
             f"[dependency-groups]\ndev = [\n{deps}\n]\n\n"
             "[tool.uv]\npackage = false\n\n"
         )
-        (self.root / "pyproject.toml").write_text(head + fragment_text(), encoding="utf-8")
+        frag = fragment_text().replace("your_package", "fixture_pkg")
+        (self.root / "pyproject.toml").write_text(head + frag, encoding="utf-8")
         (self.root / "src/fixture_pkg/__init__.py").write_text("", encoding="utf-8")
         (self.root / "src/fixture_pkg/calc.py").write_text(TYPED, encoding="utf-8")
+        for layer in ("api", "service", "domain"):
+            (self.root / "src/fixture_pkg" / layer).mkdir()
+            (self.root / "src/fixture_pkg" / layer / "__init__.py").write_text("", encoding="utf-8")
+        (self.root / "src/fixture_pkg/domain/rules.py").write_text(
+            "def double(value: int) -> int:\n    return value * 2\n", encoding="utf-8"
+        )
+        (self.root / "src/fixture_pkg/service/use.py").write_text(
+            "from fixture_pkg.domain.rules import double\n\n\n"
+            "def quadruple(value: int) -> int:\n    return double(double(value))\n",
+            encoding="utf-8",
+        )
+        (self.root / ".ignore").write_text(".venv\nmutants\n", encoding="utf-8")
         (self.root / "tests/test_calc.py").write_text(TEST_CALC, encoding="utf-8")
         shutil.copy(STD / "hypothesis_example_test.py", self.root / "tests/test_properties.py")
         return self
@@ -180,6 +189,9 @@ class FilesExist(unittest.TestCase):
         for name in (
             "pyproject.fragment.toml",
             "ruff.toml",
+            "ruff-ratchet.toml",
+            "versions.toml",
+            "commands.toml",
             "hypothesis_example_test.py",
             "mutmut-diff.py",
             "commands.md",
@@ -199,17 +211,13 @@ class FilesExist(unittest.TestCase):
         standalone = tomllib.loads((STD / "ruff.toml").read_text(encoding="utf-8"))
         self.assertEqual(frag, standalone)
 
-    def test_pins_in_docs_match_the_tests(self) -> None:
-        docs = (STD / "README.md").read_text() + (STD / "commands.md").read_text()
-        for name, version in PINS.items():
-            self.assertIn(f"{name}=={version}", docs, f"{name}=={version} missing from docs")
-
     def test_no_ticket_ids_or_secrets(self) -> None:
         pattern = re.compile(r"\b[A-Z]{2,6}-\d{1,5}\b|ghp_|github_pat_|AKIA[0-9A-Z]{8}")
         for path in STD.rglob("*"):
             if (
                 path.is_file()
                 and "__pycache__" not in path.parts
+                and "lint-cases" not in path.parts  # samples that break the rules on purpose
                 and path != Path(__file__).resolve()
             ):
                 text = path.read_text(encoding="utf-8", errors="ignore")
@@ -253,10 +261,11 @@ class RuffTests(unittest.TestCase):
         d.mkdir()
         shutil.copy(STD / "ruff.toml", d / "ruff.toml")
         (d / "bad.py").write_text(BAD_LINT, encoding="utf-8")
-        r = self.ruff("check", "--config", "ruff.toml", "--output-format=concise", ".", cwd=d)
+        r = self.ruff("check", "--config", "ruff.toml", "--output-format=json", ".", cwd=d)
         self.assertNotEqual(r.returncode, 0)
-        for code in ("F401", "E722", "S307"):
-            self.assertIn(code, r.stdout)
+        # preview mode prints rule names in text output, so read the codes from JSON
+        codes = {item["code"] for item in json.loads(r.stdout)}
+        self.assertTrue({"F401", "E722", "S307"} <= codes, codes)
 
     def test_format_check_fails_unformatted_code(self) -> None:
         d = FIX.tmp / "badfmt"
@@ -452,11 +461,13 @@ class MutmutDiffUnit(unittest.TestCase):
             "other/x.py",
             "src/pkg/sub/c.py",
         ]
-        got = self.m.select_files(changed, ["src"], [])
+        got = self.m.select_files(changed, ["src"], do_not_mutate=[])
         self.assertEqual(got, ["src/pkg/a.py", "src/pkg/sub/c.py"])
 
     def test_select_honours_do_not_mutate_and_dot_slash(self) -> None:
-        got = self.m.select_files(["./src/a.py", "src/gen/b.py"], ["./src"], ["src/gen/*"])
+        got = self.m.select_files(
+            ["./src/a.py", "src/gen/b.py"], ["./src"], do_not_mutate=["src/gen/*"]
+        )
         self.assertEqual(got, ["src/a.py"])
 
     def test_render_block_is_valid_toml(self) -> None:
@@ -636,31 +647,80 @@ def _mutmut_table() -> str:
 
 
 class CommandsContract(unittest.TestCase):
-    NAMES = ("lint", "format-check", "typecheck", "test", "coverage", "mutation")
+    NAMES = (
+        "lint",
+        "format-check",
+        "typecheck",
+        "test",
+        "coverage",
+        "mutation",
+        "imports",
+        "deadcode",
+        "ast",
+        "ratchet",
+    )
+    # Commands the fixture can run end to end in both runner forms.
+    RUNNABLE = ("lint", "format-check", "typecheck", "test", "coverage", "imports", "deadcode")
 
     def commands(self) -> dict[str, str]:
-        text = (STD / "commands.md").read_text(encoding="utf-8")
-        out: dict[str, str] = {}
-        for m in re.finditer(r"^\|\s*`(?P<n>[a-z-]+)`\s*\|\s*`(?P<c>[^`]+)`", text, re.M):
-            out[m["n"]] = m["c"]
-        return out
+        return tomllib.loads((STD / "commands.toml").read_text(encoding="utf-8"))["commands"]
 
-    def test_all_six_commands_are_defined(self) -> None:
+    def shell(
+        self, name: str, runner: str, extra_env: dict[str, str] | None = None
+    ) -> subprocess.CompletedProcess[str]:
+        run_word = "uv run --frozen" if runner == "uv" else "python -m"
+        bin_word = "uv run --frozen" if runner == "uv" else ""
+        cmd = self.commands()[name].replace("{run}", run_word).replace("{bin}", bin_word)
+        env = dict(extra_env or {})
+        if runner == "pip":
+            env["PATH"] = f"{FIX.root / '.venv' / 'bin'}{os.pathsep}{os.environ['PATH']}"
+        return run(["bash", "-c", cmd], FIX.root, env)
+
+    def test_every_command_is_defined(self) -> None:
         self.assertEqual(sorted(self.commands()), sorted(self.NAMES))
 
     def test_the_runnable_commands_pass_on_the_fixture(self) -> None:
-        cmds = self.commands()
-        for name in ("lint", "format-check", "typecheck", "test", "coverage"):
-            for runner in ("uv run --frozen", "python -m"):
+        for name in self.RUNNABLE:
+            for runner in ("uv", "pip"):
                 with self.subTest(command=name, runner=runner):
-                    argv = cmds[name].replace("{run}", runner).split()
-                    env = {}
-                    if runner == "python -m":
-                        env = {
-                            "PATH": f"{FIX.root / '.venv' / 'bin'}{os.pathsep}{os.environ['PATH']}"
-                        }
-                    r = run(argv, FIX.root, env)
-                    self.assertEqual(r.returncode, 0, f"{argv}\n{r.stdout}{r.stderr}")
+                    r = self.shell(name, runner)
+                    self.assertEqual(r.returncode, 0, f"{name}\n{r.stdout}{r.stderr}")
+
+    def test_ast_command_passes_on_the_fixture_with_the_shipped_rules(self) -> None:
+        sg = STD.parent / "lint" / "ast-grep" / "python" / "sgconfig.yml"
+        for runner in ("uv", "pip"):
+            with self.subTest(runner=runner):
+                r = self.shell("ast", runner, {"AST_GREP_CONFIG": str(sg)})
+                self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+
+    def test_ratchet_command_passes_at_the_baseline_and_fails_above_it(self) -> None:
+        scripts = FIX.root / "scripts"
+        scripts.mkdir(exist_ok=True)
+        shutil.copy(STD.parent / "lint" / "ratchet.py", FIX.root / "scripts" / "ratchet.py")
+        shutil.copy(STD / "ruff.toml", FIX.root / "ruff.toml")
+        shutil.copy(STD / "ruff-ratchet.toml", FIX.root / "ruff-ratchet.toml")
+        base = FIX.root / "ratchet-baseline.json"
+        complex_src = FIX.root / "src" / "fixture_pkg" / "branchy.py"
+        body = (
+            "def f(x: int) -> int:\n"
+            + "".join(f"    if x == {i}:\n        return {i}\n" for i in range(12))
+            + "    return 0\n"
+        )
+        complex_src.write_text(body, encoding="utf-8")
+        try:
+            base.write_text("{}\n", encoding="utf-8")
+            r = self.shell("ratchet", "uv")
+            self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+            self.assertIn("C901", r.stderr)
+            base.write_text('{"C901": 1, "PLR0911": 1}\n', encoding="utf-8")
+            r = self.shell("ratchet", "uv")
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        finally:
+            complex_src.unlink()
+            shutil.rmtree(scripts)
+            base.unlink(missing_ok=True)
+            (FIX.root / "ruff.toml").unlink()
+            (FIX.root / "ruff-ratchet.toml").unlink()
 
     def test_mutation_command_points_at_the_script(self) -> None:
         self.assertIn("mutmut-diff.py", self.commands()["mutation"])

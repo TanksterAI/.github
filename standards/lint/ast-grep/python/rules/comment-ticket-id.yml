@@ -1,0 +1,10 @@
+id: comment-ticket-id
+language: python
+severity: error
+message: A comment names a ticket id. Say what the code does or why; the tracker holds the rest.
+note: Ids of standards and security advisories are not tickets and are skipped.
+rule:
+  kind: comment
+  regex: '\b[A-Z][A-Z0-9]{1,9}-\d+\b'
+  not:
+    regex: '\b(UTF|SHA|ISO|PEP|RFC|BSD|MPL|CVE|CWE|GPL|AES|TLS|HTTP)-\d'

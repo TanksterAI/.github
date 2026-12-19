@@ -23,7 +23,7 @@ writes nothing, because an empty `only_mutate` would mutate everything.
 
 Only Python files under `source_paths` (read from `[tool.mutmut]`, default
 `src`) are kept; deleted files, tests and `do_not_mutate` matches are dropped.
-Needs Python 3.11 or newer (tomllib) and git. Standard library only.
+Needs the Python floor in versions.toml (for tomllib) and git. Standard library only.
 """
 
 from __future__ import annotations
@@ -53,6 +53,14 @@ def glob_escape(path: str) -> str:
     return re.sub(r"([*?\[])", r"[\1]", path)
 
 
+def out(text: str) -> None:
+    sys.stdout.write(text)
+
+
+def err(text: str) -> None:
+    sys.stderr.write(text + "\n")
+
+
 def _norm(path: str) -> str:
     path = path.replace("\\", "/")
     while path.startswith("./"):
@@ -61,7 +69,7 @@ def _norm(path: str) -> str:
 
 
 def select_files(
-    changed: list[str], source_paths: list[str], do_not_mutate: list[str]
+    changed: list[str], source_paths: list[str], *, do_not_mutate: list[str]
 ) -> list[str]:
     """Changed names -> the Python source files mutmut should mutate, sorted, unique."""
     roots = [_norm(p) for p in source_paths]
@@ -85,9 +93,9 @@ def render_only_mutate(files: list[str]) -> str:
 
 
 def git(*args: str) -> str:
-    r = subprocess.run(["git", *args], capture_output=True, text=True, check=False)  # noqa: S603, S607
+    r = subprocess.run(["git", *args], capture_output=True, text=True, check=False)  # noqa: S603, S607  # reason: fixed argv, git found on PATH
     if r.returncode != 0:
-        print(f"mutmut-diff: git {' '.join(args)} failed: {r.stderr.strip()}", file=sys.stderr)
+        err(f"mutmut-diff: git {' '.join(args)} failed: {r.stderr.strip()}")
         raise SystemExit(EXIT_USAGE)
     return r.stdout
 
@@ -95,7 +103,7 @@ def git(*args: str) -> str:
 def check_base(base: str) -> str:
     """Refuse a base git would read as an option (for example `--output=/tmp/x`)."""
     if not base or base.startswith("-"):
-        print(f"mutmut-diff: --base must be a ref, not an option: {base!r}", file=sys.stderr)
+        err(f"mutmut-diff: --base must be a ref, not an option: {base!r}")
         raise SystemExit(EXIT_USAGE)
     return base
 
@@ -104,7 +112,7 @@ def _nul_split(output: str) -> list[str]:
     return [n for n in output.split("\0") if n]
 
 
-def changed_files(base: str, worktree: bool) -> list[str]:
+def changed_files(base: str, *, worktree: bool) -> list[str]:
     # ACMR: added, copied, modified, renamed. Deleted files have nothing to mutate.
     # -z: NUL-separated, never quoted, so non-ASCII, quote and newline names survive.
     flt = "--diff-filter=ACMR"
@@ -124,10 +132,9 @@ def read_config(path: Path) -> tuple[list[str], list[str]]:
 def write_block(path: Path, body: str) -> None:
     text = path.read_text(encoding="utf-8") if path.is_file() else ""
     if not _BLOCK.search(text):
-        print(
+        err(
             f"mutmut-diff: no '{BEGIN}' ... '{END}' block in {path}. "
-            "Copy the [tool.mutmut] table from standards/python/pyproject.fragment.toml.",
-            file=sys.stderr,
+            "Copy the [tool.mutmut] table from standards/python/pyproject.fragment.toml."
         )
         raise SystemExit(EXIT_USAGE)
     new = _BLOCK.sub(lambda m: m["begin"] + body + m["end"], text, count=1)
@@ -138,13 +145,13 @@ def count_survivors(results_output: str) -> int:
     return len(_SURVIVORS.findall(results_output))
 
 
-def run_mutmut(config: Path, body: str, max_survivors: int | None) -> int:
+def run_mutmut(config: Path, body: str, *, max_survivors: int | None) -> int:
     original = config.read_text(encoding="utf-8")
     write_block(config, body)
     try:
         run = subprocess.run([sys.executable, "-m", "mutmut", "run"], check=False)
         if run.returncode != 0:
-            print(f"mutmut-diff: mutmut run exited {run.returncode}", file=sys.stderr)
+            err(f"mutmut-diff: mutmut run exited {run.returncode}")
             return run.returncode
         res = subprocess.run(
             [sys.executable, "-m", "mutmut", "results"],
@@ -152,11 +159,11 @@ def run_mutmut(config: Path, body: str, max_survivors: int | None) -> int:
             text=True,
             check=False,
         )
-        print(res.stdout, end="")
+        out(res.stdout)
         survivors = count_survivors(res.stdout)
-        print(f"mutmut-diff: survivors: {survivors}")
+        out(f"mutmut-diff: survivors: {survivors}\n")
         if max_survivors is not None and survivors > max_survivors:
-            print(f"mutmut-diff: more than {max_survivors} survivors", file=sys.stderr)
+            err(f"mutmut-diff: more than {max_survivors} survivors")
             return 1
         return 0
     finally:
@@ -180,20 +187,20 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     source_paths, do_not_mutate = read_config(args.config)
-    names = args.files if args.files else changed_files(args.base, args.worktree)
-    files = select_files(names, source_paths, do_not_mutate)
+    names = args.files if args.files else changed_files(args.base, worktree=args.worktree)
+    files = select_files(names, source_paths, do_not_mutate=do_not_mutate)
     if not files:
-        print("mutmut-diff: no changed source files to mutate", file=sys.stderr)
+        err("mutmut-diff: no changed source files to mutate")
         return EXIT_NOTHING
     body = render_only_mutate(files)
 
     if args.run:
-        return run_mutmut(args.config, body, args.max_survivors)
+        return run_mutmut(args.config, body, max_survivors=args.max_survivors)
     if args.write:
         write_block(args.config, body)
-        print(body, end="")
+        out(body)
         return 0
-    print(body, end="")
+    out(body)
     return 0
 
 
