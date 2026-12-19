@@ -3,7 +3,8 @@
 
 Proves every TOML file parses, the policy shapes hold (no advisories in
 deny.toml, no `jobs` key in mutants.toml, the lint table has the panic lints),
-and that commands.md and README.md quote the verified tool versions exactly.
+and that no file repeats a value a config file already holds (versions, commands,
+flags, thresholds), however it is wrapped or commented.
 """
 
 import re
@@ -26,11 +27,11 @@ def load(name):
 
 
 VERSIONS = load("versions.toml")
-TOOLCHAIN = load("rust-toolchain.toml")["toolchain"]
+TOOLCHAIN = VERSIONS["toolchain"]
 COMMANDS = load("commands.toml")["commands"]
 
 
-for name in ["rustfmt.toml", "clippy.toml", "lints.fragment.toml", "deny.toml", "mutants.toml", "nextest.toml", "versions.toml", "rust-toolchain.toml", "commands.toml"]:
+for name in ["rustfmt.toml", "clippy.toml", "lints.fragment.toml", "deny.toml", "mutants.toml", "nextest.toml", "versions.toml", "commands.toml"]:
     try:
         load(name)
         check(f"{name} parses as TOML", True)
@@ -42,6 +43,9 @@ check("deny.toml has no [advisories] table (osv-scanner covers advisories)", "ad
 check("deny.toml denies unknown registries and git sources", deny["sources"]["unknown-registry"] == "deny" and deny["sources"]["unknown-git"] == "deny")
 check("deny.toml denies wildcard version requirements", deny["bans"]["wildcards"] == "deny")
 check("deny.toml has a licence allow-list", len(deny["licenses"]["allow"]) > 0)
+check("deny.toml ignores private crates (publish = false crates carry no licence field)", deny["licenses"].get("private", {}).get("ignore") is True)
+check("deny.toml allows no copyleft licence (permissive only)", not [x for x in deny["licenses"]["allow"] if re.match(r"(A?L?GPL|MPL|EPL|CDDL|OSL|EUPL)", x)])
+check("ships no rust-toolchain.toml (it would override rust-ci's toolchain input)", not (ROOT / "rust-toolchain.toml").exists())
 
 mutants = load("mutants.toml")
 check("mutants.toml has no `jobs` key (jobs is CLI-only: -j)", "jobs" not in mutants)
@@ -63,26 +67,28 @@ check("nextest.toml has ci and mutants profiles", {"ci", "mutants"} <= set(nexte
 fmt = load("rustfmt.toml")
 check("rustfmt.toml sets no nightly-only option", not {"imports_granularity", "group_imports", "wrap_comments", "format_code_in_doc_comments"} & set(fmt))
 
-expected = {
-    "fmt": "cargo fmt --all -- --check",
-    "lint": "cargo clippy --workspace --all-targets --all-features -- -D warnings",
-    "test": "cargo nextest run",
-    "test-doc": "cargo test --workspace --doc",
-    "coverage": "cargo llvm-cov nextest",
-    "mutation-diff": "cargo mutants --in-diff",
-    "mutation-shard": "cargo mutants --shard",
-    "deps": "cargo deny check licenses bans sources",
+checks = {
+    "fmt": lambda c: c.startswith("cargo fmt") and "--check" in c,
+    "lint": lambda c: c.startswith("cargo clippy") and "-D warnings" in c,
+    "test": lambda c: c.startswith("cargo nextest run"),
+    "test-doc": lambda c: c.startswith("cargo test") and "--doc" in c,
+    "coverage": lambda c: c.startswith("cargo llvm-cov"),
+    "mutation-diff": lambda c: c.startswith(("cargo mutants", "d=")) and "--in-diff" in c,
+    "mutation-shard": lambda c: c.startswith("cargo mutants") and "--shard" in c,
+    "deps": lambda c: c.startswith("cargo deny check"),
 }
-for name, prefix in expected.items():
-    check(f"commands.toml defines {name}", prefix in COMMANDS.get(name, ""))
+for name, holds in checks.items():
+    check(f"commands.toml defines {name}", name in COMMANDS and holds(COMMANDS[name]))
 check("commands.toml lint denies warnings", "-D warnings" in COMMANDS["lint"])
 check("commands.toml deps names the three checks (never a bare check)", COMMANDS["deps"].endswith("licenses bans sources"))
+check("commands.toml mutation-diff writes its diff outside the repository", "mktemp" in COMMANDS["mutation-diff"] and "mutants.diff >" not in COMMANDS["mutation-diff"].replace('"$d/mutants.diff"', ""))
+check("commands.toml mutation-diff covers uncommitted work (diffs the working tree)", "--" in COMMANDS["mutation-diff"] and "...HEAD" not in COMMANDS["mutation-diff"])
 check("toolchain channel is an exact version", re.fullmatch(r"\d+\.\d+\.\d+", TOOLCHAIN["channel"]) is not None)
 check("toolchain has the components the commands need", {"rustfmt", "clippy", "llvm-tools-preview"} <= set(TOOLCHAIN["components"]))
 for tool, version in VERSIONS["tools"].items():
     check(f"versions.toml pins {tool} exactly", re.fullmatch(r"\d+\.\d+\.\d+", version) is not None)
 
-# ---- No hard-coded config in Markdown: every pinned value lives once, in a config file.
+# ---- Config is stated once: no text file repeats a value a config file holds.
 def scalars(prefix, node):
     if isinstance(node, dict):
         for key, value in node.items():
@@ -94,7 +100,7 @@ def scalars(prefix, node):
         yield prefix, node
 
 
-config_files = ["rustfmt.toml", "clippy.toml", "lints.fragment.toml", "deny.toml", "mutants.toml", "nextest.toml", "versions.toml", "rust-toolchain.toml"]
+config_files = ["rustfmt.toml", "clippy.toml", "lints.fragment.toml", "deny.toml", "mutants.toml", "nextest.toml", "versions.toml"]
 version_like = set()
 numeric = []  # (config key, value) pairs for thresholds
 for cfg in config_files:
@@ -109,32 +115,61 @@ for cfg in config_files:
 version_like.add(TOOLCHAIN["channel"])
 for tool, version in VERSIONS["tools"].items():
     version_like.add(version)
-markdown = sorted(ROOT.rglob("*.md"))
-check("there are Markdown files to scan", len(markdown) >= 2)
-for md in markdown:
-    text = md.read_text()
-    rel = md.relative_to(ROOT)
+
+# Cargo subcommands and flag names are config too: they belong in commands.toml.
+SUBCOMMAND = re.compile(r"\bcargo (?:fmt|clippy|nextest|test|llvm-cov|mutants|deny)\b")
+FLAG = re.compile(r"(?<![\w-])(?:--(?:in-diff|shard|test-tool|fail-under-lines|profile|no-shuffle|workspace|all-features|all-targets|lcov|doc)\b|-D ?warnings|-j ?\d)")
+
+
+def readable(path):
+    """The prose of a text file, with whitespace and comment markers normalised.
+
+    TOML files are config: their values are the definitions, so only their
+    comments are prose. Everything else is read whole, minus the comment
+    markers at the start of a line, so a command wrapped over several lines or
+    comment lines is one string again.
+    """
+    text = path.read_text()
+    if path.suffix == ".toml":
+        text = "\n".join(re.findall(r"#([^\n]*)", text))
+    else:
+        text = re.sub(r"(?m)^[ \t]*(?://[/!]?|#|\*|>)[ \t]?", "", text)
+    return re.sub(r"\s+", " ", text)
+
+
+TEXT_SUFFIXES = {".md", ".toml", ".rs", ".sh", ".py", ".txt", ".yml", ".yaml", ".json"}
+files = sorted(p for p in ROOT.rglob("*") if p.is_file() and "__pycache__" not in p.parts and p.suffix in TEXT_SUFFIXES)
+check("there are text files to scan", len(files) >= 10)
+commands_normal = {name: re.sub(r"\s+", " ", cmd) for name, cmd in COMMANDS.items()}
+for path in files:
+    rel = path.relative_to(ROOT)
+    text = readable(path)
+    in_tests = "test" in path.relative_to(ROOT).parts[:1]
     found = sorted(v for v in version_like if re.search(rf"(?<![\d.]){re.escape(v)}(?![\d])", text))
     check(f"{rel} repeats no pinned version", not found, ", ".join(found))
+    if in_tests:
+        continue
     hits = []
     for key, value in numeric:
         key_re = re.escape(key).replace("_", "[-_ ]").replace("\\-", "[-_ ]")
         pattern = rf"\b{key_re}\b[^\n]{{0,12}}(?<![\d.]){re.escape(str(value))}(?![\d])"
-        if re.search(pattern, text, re.IGNORECASE):
+        if path.suffix != ".toml" and re.search(pattern, text, re.IGNORECASE):
             hits.append(f"{key}={value}")
     check(f"{rel} repeats no configured threshold", not hits, ", ".join(hits))
-    cmds = [c for c in COMMANDS.values() if c in text]
+    if rel.name == "commands.toml":
+        continue
+    cmds = [name for name, c in commands_normal.items() if c in text]
     check(f"{rel} repeats no command string from commands.toml", not cmds, "; ".join(cmds))
-    check(f"{rel} has no TOML code block (config is not kept in Markdown)", not re.search(r"```\s*toml", text))
-    flags = re.findall(r"(?<![\w-])-j ?\d|--profile[ =]\w+|--fail-under-lines \d+|--shard \d", text)
-    check(f"{rel} repeats no flag value", not flags, ", ".join(flags))
+    check(f"{rel} names no cargo subcommand (commands live in commands.toml)", not SUBCOMMAND.findall(text), ", ".join(SUBCOMMAND.findall(text)))
+    check(f"{rel} names no tool flag (flags live in commands.toml or a config)", not FLAG.findall(text), ", ".join(FLAG.findall(text)))
+    if path.suffix == ".md":
+        check(f"{rel} has no TOML code block (config is not kept in Markdown)", not re.search(r"```\s*toml", path.read_text()))
 
 example = (ROOT / "proptest_example.rs").read_text()
 check("proptest_example.rs uses the proptest! macro", "proptest!" in example)
 
-for path in ROOT.rglob("*"):
-    if path.is_file() and path.suffix in {".md", ".toml", ".rs", ".sh", ".py"}:
-        text = path.read_text()
-        check(f"{path.relative_to(ROOT)} has no ticket IDs", not re.search(r"\b[A-Z]{2,6}-\d{1,5}\b", re.sub(r"\b(BSD-\d|MPL-\d|UTF-8|SHA-256)", "", text)), "ticket-like id")
+for path in files:
+    text = path.read_text()
+    check(f"{path.relative_to(ROOT)} has no ticket IDs", not re.search(r"\b[A-Z]{2,6}-\d{1,5}\b", re.sub(r"\b(BSD-\d|MPL-\d|UTF-8|SHA-256)", "", text)), "ticket-like id")
 
 sys.exit(1 if failures else 0)

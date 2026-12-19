@@ -1,17 +1,19 @@
 # Tankster AI cargo-deny policy. Copy to the repo root as deny.toml.
 #
-# Run only:  cargo deny check licenses bans sources
-# There is deliberately no [advisories] table: osv-scanner (security.yml)
+# Run only the command named deps in commands.toml: it names the checks it
+# runs. There is deliberately no [advisories] table: osv-scanner (security.yml)
 # already reads Cargo.lock for advisories, and a second database to keep in
-# step is a second place for a false alarm. Never run a bare `cargo deny
-# check`: it would add the advisories check and fetch its database.
+# step is a second place for a false alarm. Never run the bare form of the
+# tool: it would add the advisories check and fetch its database.
 
 [graph]
 all-features = true
 
 [licenses]
-# Permissive licences only. Add one here in the pull request that needs it,
-# with the crate that brings it in named in the description.
+# Permissive licences only, so no copyleft of any strength (MPL-2.0 included:
+# no dependency this baseline pins needs it). Add a licence here in the pull
+# request that needs it, with the crate that brings it in named in the
+# description.
 allow = [
     "MIT",
     "Apache-2.0",
@@ -22,9 +24,13 @@ allow = [
     "Unicode-3.0",
     "Zlib",
     "CC0-1.0",
-    "MPL-2.0",
 ]
 confidence-threshold = 0.93
+
+# Crates that are never published (publish = false) are the org's own code and
+# most have no licence field; without this they all fail as unlicensed.
+[licenses.private]
+ignore = true
 
 [bans]
 # Two versions of one crate are a size and audit cost, not an error.

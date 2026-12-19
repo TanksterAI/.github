@@ -2,8 +2,8 @@
 #
 # Stable options only: rustfmt on the stable channel warns about nightly-only
 # ones (imports_granularity, group_imports, wrap_comments, ...), and a warning
-# on every `cargo fmt` is noise agents learn to ignore. The edition is not set
-# here: `cargo fmt` reads it from Cargo.toml, so one file fits every repo.
+# on every format run is noise agents learn to ignore. The edition is not set
+# here: the formatter reads it from Cargo.toml, so one file fits every repo.
 max_width = 100
 newline_style = "Unix"
 use_field_init_shorthand = true

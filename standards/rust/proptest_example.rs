@@ -1,4 +1,4 @@
-//! Property-based test example (proptest 1.12.0). Copy to a crate's tests/
+//! Property-based test example. Copy to a crate's tests/
 //! directory, replace `clamp` with the code under test, keep the shape:
 //!
 //! - state the property in words in the test name,
@@ -7,8 +7,8 @@
 //! - commit the `proptest-regressions/` files proptest writes on a failure so
 //!   the failing input becomes a permanent test.
 //!
-//! Dev-dependency: proptest, pinned exactly (`=VERSION`, like every other
-//! dependency in the org) at the version in versions.toml.
+//! Dev-dependency: proptest, pinned exactly (like every other dependency in
+//! the org) at the version in versions.toml.
 
 use fixture::clamp;
 use proptest::prelude::*;

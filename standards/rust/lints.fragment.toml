@@ -4,7 +4,7 @@
 # to every member crate's Cargo.toml. A single-crate repo uses the same tables
 # under [lints.rust] and [lints.clippy] instead of [workspace.lints.*].
 #
-# CI still runs clippy with -D warnings, so "warn" below fails the build too;
+# CI still denies warnings in clippy, so "warn" below fails the build too;
 # the levels say how loud a lint is locally and which ones are never allowed.
 
 [workspace.lints.rust]

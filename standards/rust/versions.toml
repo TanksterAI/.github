@@ -1,8 +1,19 @@
-# The one place the pinned tool versions are written down. Everything else
-# (README, commands, docs) points here; test/static_checks.py fails if a
-# Markdown file repeats a value from this file or any config in this directory.
-# The toolchain channel is in rust-toolchain.toml, the nextest minimum in
-# nextest.toml. Verified against crates.io and static.rust-lang.org on 19 Dec 2026.
+# The one place the pinned versions are written down: the Rust toolchain and
+# the cargo tools. Everything else (READMEs, docs, comments) points here, and
+# test/static_checks.py fails if any other file repeats a value from this
+# file or from a config in this directory. The nextest minimum has to be
+# written in nextest.toml as well, because nextest reads it there; the test
+# keeps the two equal.
+#
+# CI reads the toolchain from here and passes it to rust-ci's toolchain input.
+# There is deliberately no rust-toolchain.toml: a copy at a repo root silently
+# overrides that input, so CI would stop testing what its caller asked for.
+#
+# Verified against crates.io and static.rust-lang.org on 19 Dec 2026.
+
+[toolchain]
+channel = "1.100.1"
+components = ["rustfmt", "clippy", "llvm-tools-preview"]
 
 [tools]
 cargo-nextest = "0.9.154"

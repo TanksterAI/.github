@@ -19,7 +19,10 @@ document: link to the file instead.
 
 - `mutation-diff` exits 0 when every mutant was caught, 2 when some survived
   (a test is missing), 3 on timeouts and 4 when the unmutated tests already
-  fail. A diff that changes only tests runs no mutants. It is the fast check,
+  fail. A diff that changes only tests runs no mutants. The diff runs from the
+  merge base to the working tree, so uncommitted edits to tracked files count;
+  a brand-new file counts once it is staged with `git add -N`. It is written
+  to a temporary directory, never into the repository. `mutation-diff` is the fast check,
   not a replacement for the nightly full run.
 - Parallelism for mutation runs is a command-line flag only (cargo-mutants has
   no config key for it); keep it low, see the command.

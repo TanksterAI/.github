@@ -1,18 +1,17 @@
 # Tankster AI cargo-mutants settings. Copy to .cargo/mutants.toml in the repo.
 #
 # Mutation testing is slow: it rebuilds and re-tests once per mutant. So it
-# runs on the diff locally (`--in-diff`) and as a nightly sharded job, never
-# on every pull request. See commands.md for the exact commands.
+# runs on the diff locally and as a nightly sharded job, never on every pull
+# request. The commands are mutation-diff and mutation-shard in commands.toml.
 #
-# There is no config key for parallelism: pass -j on the command line (the
-# value is in commands.toml). Keep it low; cargo build and the test runner
-# already use every core, and a high -j thrashes memory and disk (one target
-# directory per job).
+# There is no config key for parallelism: it is a command-line option, set in
+# commands.toml. Keep it low; cargo build and the test runner already use every
+# core, and a high value thrashes memory and disk (one target directory per
+# job).
 #
 # Sharding (nightly, several jobs): every shard must get the same arguments
-# and the same denominator, only k changes (0-indexed). commands.toml has the
-# command (mutation-shard, SHARD=K/N). A shard that exits 2 found survivors;
-# any shard failing fails the night.
+# and the same denominator, only the shard index changes (0-indexed). A shard
+# that exits 2 found survivors; any shard failing fails the night.
 
 test_tool = "nextest"
 # Use the nextest profile that stops at the first failing test.
