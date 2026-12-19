@@ -1,0 +1,18 @@
+id: test-sleep
+language: rust
+severity: error
+message: A sleep in a test. Wait on the condition, or use a paused clock.
+rule:
+  kind: function_item
+  follows:
+    kind: attribute_item
+    regex: '^#\[(?:\w+::)*test\b'
+    stopBy:
+      not:
+        kind: attribute_item
+  has:
+    stopBy: end
+    any:
+      - pattern: std::thread::sleep($$$)
+      - pattern: thread::sleep($$$)
+      - pattern: tokio::time::sleep($$$)

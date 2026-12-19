@@ -1,0 +1,17 @@
+id: unsafe-code
+language: rust
+severity: hint
+message: Unsafe code. It is allowed only in a file named in the unsafe allow-list, with a SAFETY comment.
+note: Findings of this rule feed unsafe-allowlist.py; the lint level itself comes from the lint table.
+rule:
+  any:
+    - kind: unsafe_block
+    - all:
+        - kind: function_modifiers
+        - regex: '\bunsafe\b'
+    - all:
+        - any:
+            - kind: impl_item
+            - kind: trait_item
+            - kind: foreign_mod_item
+        - regex: '^\s*unsafe\b'

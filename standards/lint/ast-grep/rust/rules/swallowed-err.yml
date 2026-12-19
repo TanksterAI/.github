@@ -1,0 +1,9 @@
+id: swallowed-err
+language: rust
+severity: error
+message: An Err that is matched and dropped. Handle it, log it, or return it.
+rule:
+  any:
+    - kind: match_arm
+      regex: '^Err\(_\w*\)\s*=>\s*(?:\{\s*\}|\(\))\s*,?$'
+    - pattern: 'if let Err(_) = $E {}'

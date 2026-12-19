@@ -1,0 +1,19 @@
+id: test-unseeded-random
+language: rust
+severity: error
+message: Unseeded randomness in a test. Seed the generator, or use a proptest strategy.
+rule:
+  kind: function_item
+  follows:
+    kind: attribute_item
+    regex: '^#\[(?:\w+::)*test\b'
+    stopBy:
+      not:
+        kind: attribute_item
+  has:
+    stopBy: end
+    any:
+      - pattern: rand::random($$$)
+      - pattern: rand::thread_rng()
+      - pattern: thread_rng()
+      - pattern: rand::rng()
