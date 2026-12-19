@@ -194,14 +194,23 @@ function parseLock(targetRoot) {
   return { exists: true, text, files: doc.files };
 }
 
-const settingsBlocked = (buf) => {
+// An existing settings file is only ever replaced when it already is the approved hooks-only
+// content (same JSON, whatever the formatting). Anything else, including a hooks-only file with
+// different hooks, belongs to the repository and is reported as blocked, never overwritten.
+const settingsBlocked = (cur, approved) => {
   try {
-    const doc = JSON.parse(buf.toString("utf8"));
-    return !(isObj(doc) && sameKeys(doc, ["hooks"]));
+    const a = JSON.parse(cur.toString("utf8"));
+    const b = JSON.parse(approved.toString("utf8"));
+    return JSON.stringify(canonical(a)) !== JSON.stringify(canonical(b));
   } catch {
     return true;
   }
 };
+
+const canonical = (v) =>
+  Array.isArray(v) ? v.map(canonical)
+  : isObj(v) ? Object.fromEntries(Object.keys(v).sort().map((k) => [k, canonical(v[k])]))
+  : v;
 
 /** Computes the plan. Reads the target, writes nothing. */
 export function plan({ standardsDir, targetDir, langs, keepLocal = false }) {
@@ -236,7 +245,7 @@ export function plan({ standardsDir, targetDir, langs, keepLocal = false }) {
     if (e.mode === "seed") state = C === null ? "seed-missing" : "seed-present";
     else if (C === null) state = "missing";
     else if (C === e.hash) state = "ok";
-    else if (e.path === SETTINGS_PATH && settingsBlocked(cur)) state = "blocked";
+    else if (e.path === SETTINGS_PATH && settingsBlocked(cur, e.content)) state = "blocked";
     else if (L === C) state = "outdated";
     else if (L === e.hash) state = "locally-edited";
     else state = "diverged";

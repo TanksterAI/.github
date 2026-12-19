@@ -68,7 +68,9 @@ The App mints a one-hour installation token per run, so nothing expires on a cal
 
 The workflow that does this (weekly, plus the repository-created trigger) is a separate change. Its pull requests
 are ordinary pull requests: they go through the repository's review gate and CI like any other, and the bot never
-pushes to a default branch and never enables auto-merge itself.
+enables auto-merge itself. That it never pushes to a default branch is not something the App's permissions
+guarantee, because Contents write allows it: it relies on an organisation ruleset that requires pull requests
+and blocks direct pushes to default branches, with no bypass for the App.
 
 ## Checks after setup
 

@@ -51,7 +51,7 @@ starts from, so there is one copy of every standard.
 | `outdated` | the repo has what the lock says, and the standard has moved on: safe to update |
 | `locally-edited` | the repo changed a managed file the standard has not changed |
 | `diverged` | differs from the standard and matches nothing the lock recorded (never tracked, or both moved) |
-| `blocked` | `.claude/settings.json` holds keys other than `hooks`; never overwritten, listed for a human |
+| `blocked` | `.claude/settings.json` exists and is not exactly the approved hooks-only content (other keys, or different hooks); never overwritten, listed for a human |
 | `orphan` | the lock lists a file the standard no longer manages; dropped from the lock, the file is kept |
 
 `--write` overwrites `missing`, `outdated`, `locally-edited` and `diverged` files, and names each one,
@@ -69,7 +69,7 @@ so the pull request shows exactly what a local edit lost. Use `--keep-local` to 
 - **`.claude/settings.json` holds only two fixed hooks.** The standard's copy is validated on every run: the only key group is
   `hooks`; only `SessionStart` (preflight) and `Stop` (size alarm) with their one fixed command each. Any `permissions`,
   `allow`, `deny`, `env`, `model` or other key, or a different command, makes the run fail before anything is written.
-  A repo's own settings file with other keys is `blocked`, not replaced.
+  A repo's own settings file that differs from it in any way, other keys or other hooks, is `blocked`, not replaced.
 - Writes are atomic (temp file, then rename).
 
 ## `.github/standards.lock`

@@ -190,7 +190,7 @@ test(".claude/settings.json is written and hash-tracked, and drifts when edited"
   assert.deepEqual(JSON.parse(read(tgt, ".claude/settings.json")), GOOD_SETTINGS);
   assert.equal(JSON.parse(read(tgt, LOCK)).files[".claude/settings.json"], sha256(read(tgt, ".claude/settings.json")));
   put(tgt, ".claude/settings.json", JSON.stringify({ hooks: {} }) + "\n");
-  assert.equal(states(run(args(std, tgt, "--check", "--json")).json)[".claude/settings.json"], "locally-edited");
+  assert.equal(states(run(args(std, tgt, "--check", "--json")).json)[".claude/settings.json"], "blocked");
 });
 
 const BAD_SETTINGS = {
@@ -243,6 +243,37 @@ test("an existing settings file with other keys is blocked, never overwritten", 
   assert.equal(read(tgt, ".claude/settings.json"), mine);
   assert.ok(!(".claude/settings.json" in JSON.parse(read(tgt, LOCK)).files));
   assert.ok(exists(tgt, ".editorconfig"), "the rest is still written");
+});
+
+test("a repo's own hooks-only settings (a different PreToolUse hook) are blocked, never overwritten", () => {
+  const std = makeStandards();
+  const tgt = makeTarget("node");
+  const mine = JSON.stringify({ hooks: { PreToolUse: [{ matcher: "Bash", hooks: [{ type: "command", command: "./my-guard.sh" }] }] } }) + "\n";
+  put(tgt, ".claude/settings.json", mine);
+  const c = run(args(std, tgt, "--check", "--json"));
+  assert.equal(c.code, 1);
+  assert.equal(states(c.json)[".claude/settings.json"], "blocked");
+  const w = run(args(std, tgt, "--write", "--json"));
+  assert.equal(w.code, 0);
+  assert.equal(states(w.json)[".claude/settings.json"], "blocked");
+  assert.equal(read(tgt, ".claude/settings.json"), mine);
+  assert.ok(!(".claude/settings.json" in JSON.parse(read(tgt, LOCK)).files));
+});
+
+test("an existing settings file that is the approved content in other formatting is not blocked", () => {
+  const std = makeStandards();
+  const tgt = makeTarget("node");
+  put(tgt, ".claude/settings.json", JSON.stringify(GOOD_SETTINGS) + "\n");
+  assert.equal(states(run(args(std, tgt, "--check", "--json")).json)[".claude/settings.json"], "diverged");
+});
+
+test("an unparseable existing settings file is blocked and left untouched", () => {
+  const std = makeStandards();
+  const tgt = makeTarget("node");
+  put(tgt, ".claude/settings.json", "{nope");
+  const w = run(args(std, tgt, "--write", "--json"));
+  assert.equal(states(w.json)[".claude/settings.json"], "blocked");
+  assert.equal(read(tgt, ".claude/settings.json"), "{nope");
 });
 
 // ---- Safety: nothing outside the allow-list, nothing under workflows ----------------------
@@ -349,6 +380,17 @@ test("a hand-edited lock cannot make the tool write or delete outside the allow-
   const r = run(args(std, tgt, "--write"));
   assert.equal(r.code, 2);
   assert.equal(read(tgt, "src/keep.js"), "keep\n");
+});
+
+test("a lock listing a path outside the allow-list is refused for each kind of bad path, and nothing is touched", () => {
+  for (const bad of ["../escape", "/etc/passwd", ".github/workflows/ci.yml", ".git/config", "a\\b"]) {
+    const std = makeStandards();
+    const tgt = makeTarget("node");
+    put(tgt, LOCK, JSON.stringify({ lock_version: 1, standards_version: "1", languages: ["node"], files: { [bad]: "0".repeat(64) } }));
+    const before = snapshot(tgt);
+    for (const flags of [["--write"], ["--check"]]) assert.equal(run(args(std, tgt, ...flags)).code, 2, `${bad} ${flags}`);
+    assert.deepEqual(snapshot(tgt), before);
+  }
 });
 
 test("usage errors exit 2: no target, missing target, file target, --write with --check, unknown flag", () => {

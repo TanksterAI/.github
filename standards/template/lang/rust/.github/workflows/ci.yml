@@ -38,7 +38,7 @@ jobs:
     name: ci-gate
     if: always()
     needs: [ci, security, workflows-lint]
-    runs-on: ${{ (vars.CI_LIGHT_RUNNER == 'tankster-light' && format('tankster-light-{0}-{1}', github.run_id, github.run_attempt)) || vars.CI_RUNNER || 'ubuntu-latest' }}
+    runs-on: ${{ vars.CI_RUNNER || 'ubuntu-latest' }}
     timeout-minutes: 2
     steps:
       - name: A required CI job failed or was cancelled
