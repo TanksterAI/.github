@@ -32,10 +32,15 @@ Both forms are tested against a fixture project
 | pull request, scheduled | `mutation` on the diff | exit 3 means no changed source file: treat as a pass |
 
 `mutation` needs a full git history to diff against: fetch with `fetch-depth: 0`
-or run `git fetch origin main` first. On Python 3.12 or newer mutmut runs only the
-tests that reach each mutant (it records coverage with `sys.monitoring`); on 3.11
-it runs the whole suite per mutant, which is much slower. The mutation step
-should use Python 3.12 or newer even when the repo supports 3.11.
+or run `git fetch origin main` first. mutmut 3.10.0 uses coverage.py to pick the
+tests that reach each mutant on every Python version it supports. Below 3.12 it
+also turns on a reentrancy guard. So 3.12 or newer is recommended for the
+mutation step, not required; the repo can run it on 3.11.
+
+If a `--run` is killed outright (SIGKILL, power loss), the `finally` that restores
+`pyproject.toml` never runs and the managed block stays filled in the working
+tree. Run `python scripts/mutmut-diff.py --restore` to empty it, and check
+`git diff pyproject.toml` before committing.
 
 Run the `mutation` command with the Hypothesis profile set, so property tests are
 small and repeatable under mutmut:

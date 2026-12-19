@@ -312,6 +312,29 @@ class MypyTests(unittest.TestCase):
         self.assertEqual(r.returncode, 1)
         self.assertIn("ignore-without-code", r.stdout)
 
+    def _flagged(self, name: str, code: str, source: str) -> None:
+        d = FIX.tmp / name
+        (d / "src").mkdir(parents=True)
+        shutil.copy(FIX.root / "pyproject.toml", d / "pyproject.toml")
+        (d / "src/m.py").write_text(source, encoding="utf-8")
+        r = self.mypy(d, "src")
+        self.assertEqual(r.returncode, 1, r.stdout)
+        self.assertIn(code, r.stdout)
+
+    def test_possibly_undefined_is_an_error(self) -> None:
+        self._flagged(
+            "undef",
+            "possibly-undefined",
+            "def f(flag: bool) -> int:\n    if flag:\n        x = 1\n    return x\n",
+        )
+
+    def test_truthy_bool_is_an_error(self) -> None:
+        self._flagged(
+            "truthy",
+            "truthy-bool",
+            "class A:\n    pass\n\n\ndef f(a: A) -> int:\n    return 1 if a else 0\n",
+        )
+
     def test_tools_only_pyproject_works_without_a_project_table(self) -> None:
         """Repos with only requirements.txt add just the tool tables."""
         d = FIX.tmp / "toolsonly"
@@ -532,6 +555,25 @@ class MutmutDiffCli(unittest.TestCase):
         self.assertEqual(tomllib.loads(r.stdout)["only_mutate"], ["src/pkg/a.py"])
         r = self.script(d, "--files", "src/pkg/b.py", "tests/x.py")
         self.assertEqual(tomllib.loads(r.stdout)["only_mutate"], ["src/pkg/b.py"])
+
+    def test_quoted_names_are_kept_and_not_reported_as_nothing(self) -> None:
+        """Git quotes non-ASCII and quote characters unless -z is used."""
+        d = self.make_repo()
+        names = ["src/caf\u00e9.py", 'src/a"b.py']
+        for n in names:
+            (d / n).write_text("def f(x: int) -> int:\n    return x\n", encoding="utf-8")
+        git(d, "add", "-A")
+        git(d, "commit", "-q", "-m", "odd names")
+        r = self.script(d, "--base", "main")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(sorted(tomllib.loads(r.stdout)["only_mutate"]), sorted(names))
+
+    def test_base_that_looks_like_an_option_is_refused(self) -> None:
+        d = self.make_repo()
+        target = d / "x...HEAD"
+        r = self.script(d, "--base", f"--output={target.parent}/x")
+        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+        self.assertEqual(list(d.glob("x*")), [])
 
     def test_deleted_files_are_not_mutated(self) -> None:
         d = self.make_repo()

@@ -14,7 +14,7 @@ are not needed to use it.
 | Property-based tests | Hypothesis | `hypothesis==6.177.1` |
 | Mutation tests | mutmut, on the diff | `mutmut==3.10.0` |
 
-Python floor: **3.11**. The mutation step wants 3.12 or newer (see `commands.md`).
+Python floor: **3.11**. The mutation step is best on 3.12 or newer, and works on 3.11 (see `commands.md`).
 Versions were checked against PyPI on 19 December 2026.
 
 ## What is in this directory
@@ -91,7 +91,8 @@ python scripts/mutmut-diff.py --base origin/main --run      # write, mutate, rep
 - It never writes an empty list. An empty `only_mutate` means "mutate everything",
   so "nothing changed" is exit code 3 and nothing is written.
 - File names are escaped, so a file called `a[1].py` matches only itself.
-- `--run` puts the original `pyproject.toml` back even if mutmut fails.
+- `--run` puts the original `pyproject.toml` back even if mutmut fails. If the run
+  is killed outright the block stays filled: run `--restore` (see `commands.md`).
 - It reports survivors and exits 0. `--max-survivors N` turns the report into a
   gate; start with report only, as the standards research recommends, and set a
   limit only after a repo's real run times are known.

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Generate a diff-scoped mutmut config from `git diff --name-only`.
+"""Generate a diff-scoped mutmut config from `git diff --name-only -z`.
 
 mutmut 3 has no "only the changed files" flag. It reads `only_mutate` (glob
 patterns) from `[tool.mutmut]` in pyproject.toml. This script computes that list
@@ -92,12 +92,25 @@ def git(*args: str) -> str:
     return r.stdout
 
 
+def check_base(base: str) -> str:
+    """Refuse a base git would read as an option (for example `--output=/tmp/x`)."""
+    if not base or base.startswith("-"):
+        print(f"mutmut-diff: --base must be a ref, not an option: {base!r}", file=sys.stderr)
+        raise SystemExit(EXIT_USAGE)
+    return base
+
+
+def _nul_split(output: str) -> list[str]:
+    return [n for n in output.split("\0") if n]
+
+
 def changed_files(base: str, worktree: bool) -> list[str]:
     # ACMR: added, copied, modified, renamed. Deleted files have nothing to mutate.
+    # -z: NUL-separated, never quoted, so non-ASCII, quote and newline names survive.
     flt = "--diff-filter=ACMR"
-    names = git("diff", "--name-only", flt, f"{base}...HEAD").splitlines()
+    names = _nul_split(git("diff", "--name-only", "-z", flt, f"{check_base(base)}...HEAD"))
     if worktree:
-        names += git("diff", "--name-only", flt, "HEAD").splitlines()
+        names += _nul_split(git("diff", "--name-only", "-z", flt, "HEAD"))
     return names
 
 
