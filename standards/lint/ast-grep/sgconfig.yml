@@ -1,0 +1,11 @@
+ruleDirs:
+  - rules
+languageGlobs:
+  Tsx:
+    - '**/*.ts'
+    - '**/*.mts'
+    - '**/*.cts'
+    - '**/*.tsx'
+    - '**/*.js'
+    - '**/*.mjs'
+    - '**/*.cjs'
