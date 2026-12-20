@@ -1,0 +1,17 @@
+id: test-wall-clock
+language: go
+severity: error
+message: Real time in a test. Pass the time in, or inject a fake clock.
+files:
+  - '**/*_test.go'
+rule:
+  any:
+    - pattern:
+        context: 'func f() { time.Now() }'
+        selector: call_expression
+    - pattern:
+        context: 'func f() { time.Since($$$) }'
+        selector: call_expression
+    - pattern:
+        context: 'func f() { time.Until($$$) }'
+        selector: call_expression
