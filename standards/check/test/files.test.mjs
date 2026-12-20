@@ -170,3 +170,13 @@ test('the limits and Rust fixtures equal the real files when those can be read',
   }
   if (!compared) t.skip('none of the owning branches is reachable from this checkout');
 });
+
+test('the schema step lists equal the steps the script runs, and the docs state the coverage deviation', () => {
+  const schema = JSON.parse(readFileSync(join(HERE, 'quality.schema.json'), 'utf8'));
+  assert.deepEqual(schema.properties.advisory.items.enum, check.STEPS);
+  assert.deepEqual(schema.properties.skip.items.enum, check.STEPS);
+  assert.match(schema.properties.advisory.description, /coverage-floor miss, counts as the `test` step/);
+  const readme = readFileSync(join(HERE, 'README.md'), 'utf8');
+  assert.match(readme, /coverage-floor miss/);
+  assert.doesNotMatch(readme, /never reads the limits file from the working tree/, 'a claim the code does not make');
+});

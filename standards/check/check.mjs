@@ -24,19 +24,30 @@
 // This file enforces a floor itself only where it says so in its output; every
 // other floor is reported as "floor set but not enforced for <lang>".
 import { spawnSync } from 'node:child_process';
-import { readFileSync, existsSync, mkdtempSync, writeFileSync, appendFileSync, statSync, realpathSync } from 'node:fs';
+import { readFileSync, existsSync, mkdtempSync, writeFileSync, appendFileSync, statSync, realpathSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, dirname } from 'node:path';
+import { join, dirname, relative, isAbsolute, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-export const STEPS = ['format', 'lint', 'typecheck', 'knip', 'test', 'coverage', 'deps', 'mutation'];
+export const STEPS = ['format', 'lint', 'typecheck', 'vet', 'imports', 'deadcode', 'ast', 'unsafe-allowlist', 'arch', 'knip', 'ratchet', 'test', 'coverage', 'deps', 'mutation'];
 export const QUALITY_KEYS = ['$schema', 'version', 'floors', 'advisory', 'skip', 'strict_missing', 'lint_scope', 'lint_profile', 'trunk'];
 export const FLOOR_KEYS = ['coverage_lines', 'mutation_score_min'];
-// fast = staged format and lint (pre-commit); full = the TypeScript `check` script's list (pre-push);
-// all = its `check:full` list: knip and coverage on top, with the suite run once (coverage runs it).
-// knip is TypeScript only and deps Rust only; other languages have no such row.
-const MODES = { fast: ['format', 'lint'], full: ['format', 'lint', 'typecheck', 'test'], all: ['format', 'lint', 'typecheck', 'knip', 'test', 'coverage', 'deps'] };
-const ONLY = { knip: 'typescript', deps: 'rust' };
+// fast = staged format and lint (pre-commit); full = the TypeScript `check` script's list plus the language-specific static
+// checks (pre-push); all = the `check:full` list: knip and coverage on top, with the suite run once (coverage runs it).
+// `lint:typed` is not a quality.json step: it follows `lint` (skip, advisory) and also runs alone (--only lint:typed).
+const STATIC = ['vet', 'imports', 'deadcode', 'ast', 'unsafe-allowlist', 'arch'];
+const MODES = {
+  fast: ['format', 'lint', 'lint:typed'],
+  full: ['format', 'lint', 'lint:typed', 'typecheck', ...STATIC, 'ratchet', 'test'],
+  all: ['format', 'lint', 'lint:typed', 'typecheck', ...STATIC, 'knip', 'ratchet', 'test', 'coverage', 'deps'],
+};
+// Which languages a step exists for; a step not listed exists for all of them.
+const ONLY = {
+  knip: ['typescript'], 'lint:typed': ['typescript'], deps: ['rust'], 'unsafe-allowlist': ['rust'],
+  vet: ['go'], arch: ['go'], imports: ['python'], deadcode: ['python'], ast: ['python', 'rust', 'go'], ratchet: ['python', 'rust', 'go'],
+};
+// The quality.json step a runnable step answers to for skip and advisory.
+const stepKey = (step) => (step === 'lint:typed' ? 'lint' : step);
 // Built-in fallbacks for a repository that has no limits file (or an older one); a test pins them to the org file.
 export const DEFAULT_SOURCE_LIMIT = 400;
 export const DEFAULT_TOTAL_LIMIT = 2000;
@@ -144,7 +155,7 @@ function readFromRef(cwd, ref, path) {
 // without it the uniform commands cannot run. It makes ~/.npmrc and ~/.netrc reachable
 // by the repository's own scripts, which is why those scripts are treated as fully trusted code.
 // NODE_OPTIONS and the other NODE_* variables are not passed: they change what node loads.
-const ENV_EXACT = new Set(['PATH', 'HOME', 'NODE_ENV', 'USER', 'LOGNAME', 'SHELL', 'TMPDIR', 'TEMP', 'TMP', 'LANG', 'TERM', 'CI', 'NO_COLOR', 'FORCE_COLOR', 'SystemRoot', 'PATHEXT', 'COMSPEC', 'VIRTUAL_ENV', 'CONDA_PREFIX']);
+const ENV_EXACT = new Set(['PATH', 'HOME', 'NODE_ENV', 'USER', 'LOGNAME', 'SHELL', 'TMPDIR', 'TEMP', 'TMP', 'LANG', 'TERM', 'CI', 'NO_COLOR', 'FORCE_COLOR', 'SystemRoot', 'PATHEXT', 'COMSPEC', 'VIRTUAL_ENV', 'CONDA_PREFIX', 'AST_GREP_CONFIG', 'GOPATH', 'GOFLAGS', 'GOCACHE', 'GOMODCACHE', 'GOROOT', 'GOTOOLCHAIN', 'GOPROXY']);
 const ENV_PREFIX = ['LC_', 'XDG_', 'NPM_CONFIG_', 'npm_config_', 'CARGO_', 'RUST', 'PYTHON', 'UV_', 'VOLTA_', 'NVM_', 'FNM_', 'PNPM_', 'COREPACK_'];
 const SECRETISH = /(TOKEN|SECRET|PASSW|CREDENTIAL|AUTH|PRIVATE|KEY|COOKIE|SESSION)/i;
 const NEVER = new Set(['PYTHONSTARTUP', 'NODE_OPTIONS']);
@@ -152,11 +163,12 @@ const NEVER = new Set(['PYTHONSTARTUP', 'NODE_OPTIONS']);
 const URL_CREDENTIALS = /:\/\/[^/\s@]*@/;
 
 /** What a command gets: a short allow-list, never anything that looks like a secret. */
-export function childEnv(source, extra = {}) {
+export function childEnv(source, extra = {}, refused = null) {
   const out = {};
   const named = new Set((source.CHECK_PASS_ENV || '').split(',').map((s) => s.trim()).filter(Boolean));
   for (const [k, v] of Object.entries(source)) {
-    if (v === undefined || SECRETISH.test(k) || NEVER.has(k) || URL_CREDENTIALS.test(String(v))) continue;
+    if (v === undefined) continue;
+    if (SECRETISH.test(k) || NEVER.has(k) || URL_CREDENTIALS.test(String(v))) { if (refused && named.has(k)) refused.push(k); continue; }
     if (ENV_EXACT.has(k) || ENV_PREFIX.some((p) => k.startsWith(p)) || named.has(k)) out[k] = v;
   }
   return { ...out, ...extra };
@@ -170,10 +182,11 @@ export function detectLanguages(cwd) {
   if (has('package.json')) langs.push('typescript');
   if (['pyproject.toml', 'setup.py', 'setup.cfg', 'requirements.txt'].some(has)) langs.push('python');
   if (has('Cargo.toml')) langs.push('rust');
+  if (has('go.mod')) langs.push('go');
   return langs;
 }
 
-const EXT = { typescript: /\.(ts|tsx|js|jsx|mjs|cjs|mts|cts|json|jsonc|css)$/, python: /\.pyi?$/, rust: /\.rs$/ };
+const EXT = { typescript: /\.(ts|tsx|js|jsx|mjs|cjs|mts|cts|json|jsonc|css)$/, python: /\.pyi?$/, rust: /\.rs$/, go: /\.go$/ };
 const HINT = {
   npm: 'install Node.js (it ships npm)',
   ruff: 'pip install ruff, or uv tool install ruff',
@@ -187,6 +200,8 @@ const HINT = {
   'cargo nextest': 'cargo install cargo-nextest --locked',
   'cargo mutants': 'cargo install cargo-mutants --locked',
   'cargo deny': 'cargo install cargo-deny --locked',
+  go: 'install Go (https://go.dev/dl/)',
+  'golangci-lint': 'install golangci-lint at the version in standards/go/versions.toml',
 };
 /** A file name that starts with "-" must never be read as an option by the tool it is handed to. */
 const safeNames = (files) => files.map((f) => (f.startsWith('-') ? `./${f}` : f));
@@ -218,9 +233,10 @@ export function parseTomlStrings(text) {
     if (!line || line.startsWith('#')) continue;
     const head = /^\[([A-Za-z0-9_.-]+)\]\s*(#.*)?$/.exec(line);
     if (head) { table = head[1]; out[table] ??= {}; continue; }
-    const kv = /^([A-Za-z0-9_-]+)\s*=\s*(.*)$/.exec(line);
+    const kv = /^([A-Za-z0-9_-]+|"[^"\\]*")\s*=\s*(.*)$/.exec(line);
     if (!kv || table === null) fail('not a table header or key = value');
-    const [, key, rest] = kv;
+    const key = kv[1].replace(/^"|"$/g, '');
+    const rest = kv[2];
     if (!rest.startsWith('"')) {
       if (/^(\[|\d|true\b|false\b)/.test(rest)) continue;   // an array, number or boolean: not read
       fail('unsupported value');
@@ -244,37 +260,157 @@ export function parseTomlStrings(text) {
   return out;
 }
 
-/** Reads standards/rust/ NEXT TO this file, never from the repository being checked (that copy can be a pull request's own). */
-function loadRust(scriptDir) {
-  const dir = join(scriptDir, '..', 'rust');
-  const res = { commands: null, channel: null, error: null, versionsNote: null };
-  const readTable = (name, table) => {
+const LANG_DIR = { rust: 'rust', python: 'python', go: 'go' };
+// Which commands.toml entries run for a step. A step a language lacks here is not in its uniform command set.
+const COMMANDS = {
+  rust: { format: ['fmt'], lint: ['lint'], test: ['test', 'test-doc'], deps: ['deps'], mutation: ['mutation-diff'], ast: ['ast'], 'unsafe-allowlist': ['unsafe-allowlist'], ratchet: ['ratchet'] },
+  python: { format: ['format-check'], lint: ['lint'], typecheck: ['typecheck'], test: ['test'], imports: ['imports'], deadcode: ['deadcode'], ast: ['ast'], ratchet: ['ratchet'] },
+  go: { format: ['fmt'], lint: ['lint'], vet: ['vet'], test: ['test'], ast: ['ast'], ratchet: ['ratchet'], arch: ['arch'] },
+};
+
+/**
+ * standards/<language>/commands.toml and versions.toml, read from NEXT TO this file, never from the repository being
+ * checked (that copy can be a pull request's own). A missing file is `error: 'not found next to check.mjs'`, a
+ * malformed one `unreadable (...)`; neither throws.
+ */
+function loadLang(scriptDir, lang) {
+  const dir = join(scriptDir, '..', LANG_DIR[lang]);
+  const res = { lang, file: `standards/${LANG_DIR[lang]}/commands.toml`, commands: null, channel: null, astGrep: null, error: null, versionsNote: null };
+  const read = (name) => {
     const p = join(dir, name);
     if (!existsSync(p)) return { missing: true };
-    try { return { t: parseTomlStrings(readFileSync(p, 'utf8'))[table] || {} }; } catch (e) { return { bad: String(e.message).slice(0, 80) }; }
+    try { return { t: parseTomlStrings(readFileSync(p, 'utf8')) }; } catch (e) { return { bad: String(e.message).slice(0, 80) }; }
   };
-  const c = readTable('commands.toml', 'commands');
+  const c = read('commands.toml');
   if (c.missing) res.error = 'not found next to check.mjs';
   else if (c.bad) res.error = `unreadable (${c.bad})`;
-  else res.commands = c.t;
-  const v = readTable('versions.toml', 'toolchain');
-  if (v.t && v.t.channel && /^[A-Za-z0-9._-]+$/.test(v.t.channel)) res.channel = v.t.channel;
-  else res.versionsNote = 'standards/rust/versions.toml has no usable toolchain channel: the toolchain is left to the environment';
+  else res.commands = c.t.commands || {};
+  const v = read('versions.toml');
+  const ch = v.t && v.t.toolchain && v.t.toolchain.channel;
+  if (lang === 'rust') {
+    if (ch && /^[A-Za-z0-9._-]+$/.test(ch)) res.channel = ch;
+    else res.versionsNote = 'standards/rust/versions.toml has no usable toolchain channel: the toolchain is left to the environment';
+  }
+  // Rust and Go name it under [cross-language]; Python lists the PyPI build among its [tools].
+  const pin = v.t && ((v.t['cross-language'] && v.t['cross-language']['ast-grep']) || (v.t.tools && v.t.tools['ast-grep-cli']));
+  if (pin && /^[0-9][0-9A-Za-z.+-]*$/.test(pin)) res.astGrep = pin;
   return res;
 }
 
+const astGrepSeen = new Map();
+/** ast-grep must be the pinned version (versions.toml, [cross-language]). It is checked, never installed from here: this file makes no network call. */
+function astGrepProblem(cwd, runner, pin) {
+  const key = `${runner.join(' ')}|${pin}`;
+  if (astGrepSeen.has(key)) return astGrepSeen.get(key);
+  const r = probe(cwd, [...runner, 'ast-grep']);
+  const how = pin ? `pip install ast-grep-cli==${pin}, or npm install --ignore-scripts @ast-grep/cli@${pin}` : 'pip install ast-grep-cli, or npm install --ignore-scripts @ast-grep/cli';
+  let problem = null;
+  if (!r) problem = { status: 'missing', detail: `ast-grep is not installed (${how})` };
+  else if (!pin) problem = { status: 'missing', detail: 'no pinned ast-grep version in versions.toml [cross-language]: refusing to run an unpinned one' };
+  else {
+    const found = (/(\d+\.\d+\.\d+[0-9A-Za-z.+-]*)/.exec(r.stdout || '') || [])[1];
+    if (found !== pin) problem = { status: 'missing', detail: `ast-grep ${found || 'of unknown version'} found, the pinned version is ${pin} (${how})` };
+  }
+  astGrepSeen.set(key, problem);
+  return problem;
+}
+
+// The ast-grep config the command names (its ${AST_GREP_CONFIG:-default}), unless the caller's environment overrides it.
+function astGrepConfig(ctx, command) {
+  if (ctx.env.AST_GREP_CONFIG) return ctx.env.AST_GREP_CONFIG;
+  const m = /\$\{AST_GREP_CONFIG:-([^}]+)\}/.exec(command);
+  return m ? m[1] : null;
+}
+
+/**
+ * The plan for a step whose commands come from commands.toml, or null when this language and step are not data-driven
+ * (Python without the file keeps its built-in commands). sh -c runs ONLY these repo-owned strings; nothing from a pull
+ * request or an agent is put into them: a base ref reaches them as BASE_REF, after the safe-name check in resolveBase.
+ */
+function tomlPlan(lang, step, ctx) {
+  const keys = COMMANDS[lang][step];
+  if (!keys) return null;
+  const { cwd, base } = ctx;
+  const T = ctx.toml;
+  // pre-commit lints and formats the staged Python files only; the repository-wide command is for --full and CI.
+  if (lang === 'python' && ctx.mode === 'fast' && (step === 'format' || step === 'lint')) return null;
+  if (T.error) {
+    if (lang === 'python' && T.error.startsWith('not found')) {
+      return ['format', 'lint', 'typecheck', 'test'].includes(step) ? null : { status: 'skip', detail: `no ${T.file} next to check.mjs` };
+    }
+    return { status: 'missing', detail: `${T.file} ${T.error}` };
+  }
+  const absent = keys.find((k) => typeof T.commands[k] !== 'string');
+  if (absent) return { status: 'missing', detail: `no "${absent}" command in ${T.file}` };
+  if (step === 'arch' && !existsSync(join(cwd, '.go-arch-lint.yml'))) return { status: 'skip', detail: 'no .go-arch-lint.yml: layer boundaries are not configured' };
+  const env = {};
+  let runner = [];
+  let text = (k) => T.commands[k];
+  if (lang === 'python') {
+    const uv = existsSync(join(cwd, 'uv.lock'));
+    runner = uv ? ['uv', 'run', '--frozen'] : [];
+    const run = uv ? 'uv run --frozen' : 'python -m';
+    const bin = uv ? 'uv run --frozen' : '';
+    text = (k) => T.commands[k].replaceAll('{run}', run).replaceAll('{bin}', bin);
+  }
+  if (lang === 'rust') {
+    if (!probe(cwd, ['cargo'])) return missing('cargo');
+    const tool = { format: 'fmt', lint: 'clippy', ratchet: 'clippy', test: 'nextest', deps: 'deny', mutation: 'mutants' }[step];
+    const gone = tool && !probe(cwd, ['cargo', tool]) ? missing(`cargo ${tool}`) : null;
+    if (gone) return gone;
+    if (T.channel) env.RUSTUP_TOOLCHAIN = T.channel;
+  }
+  if (step === 'ast') {
+    const cfg = astGrepConfig(ctx, text('ast'));
+    if (cfg && !existsSync(join(cwd, cfg))) return { status: 'missing', detail: `no ast-grep config at ${cfg} (the sync puts the rules there)` };
+  }
+  if (step === 'ast' || step === 'unsafe-allowlist') {
+    const problem = astGrepProblem(cwd, runner, T.astGrep);
+    if (problem) return problem;
+  }
+  if (step === 'mutation') {
+    if (!base) return { status: 'missing', detail: 'no base ref to scope the mutation run against (use --base)' };
+    if (!git(cwd, 'diff', ctx.mb, '--').stdout.trim()) return { status: 'skip', detail: 'no changes against base' };
+    env.BASE_REF = base;
+  }
+  return { shell: keys.map((k) => ({ key: k, text: text(k) })), env, note: T.versionsNote, ratchet: step === 'ratchet' };
+}
+
 /** Plans one step for one language: a command to run, or a reason not to. */
+/** The mutmut-diff.py wrapper from a place the pull request cannot edit: next to this script, else the base commit's copy. */
+function trustedWrapper(ctx) {
+  const sibling = join(dirname(fileURLToPath(import.meta.url)), '..', 'python', 'mutmut-diff.py');
+  if (existsSync(sibling)) {
+    try { const rel = relative(realpathSync(ctx.cwd), realpathSync(sibling)); if (rel.startsWith('..') || isAbsolute(rel)) return sibling; } catch { /* fall through to the base copy */ }
+  }
+  if (!ctx.base) return null;
+  for (const f of ['scripts/mutmut-diff.py', 'standards/python/mutmut-diff.py']) {
+    const text = readFromRef(ctx.cwd, ctx.base, f);
+    if (text === null) continue;
+    const dir = mkdtempSync(join(tmpdir(), 'check-wrapper-'));
+    ctx.cleanups.push(dir);
+    const out = join(dir, 'mutmut-diff.py');
+    writeFileSync(out, text);
+    return out;
+  }
+  return null;
+}
+
 function plan(lang, step, ctx) {
   const { cwd, scope, base } = ctx;
   const files = scope ? scope.filter((f) => EXT[lang].test(f)) : null;
   const scoped = step === 'format' || step === 'lint';
   if (scoped && files && files.length === 0) return { status: 'skip', detail: `no ${ctx.scopeName} ${lang} files` };
+  if (lang === 'go' && !COMMANDS.go[step]) return { status: 'na', detail: 'not in the uniform command set' };
+  if (lang === 'rust' && step === 'typecheck') return { status: 'na', detail: 'covered by clippy' };
+  if (lang === 'rust' && step === 'coverage') return { status: 'na', detail: 'not in the uniform command set' };
+  if (lang !== 'typescript') { const t = tomlPlan(lang, step, ctx); if (t) return t; }
 
   if (lang === 'typescript') {
     const scripts = ctx.pkg.scripts || {};
     // pre-commit lints with the untyped tier when the repository has one; the typed ESLint rules run as their own row.
     const lintName = ctx.mode === 'fast' && typeof scripts['lint:fast'] === 'string' ? 'lint:fast' : 'lint';
-    const name = { format: 'format:check', lint: lintName, typecheck: 'typecheck', knip: 'knip', test: 'test', coverage: 'test:coverage', mutation: 'test:mutation:diff' }[step];
+    const name = { format: 'format:check', lint: lintName, typecheck: 'typecheck', 'lint:typed': 'lint:typed', knip: 'knip', test: 'test', coverage: 'test:coverage', mutation: 'test:mutation:diff' }[step];
     if (!probe(cwd, [process.platform === 'win32' ? 'npm.cmd' : 'npm'])) return missing('npm');
     if (typeof scripts[name] !== 'string') return { status: 'missing', detail: `no "${name}" script in package.json` };
     // The repository's own mutation script is diff-scoped; the base goes in through its --base option.
@@ -308,39 +444,16 @@ function plan(lang, step, ctx) {
     if (step === 'mutation') {
       const m = need('mutmut');
       if (!m) return missing('mutmut');
-      // Diff-scoped through the repository's mutmut-diff.py wrapper when it has one; mutmut
-      // alone has no changed-files option, so without the wrapper the run is NOT scoped.
-      const wrapper = ['scripts/mutmut-diff.py', 'standards/python/mutmut-diff.py'].find((f) => existsSync(join(cwd, f)));
+      // Diff-scoped through the mutmut-diff.py wrapper. It is never taken from the working tree (a pull request could
+      // substitute it and run its own code in the enforce lane): the copy shipped next to check.mjs, else the one in the
+      // BASE commit, else the run is not scoped.
+      const wrapper = trustedWrapper(ctx);
       const py = wrapper && ['python3', 'python'].find((c) => probe(cwd, [c]));
       if (wrapper && py && base) return { cmd: [py, wrapper, '--base', base, '--run'], skipOnExit3: true };
       return { cmd: [...m, 'run'], note: 'unscoped: no mutmut-diff.py wrapper found, so mutmut mutates everything' };
     }
   }
 
-  if (lang === 'rust') {
-    if (!probe(cwd, ['cargo'])) return missing('cargo');
-    const sub = (s) => (probe(cwd, ['cargo', s]) ? null : missing(`cargo ${s}`));
-    if (step === 'typecheck') return { status: 'na', detail: 'covered by clippy' };
-    if (step === 'coverage') return { status: 'na', detail: 'not in the uniform command set' };
-    const R = ctx.rust;
-    if (R.error) return { status: 'missing', detail: `standards/rust/commands.toml ${R.error}` };
-    const keys = { format: ['fmt'], lint: ['lint'], test: ['test', 'test-doc'], deps: ['deps'], mutation: ['mutation-diff'] }[step];
-    const tool = { format: 'fmt', lint: 'clippy', test: 'nextest', deps: 'deny', mutation: 'mutants' }[step];
-    const absent = keys.find((k) => typeof R.commands[k] !== 'string');
-    if (absent) return { status: 'missing', detail: `no "${absent}" command in standards/rust/commands.toml` };
-    const s = sub(tool);
-    if (s) return s;
-    const env = {};
-    if (R.channel) env.RUSTUP_TOOLCHAIN = R.channel;
-    if (step === 'mutation') {
-      if (!base) return { status: 'missing', detail: 'no base ref to scope the mutation run against (use --base)' };
-      if (!git(cwd, 'diff', ctx.mb, '--').stdout.trim()) return { status: 'skip', detail: 'no changes against base' };
-      env.BASE_REF = base;
-    }
-    // sh -c runs ONLY these repo-owned command strings; nothing from the pull request or an agent is put into them
-    // (a base ref reaches them as the BASE_REF variable, after the safe-name check in resolveBase).
-    return { shell: keys.map((k) => ({ key: k, text: R.commands[k] })), env, note: R.versionsNote };
-  }
   return { status: 'na', detail: 'not defined' };
 }
 
@@ -357,68 +470,210 @@ function runCmd(cmd, cwd, env, toStderr, shown = cmd.join(' ')) {
 
 // ---------------------------------------------------------------------- limits
 
-// Built-in fallback for a repository that has no org limits file next to it. It is a
-// copy of the org file's exclude groups, flattened; a test pins it to that file.
-export const DEFAULT_EXCLUDE = [
-  'package-lock.json', 'npm-shrinkwrap.json', 'pnpm-lock.yaml', 'yarn.lock', 'bun.lock', 'bun.lockb',
-  'Cargo.lock', 'uv.lock', 'poetry.lock', 'Pipfile.lock', 'go.sum', 'Gemfile.lock', 'composer.lock', '*.lock',
-  '/dist/', '/build/', 'coverage/', '.next/', '.astro/', '__snapshots__/',
-  '*.min.js', '*.min.css', '*.map', '*.snap', '*.generated.*', '*.pb.go', '*_pb2.py', 'worker-configuration.d.ts',
-  'vendor/', 'node_modules/', 'third_party/',
-];
-// Built-in fallback for the org file's non_source groups, flattened: files that count toward the total only.
-export const DEFAULT_NON_SOURCE = [
-  "tests/", "test/", "__tests__/", "spec/", "specs/", "e2e/", "cypress/", "*.test.*", "*.spec.*", "*.e2e-spec.*", "*.cy.*", "test_*.py", "*_test.py", "*_test.go", "*_test.rs", "conftest.py", "fixtures/", "__fixtures__/", "testdata/", "test-data/", "*.fixture.*", "*.fixtures.*", "__snapshots__/", "*.snap", "*.snapshot", "docs/", "*.md", "*.mdx", "*.rst", "*.txt", "*.adoc", "*.generated.*", "*.gen.*", "*.pb.go", "*_pb2.py", "worker-configuration.d.ts", "package-lock.json", "npm-shrinkwrap.json", "pnpm-lock.yaml", "yarn.lock", "bun.lock", "bun.lockb", "Cargo.lock", "uv.lock", "poetry.lock", "Pipfile.lock", "go.sum", "Gemfile.lock", "composer.lock", "*.lock"
-];
+// Built-in fallbacks for a repository that has no org limits file (or an older one). Each is a copy of the org file's
+// value, and a test pins it to that file whenever the file can be read. The comment table has no fallback: without it
+// no language is known and every non-blank line counts as source (the conservative reading).
+export const DEFAULT_EXCLUDE = ["package-lock.json", "npm-shrinkwrap.json", "pnpm-lock.yaml", "yarn.lock", "bun.lock", "bun.lockb", "Cargo.lock", "uv.lock", "poetry.lock", "Pipfile.lock", "go.sum", "Gemfile.lock", "composer.lock", "*.lock", "/dist/", "/build/", "coverage/", ".next/", ".astro/", "__snapshots__/", "*.min.js", "*.min.css", "*.map", "*.snap", "*.generated.*", "*.pb.go", "*_pb2.py", "worker-configuration.d.ts", "vendor/", "node_modules/", "third_party/"];
+export const DEFAULT_NON_SOURCE = {"tests": ["tests/", "test/", "__tests__/", "spec/", "specs/", "e2e/", "cypress/", "*.test.*", "*.spec.*", "*.e2e-spec.*", "*.cy.*", "test_*.py", "*_test.py", "*_test.go", "*_test.rs", "conftest.py"], "fixtures": ["fixtures/", "__fixtures__/", "testdata/", "test-data/", "*.fixture.*", "*.fixtures.*"], "snapshots": ["__snapshots__/", "*.snap", "*.snapshot"], "docs": ["docs/", "*.md", "*.mdx", "*.rst", "*.txt", "*.adoc"], "generated": ["*.generated.*", "*.gen.*", "*.pb.go", "*_pb2.py", "worker-configuration.d.ts"], "lockfiles": ["package-lock.json", "npm-shrinkwrap.json", "pnpm-lock.yaml", "yarn.lock", "bun.lock", "bun.lockb", "Cargo.lock", "uv.lock", "poetry.lock", "Pipfile.lock", "go.sum", "Gemfile.lock", "composer.lock", "*.lock"]};
+export const DEFAULT_NON_SOURCE_CODE_GROUPS = ["tests", "snapshots", "generated", "lockfiles"];
+export const DEFAULT_SOURCE_EXTENSIONS = [".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".astro", ".vue", ".svelte", ".py", ".rs", ".go", ".java", ".kt", ".rb", ".php"];
+export const DEFAULT_MAX_CLASSIFY = 1000000;
+export const DEFAULT_MAX_FILES = null;
+export const DEFAULT_MAX_AGE_DAYS = 2;
 const REPO_POLICY = '.github/pr-policy.json';
 const LIMITS_FILE = 'standards/pr-policy/limits.json';
+const BINARY_SNIFF_BYTES = 8000;
+const DOC_EXT = /\.(md|mdx|rst|txt|adoc)$/i;
+const TEST_PATH = /(^|\/)(tests?|__tests__|spec|specs|e2e|cypress|test[-_]?utils?|test[-_]?helpers?|testing)\/|(^|\/)[^/]*\.(test|spec|e2e-spec|cy)\.[^/]+$|(^|\/)test_[^/]*\.py$|(^|\/)[^/]*_test\.(py|go|rs)$|(^|\/)tests\.py$|(^|\/)conftest\.py$/i;
+export const isTest = (p) => TEST_PATH.test(p) && !DOC_EXT.test(p);
+// What a repository's .github/pr-policy.json may set, by type; the same table as the pull request policy.
+const CONFIG_TYPES = { max_changed_lines: 'int', max_source_lines: 'int', max_changed_files: 'int', max_branch_age_days: 'number', coverage_floor: 'number|null', extra_exclude: 'list' };
+const TIGHTEN_ONLY = ['max_changed_lines', 'max_source_lines', 'max_changed_files', 'max_branch_age_days'];
+const IGNORED_KEYS = ['trunk', 'require_test_change', 'tdd_evidence', 'exempt_authors'];
+const isNum = (v) => typeof v === 'number' && Number.isFinite(v);
+const typeOk = (kind, v) => (kind === 'int' ? Number.isInteger(v) : kind === 'number' ? isNum(v) : kind === 'number|null' ? v === null || isNum(v) : Array.isArray(v));
 
-/** The same small gitignore-style glob as the pull request policy: `dir/` matches a directory anywhere,
- * a pattern with a slash (or a leading one) is anchored at the root, `*` stays in one segment, `**` crosses them. */
+/** The same small gitignore-style glob as the pull request policy: `dir/` matches a directory anywhere (and what is
+ * below it, not a file of that name), a pattern with a slash (or a leading one) is anchored at the root, `*` stays in
+ * one segment, `**` + `/` is zero or more whole directories and `**` otherwise crosses segments. */
 export function globToRe(pattern) {
   const isDir = pattern.endsWith('/');
   const body = pattern.replace(/\/+$/, '').replace(/^\/+/, '');
   const anchored = body.includes('/') || pattern.startsWith('/');
   let out = '';
   for (let i = 0; i < body.length;) {
-    if (body.startsWith('**', i)) { out += '.*'; i += 2; if (body[i] === '/') i++; }
+    if (body.startsWith('**/', i)) { out += '(?:.*/)?'; i += 3; }
+    else if (body.startsWith('**', i)) { out += '.*'; i += 2; }
     else if (body[i] === '*') { out += '[^/]*'; i++; }
     else if (body[i] === '?') { out += '[^/]'; i++; }
     else { out += body[i].replace(/[.+^${}()|[\]\\]/g, '\\$&'); i++; }
   }
-  return new RegExp(`${anchored ? '^' : '(?:^|.*/)'}${out}${isDir ? '(?:/.*)?$' : '$'}`);
+  return new RegExp(`${anchored ? '^' : '(?:^|.*/)'}${out}${isDir ? '/.+$' : '$'}`);
 }
 const excluded = (path, res) => res.some((re) => re.test(path));
 const strings = (v) => (Array.isArray(v) ? v.filter((x) => typeof x === 'string') : []);
 
+const SPEC_LISTS = ['extensions', 'line', 'quotes', 'multiline_quotes', 'char_literal', 'source_first_line'];
+/** extension -> comment syntax, from the `comment_syntax` table of limits.json (the only place it is stated). */
+export function buildCommentTable(limits) {
+  const table = limits.comment_syntax;
+  if (table === undefined || table === null) return new Map();
+  if (typeof table !== 'object' || Array.isArray(table)) throw new Error('comment_syntax is not an object');
+  const byExt = new Map();
+  for (const [name, spec] of Object.entries(table)) {
+    if (name.startsWith('_')) continue;
+    if (spec === null || typeof spec !== 'object' || Array.isArray(spec)) throw new Error(`comment_syntax.${name.slice(0, 40)} is not an object`);
+    for (const k of Object.keys(spec)) if (![...SPEC_LISTS, 'block', 'nested_block'].includes(k)) throw new Error(`comment_syntax.${name.slice(0, 40)} has an unknown key`);
+    const norm = {};
+    for (const k of SPEC_LISTS) {
+      const v = spec[k] ?? [];
+      if (!Array.isArray(v) || !v.every((x) => typeof x === 'string' && x)) throw new Error(`comment_syntax.${name.slice(0, 40)}.${k} must be a list of non-empty strings`);
+      norm[k] = v;
+    }
+    if (!norm.extensions.length || !norm.extensions.every((e) => e.startsWith('.'))) throw new Error(`comment_syntax.${name.slice(0, 40)}.extensions is invalid`);
+    const block = spec.block ?? [];
+    if (!Array.isArray(block) || !block.every((b) => Array.isArray(b) && b.length === 2 && b.every((x) => typeof x === 'string' && x))) throw new Error(`comment_syntax.${name.slice(0, 40)}.block must be [open, close] pairs`);
+    norm.block = block;
+    const nested = spec.nested_block ?? false;
+    if (typeof nested !== 'boolean') throw new Error(`comment_syntax.${name.slice(0, 40)}.nested_block must be true or false`);
+    norm.nested_block = nested;
+    norm.multiline_quotes = [...norm.multiline_quotes].sort((a, b) => b.length - a.length);
+    for (const e of norm.extensions) byExt.set(e.toLowerCase(), norm);
+  }
+  return byExt;
+}
+
+const CHAR_LITERAL = /'(?:\\[^']+|[^'\\])'/y;
 /**
- * The size limits and globs, the way the pull request policy reads them: the org file
- * (`max_source_lines`, `max_changed_lines` as the TOTAL ceiling, `exclude` and `non_source` as objects of glob
- * lists; a missing key falls back to the built-in default, an explicit null means no limit), then the repository's
- * .github/pr-policy.json read from the BASE commit so a pull request cannot loosen the bar it is judged by
- * (the working tree when there is no base). The org file is read from next to the script, else from the base commit. The override may only tighten the two limits; `extra_exclude` adds globs.
+ * 'blank', 'comment' or 'source' for every line of a file. Blank is whitespace only; comment is a line with a comment
+ * and no code; everything else is source (code with a trailing comment, a line inside a string, any line of a language
+ * the table does not know). State is carried across lines (block comments, nested where the language nests them,
+ * strings that span lines), so a changed line inside an unchanged block comment is a comment.
+ */
+export function classifyText(text, spec) {
+  const lines = text.split('\n');
+  if (lines.length && lines[lines.length - 1] === '') lines.pop();
+  const kinds = [];
+  let state = null;   // { block: true, opener, closer, depth } or { str: delimiter }
+  for (let no = 0; no < lines.length; no++) {
+    const line = lines[no].replace(/\r+$/, '');
+    if (!line.trim()) { kinds.push('blank'); continue; }
+    if (!spec) { kinds.push('source'); continue; }
+    let hasCode = false, hasComment = false;
+    if (no === 0 && spec.source_first_line.some((p) => line.startsWith(p))) { kinds.push('source'); continue; }
+    let i = 0;
+    const n = line.length;
+    while (i < n) {
+      if (state && state.block) {
+        const { opener, closer, depth } = state;
+        hasComment = true;
+        const j = line.indexOf(closer, i);
+        const k = spec.nested_block ? line.indexOf(opener, i) : -1;
+        if (k !== -1 && (j === -1 || k < j)) { state = { block: true, opener, closer, depth: depth + 1 }; i = k + opener.length; }
+        else if (j !== -1) { i = j + closer.length; state = depth <= 1 ? null : { block: true, opener, closer, depth: depth - 1 }; }
+        else i = n;
+        continue;
+      }
+      if (state) {   // inside a string that spans lines
+        hasCode = true;
+        const delim = state.str;
+        while (i < n) {
+          if (line[i] === '\\') i += 2;
+          else if (line.startsWith(delim, i)) { i += delim.length; state = null; break; }
+          else i++;
+        }
+        continue;
+      }
+      if (/\s/.test(line[i])) { i++; continue; }
+      if (spec.line.some((p) => line.startsWith(p, i))) { hasComment = true; break; }
+      const pair = spec.block.find((b) => line.startsWith(b[0], i));
+      if (pair) { hasComment = true; state = { block: true, opener: pair[0], closer: pair[1], depth: 1 }; i += pair[0].length; continue; }
+      const delim = spec.multiline_quotes.find((d) => line.startsWith(d, i));
+      if (delim !== undefined) { hasCode = true; state = { str: delim }; i += delim.length; continue; }
+      const ch = line[i];
+      hasCode = true;
+      if (spec.quotes.includes(ch)) {
+        i++;
+        while (i < n && line[i] !== ch) i += line[i] === '\\' ? 2 : 1;
+        i++;
+      } else if (spec.char_literal.includes(ch)) {
+        CHAR_LITERAL.lastIndex = i;
+        const m = CHAR_LITERAL.exec(line);
+        i = m ? i + m[0].length : i + 1;
+      } else i++;
+    }
+    kinds.push(hasCode ? 'source' : hasComment ? 'comment' : 'source');
+  }
+  return kinds;
+}
+
+// A blob or a file as bytes (git's output is not text).
+function gitBytes(cwd, args) {
+  const r = spawnSync('git', args, { cwd, maxBuffer: 256 * 1024 * 1024, env: gitEnv() });
+  return r.error || r.status !== 0 ? null : r.stdout;
+}
+const kindsOf = (buf, spec, maxBytes) => {
+  if (buf === null || buf.length > maxBytes) return null;
+  try { return classifyText(new TextDecoder('utf-8', { fatal: true }).decode(buf), spec); } catch { return null; }
+};
+
+/**
+ * The size limits and globs, the way the pull request policy reads them. The org file (`max_source_lines`,
+ * `max_changed_lines` as the TOTAL ceiling, `max_changed_files`, `exclude` and `non_source` as objects of glob lists,
+ * `non_source_code_groups`, `source_extensions`, `max_classify_bytes`, the `comment_syntax` table) first; a missing key
+ * falls back to the built-in default and an explicit null means no limit. Then the repository's .github/pr-policy.json,
+ * read from the BASE commit so a pull request cannot loosen the bar it is judged by (the working tree when there is no
+ * base): it may only tighten the four limits (a bigger value is ignored), and extra_exclude adds globs that never hide
+ * code. An unknown key or a wrong type makes the file unreadable and it is ignored.
+ *
+ * The org file comes from standards/pr-policy/limits.json next to this script, unless that copy lies inside the checked
+ * repository: there it is the pull request's own, so the BASE commit's copy is read instead (the built-in defaults if
+ * the base has none).
  */
 export function loadLimits(cwd, scriptDir = dirname(fileURLToPath(import.meta.url)), base = null) {
-  let sourceLimit = DEFAULT_SOURCE_LIMIT, totalLimit = DEFAULT_TOTAL_LIMIT, exclude = [...DEFAULT_EXCLUDE], nonSource = [...DEFAULT_NON_SOURCE], source = 'default';
-  const limitOf = (v) => (Number.isInteger(v) && v > 0 ? v : null);
-  const globs = (v) => (v && typeof v === 'object' && !Array.isArray(v) ? Object.values(v).flatMap(strings) : strings(v));
-  // The org file comes from next to this script (the managed copy), else from the repository's BASE commit: never from
-  // the working tree, which a pull request can edit to loosen the bar it is judged by.
+  const L = {
+    sourceLimit: DEFAULT_SOURCE_LIMIT, totalLimit: DEFAULT_TOTAL_LIMIT, filesLimit: DEFAULT_MAX_FILES, ageDays: DEFAULT_MAX_AGE_DAYS,
+    exclude: DEFAULT_EXCLUDE, nonSource: DEFAULT_NON_SOURCE, codeGroups: DEFAULT_NON_SOURCE_CODE_GROUPS, exts: DEFAULT_SOURCE_EXTENSIONS,
+    maxBytes: DEFAULT_MAX_CLASSIFY, table: new Map(),
+  };
+  const orgInt = (j, k) => { if (k in j && j[k] !== null && !(Number.isInteger(j[k]) && j[k] > 0)) throw new Error(`bad ${k}`); };
   const adjacent = join(scriptDir, '..', 'pr-policy', 'limits.json');
-  const limitsText = existsSync(adjacent) ? readFileSync(adjacent, 'utf8') : base ? readFromRef(cwd, base, LIMITS_FILE) : null;
+  let limitsText = null;
+  if (existsSync(adjacent)) {
+    let rel = null;
+    try { rel = relative(realpathSync(cwd), realpathSync(adjacent)); } catch { rel = null; }
+    const inside = rel !== null && rel !== '' && !rel.startsWith('..') && !isAbsolute(rel);
+    limitsText = inside ? (base ? readFromRef(cwd, base, `./${rel.split(sep).join('/')}`) : null) : readFileSync(adjacent, 'utf8');
+  } else if (base) limitsText = readFromRef(cwd, base, LIMITS_FILE);
+  let source = 'default';
   if (limitsText !== null) {
     try {
       const j = JSON.parse(limitsText);
       if (j === null || typeof j !== 'object' || Array.isArray(j)) throw new Error('not an object');
-      for (const k of ['max_source_lines', 'max_changed_lines']) if (k in j && j[k] !== null && !(Number.isInteger(j[k]) && j[k] > 0)) throw new Error(`bad ${k}`);
-      if ('max_source_lines' in j) sourceLimit = limitOf(j.max_source_lines);
-      if ('max_changed_lines' in j) totalLimit = limitOf(j.max_changed_lines);
-      if ('exclude' in j) exclude = globs(j.exclude);
-      if ('non_source' in j) nonSource = globs(j.non_source);
+      for (const k of ['max_source_lines', 'max_changed_lines', 'max_changed_files']) orgInt(j, k);
+      if ('max_branch_age_days' in j && j.max_branch_age_days !== null && !(isNum(j.max_branch_age_days) && j.max_branch_age_days > 0)) throw new Error('bad max_branch_age_days');
+      const next = { ...L };
+      const lim = (k) => (Number.isInteger(j[k]) && j[k] > 0 ? j[k] : null);
+      if ('max_source_lines' in j) next.sourceLimit = lim('max_source_lines');
+      if ('max_changed_lines' in j) next.totalLimit = lim('max_changed_lines');
+      if ('max_changed_files' in j) next.filesLimit = lim('max_changed_files');
+      if ('max_branch_age_days' in j) next.ageDays = j.max_branch_age_days;
+      if ('exclude' in j) next.exclude = Array.isArray(j.exclude) ? strings(j.exclude) : Object.values(j.exclude || {}).flatMap(strings);
+      if ('non_source' in j) next.nonSource = Array.isArray(j.non_source) ? { all: strings(j.non_source) } : Object.fromEntries(Object.entries(j.non_source || {}).map(([g, v]) => [g, strings(v)]));
+      if ('non_source_code_groups' in j) next.codeGroups = Array.isArray(j.non_source_code_groups) ? strings(j.non_source_code_groups) : [];
+      if (Array.isArray(j.non_source)) next.codeGroups = [...next.codeGroups, 'all'];   // an older flat list: every glob applies to any file
+      if ('source_extensions' in j) { if (!Array.isArray(j.source_extensions)) throw new Error('bad source_extensions'); next.exts = strings(j.source_extensions).map((e) => e.toLowerCase()); }
+      if ('max_classify_bytes' in j) { if (!Number.isInteger(j.max_classify_bytes) || j.max_classify_bytes < 0) throw new Error('bad max_classify_bytes'); next.maxBytes = j.max_classify_bytes; }
+      next.table = buildCommentTable(j);
+      Object.assign(L, next);
       source = 'file';
-    } catch { sourceLimit = DEFAULT_SOURCE_LIMIT; totalLimit = DEFAULT_TOTAL_LIMIT; exclude = [...DEFAULT_EXCLUDE]; nonSource = [...DEFAULT_NON_SOURCE]; source = 'unreadable'; }
+    } catch { source = 'unreadable'; }
   }
+  // The repository's own file, from the base commit.
   let override = null;
+  const org = { sourceLimit: L.sourceLimit, totalLimit: L.totalLimit, filesLimit: L.filesLimit, ageDays: L.ageDays };
+  const notes = [];
+  let extra = [];
   try {
     let text = null;
     if (base) text = readFromRef(cwd, base, REPO_POLICY);
@@ -426,16 +681,104 @@ export function loadLimits(cwd, scriptDir = dirname(fileURLToPath(import.meta.ur
     if (text !== null) {
       const r = JSON.parse(text);
       if (r === null || typeof r !== 'object' || Array.isArray(r)) throw new Error('not an object');
-      for (const k of ['max_source_lines', 'max_changed_lines']) if (k in r && !(Number.isInteger(r[k]) && r[k] > 0)) throw new Error(`bad ${k}`);
-      if ('extra_exclude' in r && !Array.isArray(r.extra_exclude)) throw new Error('bad extra_exclude');
-      const tighten = (cur, v) => (v === undefined ? cur : cur === null || v < cur ? v : cur);
-      sourceLimit = tighten(sourceLimit, r.max_source_lines);
-      totalLimit = tighten(totalLimit, r.max_changed_lines);
-      exclude = [...exclude, ...strings(r.extra_exclude)];
+      for (const [k, v] of Object.entries(r)) {
+        if (k.startsWith('_') || IGNORED_KEYS.includes(k)) continue;
+        const kind = CONFIG_TYPES[k];
+        if (!kind || typeof v === 'boolean' || !typeOk(kind, v)) throw new Error(`bad ${k.slice(0, 40)}`);
+        if (k === 'coverage_floor' && v !== null && !(v >= 0 && v <= 100)) throw new Error('bad coverage_floor');
+        if (k === 'extra_exclude' && !v.every((g) => typeof g === 'string' && g)) throw new Error('bad extra_exclude');
+      }
+      const target = { max_source_lines: 'sourceLimit', max_changed_lines: 'totalLimit', max_changed_files: 'filesLimit', max_branch_age_days: 'ageDays' };
+      for (const k of TIGHTEN_ONLY) {
+        const v = r[k];
+        if (v === undefined) continue;
+        const cur = L[target[k]];
+        if (!(v > 0)) notes.push(`${k} is not above 0; ignored`);
+        else if (cur !== null && v > cur) notes.push(`${k} above the org limit; the org value applies`);
+        else L[target[k]] = v;
+      }
+      extra = strings(r.extra_exclude);
       override = 'applied';
     }
-  } catch { override = 'unreadable'; }
-  return { sourceLimit, totalLimit, exclude: exclude.map(globToRe), nonSource: nonSource.map(globToRe), source, override };
+  } catch { override = 'unreadable'; extra = []; Object.assign(L, org); }
+  return {
+    sourceLimit: L.sourceLimit, totalLimit: L.totalLimit, filesLimit: L.filesLimit, ageDays: L.ageDays,
+    exclude: L.exclude.map(globToRe), extraExclude: extra.map(globToRe),
+    groups: Object.entries(L.nonSource).map(([name, globs]) => ({ name, code: L.codeGroups.includes(name), res: globs.map(globToRe) })),
+    exts: L.exts, maxBytes: L.maxBytes, table: L.table, source, override, notes,
+  };
+}
+
+const HUNK = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/;
+const DIFF_FLAGS = ['--no-color', '--text', '--no-textconv', '--no-ext-diff'];
+/** (old start, old count, new start, new count) of every hunk of one file, from a zero-context text diff of the merge base against the working tree. */
+function hunksOf(top, mb, oldPath, path, ignoreSpace) {
+  const specs = oldPath === path ? [path] : [oldPath, path];
+  const out = git(top, '--literal-pathspecs', 'diff', ...DIFF_FLAGS, '-U0', ...(ignoreSpace ? ['-w'] : []), '-M', mb, '--', ...specs).stdout;
+  const found = [];
+  for (const ln of out.split('\n')) {
+    const m = HUNK.exec(ln);
+    if (m) found.push([Number(m[1]), m[2] === undefined ? 1 : Number(m[2]), Number(m[3]), m[4] === undefined ? 1 : Number(m[4])]);
+  }
+  return found;
+}
+
+/** The size picture of the work in progress: the merge base against the working tree, plus untracked files. */
+export function measureSize(cwd, base, lim) {
+  const top = git(cwd, 'rev-parse', '--show-toplevel').stdout.trim() || cwd;
+  const mb = mergeBase(top, base);
+  const isCode = (p) => lim.exts.some((e) => p.toLowerCase().endsWith(e));
+  const isExcluded = (p) => excluded(p, lim.exclude) || (!isCode(p) && excluded(p, lim.extraExclude));
+  const nonSource = (p) => { const code = isCode(p); return lim.groups.some((g) => (g.code || !code) && excluded(p, g.res)); };
+  const readHead = (p) => { try { return readFileSync(join(top, p)); } catch { return null; } };
+  const readBase = (p) => gitBytes(top, ['show', `${mb}:${p}`]);
+  const rows = [];   // { path, old, n, dash, fresh }
+  const parts = git(top, 'diff', ...DIFF_FLAGS, '--numstat', '-z', '-M', mb, '--').stdout.split('\0');
+  for (let i = 0; i < parts.length && parts[i];) {
+    const m = /^([^\t]*)\t([^\t]*)\t(.*)$/s.exec(parts[i]);
+    if (!m) { i++; continue; }
+    let path = m[3], old = m[3];
+    if (path === '') { old = parts[i + 1]; path = parts[i + 2]; i += 3; } else i++;
+    const dash = m[1] === '-' || m[2] === '-';
+    rows.push({ path, old, n: dash ? 0 : Number(m[1]) + Number(m[2]), dash, fresh: false });
+  }
+  for (const f of git(top, 'ls-files', '--others', '--exclude-standard', '-z').stdout.split('\0').filter(Boolean)) {
+    const buf = readHead(f);
+    if (buf === null) continue;
+    const n = buf.length === 0 ? 0 : buf.toString('utf8').split('\n').length - (buf[buf.length - 1] === 10 ? 1 : 0);
+    rows.push({ path: f, old: f, n, dash: false, fresh: true, binary: buf.subarray(0, BINARY_SNIFF_BYTES).includes(0) });
+  }
+  const kept = [], binary = new Set();
+  for (const row of rows) {
+    if (isExcluded(row.path)) continue;
+    if (row.dash) {
+      // Text that a -diff attribute hides still counts; only a NUL byte near the start makes a file binary.
+      const sides = [readHead(row.path), row.old ? readBase(row.old) : null];
+      if (sides.some((b) => b && b.subarray(0, BINARY_SNIFF_BYTES).includes(0))) { row.n = 0; binary.add(row.path); }
+      else row.n = hunksOf(top, mb, row.old, row.path, false).reduce((s, h) => s + h[1] + h[3], 0);
+    } else if (row.binary) { row.n = 0; binary.add(row.path); }
+    kept.push(row);
+  }
+  const total = kept.reduce((s, r) => s + r.n, 0);
+  const counts = { source: 0, comment: 0, blank: 0 };
+  for (const row of kept) {
+    if (binary.has(row.path) || isTest(row.path) || nonSource(row.path)) continue;
+    const ext = (/\.[^./]*$/.exec(row.path) || [''])[0].toLowerCase();
+    const spec = lim.table.get(ext) || null;
+    let added, removed;
+    if (row.fresh) { added = Array.from({ length: row.n }, (_, i) => i + 1); removed = []; }
+    else {
+      const found = hunksOf(top, mb, row.old, row.path, true);
+      added = found.flatMap(([, , c, d]) => Array.from({ length: d }, (_, i) => c + i));
+      removed = found.flatMap(([a, b]) => Array.from({ length: b }, (_, i) => a + i));
+    }
+    for (const [lines, getBuf] of [[added, () => readHead(row.path)], [removed, () => readBase(row.old)]]) {
+      if (!lines.length) continue;
+      const kinds = kindsOf(getBuf(), spec, lim.maxBytes);
+      for (const ln of lines) counts[kinds && ln > 0 && ln <= kinds.length ? kinds[ln - 1] : 'source']++;
+    }
+  }
+  return { total, source: counts.source, comment: counts.comment, blank: counts.blank, files: kept.length };
 }
 
 export function sizeAlarm(cwd, baseArg, env = process.env) {
@@ -443,39 +786,20 @@ export function sizeAlarm(cwd, baseArg, env = process.env) {
     if (!isRepo(cwd)) return 'size-alarm: skipped (not a git repository)';
     const base = resolveBase(cwd, baseArg, env);
     const lim = loadLimits(cwd, undefined, base);
-    const mb = mergeBase(cwd, base);
-    // Source lines are those of files no non_source glob matches (an unknown file counts as source); the total is every
-    // line outside `exclude`.
-    let source = 0, total = 0;
-    const add = (path, n) => {
-      if (excluded(path, lim.exclude)) return;
-      total += n;
-      if (!excluded(path, lim.nonSource)) source += n;
-    };
-    for (const line of git(cwd, 'diff', '--numstat', '--no-renames', mb, '--').stdout.split('\n')) {
-      const m = /^(\d+)\t(\d+)\t(.+)$/.exec(line);
-      if (m) add(m[3], Number(m[1]) + Number(m[2]));
-    }
-    for (const f of git(cwd, 'ls-files', '--others', '--exclude-standard', '-z').stdout.split('\0').filter(Boolean)) {
-      if (excluded(f, lim.exclude)) continue;
-      try {
-        const p = join(cwd, f);
-        if (statSync(p).size > 2 * 1024 * 1024) continue;
-        const buf = readFileSync(p);
-        if (buf.includes(0)) continue;
-        add(f, buf.toString('utf8').split('\n').length - (buf.length && buf[buf.length - 1] === 10 ? 1 : 0));
-      } catch { /* unreadable file: not counted */ }
-    }
-    const notes = [lim.source === 'unreadable' ? 'limits.json unreadable; default limits' : '', lim.override === 'unreadable' ? `${REPO_POLICY} unreadable; ignored` : '', base ? '' : 'no base ref; uncommitted work only'].filter(Boolean);
+    const { total, source, comment, blank, files } = measureSize(cwd, base, lim);
+    const notes = [lim.source === 'unreadable' ? 'limits.json unreadable; default limits' : '', lim.override === 'unreadable' ? `${REPO_POLICY} unreadable; ignored` : '', ...lim.notes, base ? '' : 'no base ref; uncommitted work only'].filter(Boolean);
     const note = notes.length ? ` (${notes.join('; ')})` : '';
-    if (lim.sourceLimit === null && lim.totalLimit === null) return `size-alarm: no limit configured, ${source} source lines, ${total} total changed lines${note}`;
+    const skipped = comment + blank ? `; ${comment} comment and ${blank} blank lines not counted` : '';
     const pct = (n, l) => Math.round((n / l) * 100);
     const src = lim.sourceLimit === null ? `${source} source lines (no source limit)` : `${source}/${lim.sourceLimit} source lines (${pct(source, lim.sourceLimit)}%)`;
     const tot = lim.totalLimit === null ? `${total} total (no total limit)` : `${total}/${lim.totalLimit} total (${pct(total, lim.totalLimit)}%)`;
-    const pairs = [[source, lim.sourceLimit], [total, lim.totalLimit]].filter(([, l]) => l !== null);
-    if (pairs.some(([n, l]) => n > l)) return `size-alarm: OVER ${src}, ${tot} - split the pull request${note}`;
-    if (pairs.some(([n, l]) => n >= l * WARN_RATIO)) return `size-alarm: WARN ${src}, ${tot} - commit and open a pull request soon${note}`;
-    return `size-alarm: ok ${src}, ${tot}${note}`;
+    const fil = lim.filesLimit === null ? '' : `, ${files}/${lim.filesLimit} files`;
+    const pairs = [[source, lim.sourceLimit], [total, lim.totalLimit], [files, lim.filesLimit]].filter(([, l]) => l !== null);
+    const body = `${src}, ${tot}${fil}`;
+    if (!pairs.length) return `size-alarm: no limit configured, ${source} source lines, ${total} total changed lines${skipped}${note}`;
+    if (pairs.some(([n, l]) => n > l)) return `size-alarm: OVER ${body} - split the pull request${skipped}${note}`;
+    if (pairs.some(([n, l]) => n >= l * WARN_RATIO)) return `size-alarm: WARN ${body} - commit and open a pull request soon${skipped}${note}`;
+    return `size-alarm: ok ${body}${skipped}${note}`;
   } catch (e) {
     return `size-alarm: skipped (${String(e.message || e).split('\n')[0].slice(0, 80)})`;
   }
@@ -536,17 +860,24 @@ function preflightReport(cwd, baseArg, env) {
       if (probe(cwd, [process.platform === 'win32' ? 'npm.cmd' : 'npm'])) {
         ok.push('npm');
         const has = (n) => typeof (pkg.scripts || {})[n] === 'string';
-        const absent = ['format:check', 'lint', 'typecheck', 'test', 'test:coverage'].filter((n) => !has(n));
+        const absent = ['format:check', 'lint', 'lint:typed', 'typecheck', 'knip', 'test', 'test:coverage'].filter((n) => !has(n));
         if (absent.length) out.push(`MISSING typescript package.json scripts: ${absent.join(', ')}`);
         if (!has('test:mutation:diff')) optional.push('typescript script "test:mutation:diff"');
       } else out.push(`MISSING typescript npm: ${HINT.npm}`);
     } else if (lang === 'python') {
       for (const t of ['ruff', 'mypy', 'pytest']) { if (pyTool(cwd, t)) ok.push(t); else out.push(`MISSING python ${t}: ${HINT[t]}`); }
       if (!pyTool(cwd, 'mutmut')) optional.push(`python mutmut (${HINT.mutmut})`);
+      const P = loadLang(dirname(fileURLToPath(import.meta.url)), 'python');
+      if (P.error && !P.error.startsWith('not found')) out.push(`MISSING python ${P.file} ${P.error}`);
+    } else if (lang === 'go') {
+      if (probe(cwd, ['go'])) ok.push('go'); else out.push(`MISSING go go: ${HINT.go}`);
+      if (probe(cwd, ['golangci-lint'])) ok.push('golangci-lint'); else out.push(`MISSING go golangci-lint: ${HINT['golangci-lint']}`);
+      const G = loadLang(dirname(fileURLToPath(import.meta.url)), 'go');
+      if (G.error) out.push(`MISSING go ${G.file} ${G.error}`);
     } else if (!probe(cwd, ['cargo'])) out.push(`MISSING rust cargo: ${HINT.cargo}`);
     else {
       ok.push('cargo');
-      const R = loadRust(dirname(fileURLToPath(import.meta.url)));
+      const R = loadLang(dirname(fileURLToPath(import.meta.url)), 'rust');
       if (R.error) out.push(`MISSING rust standards/rust/commands.toml ${R.error}`);
       for (const t of ['fmt', 'clippy', 'nextest', 'deny']) { if (probe(cwd, ['cargo', t])) ok.push(t); else out.push(`MISSING rust cargo ${t}: ${HINT[`cargo ${t}`]}`); }
       if (!probe(cwd, ['cargo', 'mutants'])) optional.push(`rust cargo mutants (${HINT['cargo mutants']})`);
@@ -575,6 +906,7 @@ modes (default: everything except mutation)
   --fast        format + lint on staged files; untyped lint tier only   (pre-commit)
   --full        format, lint (typed rules too), typecheck, test          (pre-push)
   (default)     --full plus knip (TypeScript) and deps (Rust); coverage runs the suite once instead of test   (CI)
+  --only STEPS  run just these steps (comma-separated; STEPS or lint:typed), whatever the mode
   --mutation    also run the diff-scoped mutation step (opt-in, advisory unless quality.json says otherwise)
   --preflight   branch fresh? tools present? quality.json and limits; always exits 0
   --size-alarm  one line: running diff against the PR size limit; always exits 0
@@ -591,7 +923,7 @@ options
 exit: 0 pass, 1 check failed or ratchet broken, 2 usage error, invalid .github/quality.json, or (--enforce) an unverifiable ratchet`;
 
 function parseArgs(argv) {
-  const o = { mode: null, mutation: false, json: false, advisory: false, enforce: false, base: '', summaryFile: '', preflight: false, sizeAlarm: false, help: false };
+  const o = { mode: null, mutation: false, json: false, advisory: false, enforce: false, base: '', summaryFile: '', preflight: false, sizeAlarm: false, help: false, only: null };
   const bad = [];
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
@@ -603,6 +935,15 @@ function parseArgs(argv) {
     else if (a === '--preflight') o.preflight = true;
     else if (a === '--size-alarm') o.sizeAlarm = true;
     else if (a === '--help' || a === '-h') o.help = true;
+    else if (a === '--only') {
+      if (!argv[i + 1]) bad.push('--only needs a value');
+      else {
+        const list = argv[++i].split(',').map((x) => x.trim()).filter(Boolean);
+        const unknown = list.filter((x) => !STEPS.includes(x) && x !== 'lint:typed');
+        if (!list.length || unknown.length) bad.push(`--only: unknown step ${unknown.map((x) => x.slice(0, 30)).join(', ') || '(empty)'} (steps: ${[...STEPS, 'lint:typed'].join(', ')})`);
+        else o.only = list;
+      }
+    }
     else if (a === '--base' || a === '--summary-file') { if (!argv[i + 1]) bad.push(`${a} needs a value`); else o[a === '--base' ? 'base' : 'summaryFile'] = argv[++i]; }
     else bad.push(`unknown option ${a}`);
   }
@@ -610,6 +951,11 @@ function parseArgs(argv) {
 }
 
 export function main(argv, cwd = process.cwd(), env = process.env) {
+  const cleanups = [];
+  try { return mainRun(argv, cwd, env, cleanups); } finally { for (const d of cleanups) { try { rmSync(d, { recursive: true, force: true }); } catch { /* best effort */ } } }
+}
+
+function mainRun(argv, cwd, env, cleanups) {
   const { o, bad } = parseArgs(argv);
   if (bad.length) { console.error(`check: ${bad.join('; ')}\n\n${HELP}`); return 2; }
   if (o.help) { console.log(HELP); return 0; }
@@ -643,7 +989,7 @@ export function main(argv, cwd = process.cwd(), env = process.env) {
   const ratcheted = baseRaw ? ratchet(baseRaw, cfgFile.raw) : { violations: [], effective: withDefaults(cfgFile.raw) };
   const cfg = ratcheted.effective;
 
-  const stepsWanted = [...MODES[mode], ...(o.mutation ? ['mutation'] : [])];
+  const stepsWanted = o.only ? [...o.only] : [...MODES[mode], ...(o.mutation ? ['mutation'] : [])];
   const langs = detectLanguages(cwd);
   const rows = [];
   const toStderr = o.json;
@@ -658,12 +1004,16 @@ export function main(argv, cwd = process.cwd(), env = process.env) {
   if (cfg.floors.coverage_lines !== undefined) extra.QUALITY_COVERAGE_LINES = String(cfg.floors.coverage_lines);
   if (cfg.floors.mutation_score_min !== undefined) extra.QUALITY_MUTATION_SCORE_MIN = String(cfg.floors.mutation_score_min);
   if (o.mutation && mb) {
-    changedFile = join(mkdtempSync(join(tmpdir(), 'check-changed-')), 'changed-files.txt');
+    const dir = mkdtempSync(join(tmpdir(), 'check-changed-'));
+    cleanups.push(dir);
+    changedFile = join(dir, 'changed-files.txt');
     writeFileSync(changedFile, changedSince(cwd, mb).join('\n') + '\n');
     extra.QUALITY_BASE_REF = base;
     extra.QUALITY_CHANGED_FILES_FILE = changedFile;
   }
-  const env2 = childEnv(env, extra);
+  const refusedEnv = [];
+  const env2 = childEnv(env, extra, refusedEnv);
+  for (const k of new Set(refusedEnv)) say(`note: CHECK_PASS_ENV names ${k.slice(0, 60)}, which looks like a secret: it is not passed to the commands`);
 
   // A floor only counts where something enforces it. check.mjs enforces coverage_lines for
   // Python (pytest --cov-fail-under) and nothing else; the rest reach the repository's script as
@@ -676,70 +1026,73 @@ export function main(argv, cwd = process.cwd(), env = process.env) {
   };
 
   const scriptDir = dirname(fileURLToPath(import.meta.url));
-  const rust = langs.includes('rust') ? loadRust(scriptDir) : null;
   const wantsCoverage = stepsWanted.includes('coverage') && !cfg.skip.includes('coverage');
-  const delegated = new Set();   // languages whose test step is run by their coverage step
+  const delegated = new Map();   // languages whose test step is run by their coverage step
 
   for (const lang of langs) {
     let pkg = {};
     if (lang === 'typescript') { try { pkg = JSON.parse(readFileSync(join(cwd, 'package.json'), 'utf8')); } catch { pkg = {}; } }
-    const ctx = { cwd, pkg, cfg, scope, scopeName, base, mb, mode, rust };
+    const ctx = { cwd, pkg, cfg, scope, scopeName, base, mb, mode, env: env2, cleanups, toml: LANG_DIR[lang] ? loadLang(scriptDir, lang) : null };
     for (const step of stepsWanted) {
-      if (ONLY[step] && ONLY[step] !== lang) continue;
+      if (ONLY[step] && !ONLY[step].includes(lang)) continue;
       const row = { language: lang, step, status: 'skip', detail: '' };
       rows.push(row);
-      if (cfg.skip.includes(step)) { row.detail = 'skipped in quality.json'; continue; }
+      if (step === 'lint:typed' && mode === 'fast' && !o.only) {
+        rows.pop();
+        if (typeof (pkg.scripts || {})['lint:typed'] === 'string') { row.detail = 'typed ESLint rules run in --full and CI, not at commit'; rows.push(row); }
+        continue;
+      }
+      if (cfg.skip.includes(stepKey(step))) { row.detail = 'skipped in quality.json'; continue; }
       if (step === 'mutation' && !mb) { row.status = 'missing'; row.detail = 'no base ref to scope the mutation run against (use --base)'; continue; }
       if (step === 'mutation' && !changedSince(cwd, mb).length && lang !== 'rust') { row.detail = 'no changes against base'; continue; }
       // The coverage step runs the suite itself, so with it in the run the test step must not run it a second time.
       if (step === 'test' && wantsCoverage && (lang === 'typescript' || lang === 'python') && plan(lang, 'coverage', ctx).cmd) {
+        row.status = 'delegated'; row.delegated_to = 'coverage';
         row.detail = `run by the coverage step (${lang === 'typescript' ? 'test:coverage' : 'pytest --cov'}); the suite runs once`;
-        delegated.add(lang);
+        delegated.set(lang, row);
         continue;
       }
       const p = plan(lang, step, ctx);
       if (!p.cmd && !p.shell) { row.status = p.status; row.detail = p.detail || ''; if (p.status === 'na') floorNote(lang, step); continue; }
       let r;
       if (p.shell) {
-        // sh -c runs only the repo-owned command strings from standards/rust/commands.toml (see plan).
+        // sh -c runs only the repo-owned command strings from standards/<language>/commands.toml next to this file (see tomlPlan).
         const shellEnv = { ...env2, ...p.env };
         r = { status: 'pass', ms: 0 };
         for (const c of p.shell) {
           const one = runCmd(['sh', '-c', c.text], cwd, shellEnv, toStderr, c.text);
           r = { ...one, ms: r.ms + one.ms };
-          if (one.status !== 'pass') { r.detail = `${c.key}: ${one.detail}`; break; }
+          if (one.status !== 'pass') { r.detail = `${c.key}: ${one.detail}`; if (one.detail === 'exit 127') { r.status = 'missing'; r.detail = `${c.key}: command not found (exit 127)`; } break; }
         }
       } else r = runCmd(p.cmd, cwd, env2, toStderr);
       Object.assign(row, r);
       if (p.skipOnExit3 && row.status === 'fail' && row.detail === 'exit 3') { row.status = 'skip'; row.detail = 'no changed source file to mutate'; }
+      // A ratchet fails the run only on a count rise (its exit 1). Any other failure (exit 2: no baseline, bad input) is a
+      // loud warning: the baseline is created once, with --init, in a reviewed commit.
+      if (p.ratchet && row.status === 'fail' && row.detail !== `${p.shell[0].key}: exit 1`) {
+        row.status = 'warn'; row.detail += ' (not a count rise: the baseline is created once with --init in a reviewed commit)';
+      }
       if (p.note) row.detail = `${row.detail ? `${row.detail}; ` : ''}${p.note}`;
       // When coverage ran the suite for the test step, its failure is a failure of the tests: it is advisory only if `test` is.
-      const counted = step === 'coverage' && delegated.has(lang) ? 'test' : step;
+      const counted = step === 'coverage' && delegated.has(lang) ? 'test' : stepKey(step);
       if (counted !== step && row.status === 'fail') row.detail += ' (the suite ran here: counted as the test step)';
       if (row.status === 'fail' && cfg.advisory.includes(counted)) { row.status = 'warn'; row.detail += ' (advisory step)'; }
-      if (row.status !== 'missing') floorNote(lang, step);
-
-      // The typed ESLint rules (type information, slow) are their own row: with the full run and CI, not at commit.
-      if (lang === 'typescript' && step === 'lint') {
-        const typed = { language: lang, step: 'lint:typed', status: 'skip', detail: '' };
-        const has = typeof (pkg.scripts || {})['lint:typed'] === 'string';
-        if (mode === 'fast') { if (has) { typed.detail = 'typed ESLint rules run in --full and CI, not at commit'; rows.push(typed); } }
-        else {
-          rows.push(typed);
-          if (!has) { typed.status = 'missing'; typed.detail = 'no "lint:typed" script in package.json: typed ESLint rules not run'; }
-          else {
-            Object.assign(typed, runCmd(['npm', 'run', '--silent', 'lint:typed'], cwd, env2, toStderr));
-            if (typed.status === 'fail' && cfg.advisory.includes('lint')) { typed.status = 'warn'; typed.detail += ' (advisory step)'; }
-          }
-        }
+      if (step === 'coverage' && delegated.has(lang)) {
+        // The test row mirrors the run that executed the suite, so a JSON reader sees the suite's result, not "skip".
+        const t = delegated.get(lang);
+        t.status = row.status === 'skip' || row.status === 'missing' ? 'delegated' : row.status;
+        t.detail = `run by the coverage step; ${row.status === 'pass' ? 'passed' : row.status === 'missing' ? 'the coverage step could not run' : row.status}${row.detail ? ` (${row.detail})` : ''}`;
       }
+      if (row.status !== 'missing') floorNote(lang, step);
     }
   }
 
   // ---- summary
-  const label = { pass: 'PASS', fail: 'FAIL', warn: 'WARN', missing: 'MISSING', skip: 'SKIP', na: 'N/A' };
+  const label = { delegated: 'DELEGATED', pass: 'PASS', fail: 'FAIL', warn: 'WARN', missing: 'MISSING', skip: 'SKIP', na: 'N/A' };
   const failing = rows.filter((r) => r.status === 'fail' || (r.status === 'missing' && cfg.strict_missing));
   const problems = [...ratcheted.violations];
+  // Fail closed in one direction only: a head file that asks for strict_missing is believed when the base cannot be read.
+  if (unverified && cfgFile.raw && cfgFile.raw.strict_missing === true) problems.push(`strict_missing: the ratchet could not be verified (${unverified})`);
   if (!langs.length) { say('check: no supported language found (looked for package.json, pyproject.toml/setup.py/setup.cfg/requirements.txt, Cargo.toml)'); if (cfg.strict_missing) problems.push('strict_missing: no language found'); }
   say('');
   say(`check (${mode}${o.mutation ? ' + mutation' : ''}) base: ${base || 'none'}`);

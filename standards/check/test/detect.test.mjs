@@ -16,7 +16,7 @@ test('typescript repo: runs the npm scripts in order, the suite once (coverage r
     'npm run --silent', 'npm run --silent', 'npm run --silent', 'npm run --silent',
   ]);
   assert.deepEqual(npm.map((c) => c.split(' ')[3]), ['format:check', 'lint', 'typecheck', 'test:coverage']);
-  assert.match(r.out, /SKIP.*typescript.*test.*test:coverage/);
+  assert.match(r.out, /PASS\s+typescript\s+test\s+run by the coverage step.*passed/);
   assert.match(r.out, /PASS/);
 });
 

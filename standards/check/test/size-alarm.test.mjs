@@ -2,6 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { readFileSync } from 'node:fs';
 import { makeRepo, makeTools, run, git, write, realLimits, installCheck } from './helpers.mjs';
 
 const check = await import(join(dirname(fileURLToPath(import.meta.url)), '..', 'check.mjs'));
@@ -22,16 +23,24 @@ const real = () => JSON.parse(realLimits().text);
 const limitsFile = (over = {}) => JSON.stringify({ ...real(), max_changed_lines: 2000, max_source_lines: 400, ...over });
 const withLimits = (over) => ({ 'standards/pr-policy/limits.json': limitsFile(over) });
 
-test('the built-in defaults equal the org limits file when that file can be read', (t) => {
-  const { real: text } = realLimits();
-  if (text === null) return;   // owned by another branch and not reachable from this checkout
-  const j = JSON.parse(text);
+test('the built-in defaults equal the org limits file (the branch, else the committed copy: it is always readable)', () => {
+  const j = JSON.parse(realLimits().text);
   assert.deepEqual([...check.DEFAULT_EXCLUDE].sort(), Object.values(j.exclude).flat().sort());
-  if (!('max_source_lines' in j)) return t.skip('the reachable limits.json predates the source/total split');
   assert.equal(SRC, j.max_source_lines);
   assert.equal(TOTAL, j.max_changed_lines);
   assert.equal(j.target_source_lines, 300, 'the target keys are documented only');
-  assert.deepEqual([...check.DEFAULT_NON_SOURCE].sort(), Object.values(j.non_source).flat().sort());
+  assert.deepEqual(check.DEFAULT_NON_SOURCE, j.non_source);
+  assert.deepEqual(check.DEFAULT_NON_SOURCE_CODE_GROUPS, j.non_source_code_groups);
+  assert.deepEqual(check.DEFAULT_SOURCE_EXTENSIONS, j.source_extensions);
+  assert.equal(check.DEFAULT_MAX_CLASSIFY, j.max_classify_bytes);
+  assert.equal(check.DEFAULT_MAX_FILES, j.max_changed_files);
+  assert.equal(check.DEFAULT_MAX_AGE_DAYS, j.max_branch_age_days);
+});
+
+test('the committed limits.json copy equals the real file when the real one is reachable', () => {
+  const { real: text } = realLimits();
+  if (text === null) return assert.ok(realLimits().text, 'the committed copy is there');
+  assert.deepEqual(JSON.parse(text), JSON.parse(readFileSync(join(dirname(fileURLToPath(import.meta.url)), 'fixtures', 'limits.json'), 'utf8')));
 });
 
 test('the real limits file has the shape loadLimits reads: an exclude object and a number or null limit', () => {
@@ -106,7 +115,7 @@ test('a file matching a non_source glob counts to the total only, one per group 
   const dir = topic(withLimits());
   const groups = Object.keys(real().non_source);
   assert.deepEqual(groups.sort(), ['docs', 'fixtures', 'generated', 'lockfiles', 'snapshots', 'tests']);
-  write(dir, 'tests/t.ts', lines(5)); write(dir, 'fixtures/f.ts', lines(5)); write(dir, 'a.snapshot', lines(5));
+  write(dir, 'tests/t.ts', lines(5)); write(dir, 'fixtures/f.json', lines(5)); write(dir, 'a.snapshot', lines(5));
   write(dir, 'NOTES.md', lines(5)); write(dir, 'api.gen.ts', lines(5)); write(dir, 'src/real.ts', lines(7)); commit(dir);
   assert.match(sa(dir).all, /ok 7\/400 source lines.*32\/2000 total/);
 });

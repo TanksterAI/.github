@@ -207,12 +207,12 @@ function pyMutationRepo(files = {}) {
   return dir;
 }
 
-test('python mutation goes through the repository\'s mutmut-diff.py wrapper, scoped to the base, when it exists', () => {
+test('python mutation goes through the mutmut-diff.py wrapper (the base commit\'s copy), scoped to the base, when it exists', () => {
   const dir = pyMutationRepo({ 'scripts/mutmut-diff.py': '# wrapper' });
   const t = makeTools(ALL);
   const r = run(dir, ['--mutation', '--base', 'main'], { bin: t.bin });
   assert.equal(r.code, 0, r.all);
-  assert.match(t.calls().join('\n'), /python3 scripts\/mutmut-diff\.py --base main --run/);
+  assert.match(t.calls().join('\n'), /python3 \S*check-wrapper-\S*mutmut-diff\.py --base main --run/);
   assert.doesNotMatch(r.out, /unscoped/);
 });
 

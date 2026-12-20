@@ -48,7 +48,7 @@ test('the default run is the check:full script: adds knip and coverage, and the 
   const r = run(dir, [], { bin: t.bin });
   assert.equal(r.code, 0, r.all);
   assert.deepEqual(names(t), ['format:check', 'lint', 'typecheck', 'knip', 'test:coverage']);
-  assert.match(r.out, /SKIP\s+typescript\s+test\s+.*test:coverage/);
+  assert.match(r.out, /PASS\s+typescript\s+test\s+run by the coverage step/);
 });
 
 test('the default run with --mutation ends with the diff mutation, as check:full does', () => {

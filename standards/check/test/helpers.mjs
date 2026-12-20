@@ -60,8 +60,13 @@ exit 0
   return { bin, calls };
 }
 
+// A copy of check.mjs with no standards/<language> or pr-policy files next to it, so a test does not change when
+// those branches merge and put real siblings beside the script. Tests that want siblings pass `script: installCheck(...)`.
+let bare = null;
+const bareCheck = () => (bare ??= installCheck({ commands: null, versions: null }));
+
 /** Run check.mjs in `cwd`. PATH is the shim dir plus the system dirs (git lives there). */
-export function run(cwd, args = [], { bin, env = {}, script = CHECK } = {}) {
+export function run(cwd, args = [], { bin, env = {}, script = bareCheck() } = {}) {
   const r = spawnSync(process.execPath, [script, ...args], {
     cwd,
     encoding: 'utf8',
@@ -81,7 +86,7 @@ export const exists = existsSync;
  * being checked: that copy can be a pull request's own). So a Rust test installs a copy of check.mjs
  * into a throw-away standards/ tree that holds the given commands.toml and versions.toml, and runs that.
  */
-export function installCheck({ commands = realRust().commands.text, versions = realRust().versions.text, limits = null } = {}) {
+export function installCheck({ commands = realRust().commands.text, versions = realRust().versions.text, limits = null, python = null, go = null } = {}) {
   const root = mkdtempSync(join(tmpdir(), 'check-install-'));
   mkdirSync(join(root, 'standards/check'), { recursive: true });
   mkdirSync(join(root, 'standards/rust'), { recursive: true });
@@ -89,6 +94,12 @@ export function installCheck({ commands = realRust().commands.text, versions = r
   writeFileSync(script, readFileSync(CHECK, 'utf8'));
   if (commands !== null) writeFileSync(join(root, 'standards/rust/commands.toml'), commands);
   if (versions !== null) writeFileSync(join(root, 'standards/rust/versions.toml'), versions);
+  for (const [lang, v] of [['python', python], ['go', go]]) {
+    if (!v) continue;
+    mkdirSync(join(root, `standards/${lang}`), { recursive: true });
+    if (v.commands != null) writeFileSync(join(root, `standards/${lang}/commands.toml`), v.commands);
+    if (v.versions != null) writeFileSync(join(root, `standards/${lang}/versions.toml`), v.versions);
+  }
   if (limits !== null) { mkdirSync(join(root, 'standards/pr-policy'), { recursive: true }); writeFileSync(join(root, 'standards/pr-policy/limits.json'), limits); }
   return script;
 }
@@ -113,7 +124,10 @@ function realOrFixture(treePath, ref, gitPath, fixture) {
 export const realLimits = () => realOrFixture('standards/pr-policy/limits.json', 'standards/trunk-xp', 'standards/pr-policy/limits.json', 'limits.json');
 export const realSeed = () => realOrFixture('standards/template/common/quality.json', 'standards/sync-and-template', 'standards/template/common/quality.json', 'seed-quality.json');
 
-export const realRust = () => ({
-  commands: realOrFixture('standards/rust/commands.toml', 'standards/rust', 'standards/rust/commands.toml', 'rust-commands.toml'),
-  versions: realOrFixture('standards/rust/versions.toml', 'standards/rust', 'standards/rust/versions.toml', 'rust-versions.toml'),
+const realLang = (lang, branch) => ({
+  commands: realOrFixture(`standards/${lang}/commands.toml`, branch, `standards/${lang}/commands.toml`, `${lang}-commands.toml`),
+  versions: realOrFixture(`standards/${lang}/versions.toml`, branch, `standards/${lang}/versions.toml`, `${lang}-versions.toml`),
 });
+export const realRust = () => realLang('rust', 'standards/lint-rust');
+export const realPython = () => realLang('python', 'standards/lint-python');
+export const realGo = () => realLang('go', 'standards/go');

@@ -24,3 +24,13 @@ mutation-diff = "d=\"$(mktemp -d)\" && trap 'rm -rf \"$d\"' EXIT && git diff --n
 mutation-shard = "cargo mutants --shard \"${SHARD:?set SHARD to K/N}\" --no-shuffle -j 2"
 # Always the three named checks: advisories are osv-scanner's job.
 deps = "cargo deny check licenses bans sources"
+# Comment, test-hygiene and error-swallowing rules clippy cannot express
+# (ast-grep). AST_GREP_CONFIG is the sgconfig.yml of the Rust rules; the sync
+# puts it at the default below.
+ast = "ast-grep scan --config ${AST_GREP_CONFIG:-.ast-grep/rust/sgconfig.yml} ."
+# Unsafe is allowed only in the files unsafe-allowlist.txt names, each with a
+# reason. Reads only the ast-grep findings of the unsafe rule.
+unsafe-allowlist = "ast-grep scan --config ${AST_GREP_CONFIG:-.ast-grep/rust/sgconfig.yml} --filter '^unsafe-code$' --json=compact . | python3 scripts/unsafe-allowlist.py unsafe-allowlist.txt"
+# WARN-level lints, counted per lint and never allowed to rise (see
+# ../lint/ratchet.py). Warnings are not denied here: the report is the point.
+ratchet = "cargo clippy ${CARGO_SCOPE---workspace --all-features} --all-targets --message-format json -- -W clippy::cognitive_complexity -W clippy::excessive_nesting -W clippy::too_many_lines | python3 scripts/ratchet.py --format clippy --level warning --baseline ratchet-baseline.json"

@@ -11,7 +11,8 @@ const check = await import(join(dirname(fileURLToPath(import.meta.url)), '..', '
 const ALL = ['npm', 'python3', 'python', 'cargo'];
 
 test('--preflight on a fresh branch: branch, base, tools, quality.json, limits', () => {
-  const dir = makeRepo({ 'package.json': TS_PKG, '.github/quality.json': { version: 1, floors: { coverage_lines: 75 } } });
+  const full = { ...TS_PKG, scripts: { ...TS_PKG.scripts, 'lint:typed': 'eslint typed', knip: 'knip' } };
+  const dir = makeRepo({ 'package.json': full, '.github/quality.json': { version: 1, floors: { coverage_lines: 75 } } });
   git(dir, 'checkout', '-q', '-b', 'feature/x');
   const r = run(dir, ['--preflight', '--base', 'main'], { bin: makeTools(ALL).bin });
   assert.equal(r.code, 0, r.all);
