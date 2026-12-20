@@ -15,14 +15,35 @@ repeats none of them: read the file. A repository tunes them in
 change, a coverage ratchet and a weak test-first signal; the script's docstring
 in `standards/pr-policy/pr_policy.py` defines each one.
 
-The size rule counts **hand-written source lines**. Tests, fixtures, snapshots,
-docs, generated files and lockfiles are listed under `non_source` in
-`limits.json` and do not count toward the source limit; anything the lists do
-not recognise counts as source. A separate ceiling bounds the total of
-everything else that is not excluded, so a huge test or docs change is still
-caught. The plan's smaller target is recorded as `target_` keys in
-`limits.json` and is never enforced. A repository may tighten any of these
-limits in its own file, never raise them.
+The size rule counts **hand-written source lines**:
+
+- Blank lines, whitespace-only changes (re-indenting, trailing spaces, a line
+  ending conversion) and comment-only lines do not count. A line of code with a
+  trailing comment does. Comment syntax per language is the `comment_syntax`
+  table in `limits.json`; a language it does not list has no comments, so every
+  non-blank line counts. A docstring is a string, so it counts. Anything the
+  script cannot read, decode or fit under the size cap in `limits.json` counts
+  as source: the rule fails conservative, never towards "comment".
+- Each changed line is looked up in the file as it is at the head (added lines)
+  or at the merge base (removed lines), so a changed line inside an unchanged
+  block comment is a comment and a line that opens or closes a block with code
+  on it is source.
+- Tests, snapshots, generated files and lockfiles are listed under `non_source`
+  in `limits.json` and never count toward the source limit. The groups for docs
+  and fixtures apply only to files that are not code, so a source file in a
+  directory called `fixtures` or `docs` still counts and still needs a test.
+  Which groups apply to code is `non_source_code_groups`.
+- A pure rename moves no lines and costs nothing, which is deliberate; a
+  rename with edits costs the edited lines. Deleting code costs the lines it
+  removes, because a large deletion is as hard to review as a large addition.
+- A separate ceiling bounds the total of everything else that is not excluded,
+  comments, blanks and docs included, so a huge comment or docs change is still
+  caught. A `-diff` or `binary` attribute in `.gitattributes` does not hide
+  text: only a file with a NUL byte near its start is treated as binary and
+  costs nothing.
+
+The plan's smaller target is recorded as `target_` keys in `limits.json` and is
+never enforced.
 
 ## Lanes: advisory until CI minutes return
 
@@ -46,11 +67,27 @@ python3 standards/pr-policy/pr_policy.py check --base origin/main --head HEAD --
 
 A repository tunes the numbers in `.github/pr-policy.json`. That file is read
 from the **base** commit, so a pull request cannot loosen the bar it is judged
-by, and lowering `coverage_floor` is itself a violation. A size or branch-age
-value above the org's is ignored with a note: a repository may only tighten.
+by. A repository may **only tighten**: a numeric limit above the org's is
+ignored with a note, and a limit must be a finite number greater than 0 (an
+error in the enforce lane, ignored with a note in advisory). A key that could
+switch a check off, or exempt an author, is read and ignored with a note; it
+never changes what is checked. Where the org sets no limit (the file-count
+limit), a repository may set one. `extra_exclude` only ever excludes files that
+are not code. A repository's `coverage_floor` can only raise the org's.
 
-The keys it accepts are the ones in `limits.json` (the script rejects unknown
-ones).
+The accepted keys are the `CONFIG_TYPES` table in
+`standards/pr-policy/pr_policy.py` (the script rejects unknown ones), not the
+keys of `limits.json`.
+
+The pull request's own copy of the file is held to the same rules: lowering
+`coverage_floor`, a floor that is not a number from 0 to 100, a floor above the
+measured coverage, an unknown key or a limit that is not finite and positive are
+violations, so a pull request cannot merge a file the checker would reject
+afterwards.
+
+`.github/pr-policy.json` belongs under CODEOWNERS, so a change to the bar needs
+the owner. That is an owner step in each repository, not something this script
+can do.
 
 ## The rules, and what enforces each
 
@@ -73,7 +110,7 @@ ones).
 From the standards research (19 Dec 2026). The org is on **Team**, so org
 rulesets work for public and private repos in the org. Personal repos are on
 Free: **private** ones get no rulesets and no branch protection at all, and a
-public repo gets rulesets only. Check the plan once with
+public repo gets both rulesets and protected branches. Check the plan once with
 `gh api orgs/TanksterAI --jq .plan.name`.
 
 **Can enforce, natively:**
