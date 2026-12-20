@@ -1,12 +1,18 @@
 import assert from 'node:assert/strict';
-import { cpSync, existsSync, mkdtempSync, readFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, relative } from 'node:path';
+import { dirname, join, relative } from 'node:path';
 import { test } from 'node:test';
-import { exec, fixtures, lint, ruleIds, scan, walk } from './helpers.mjs';
+import { astGrepCases } from './ast-grep-cases.mjs';
+import { exec, lint, ruleIds, scan, walk } from './helpers.mjs';
 
 const rules = ruleIds();
-const root = join(fixtures, 'ast-grep');
+// The fixtures are data in ast-grep-cases.mjs: write them out so the scan sees real files.
+const root = mkdtempSync(join(tmpdir(), 'ts-std-ast-grep-cases-'));
+for (const { path, text } of astGrepCases) {
+  mkdirSync(dirname(join(root, path)), { recursive: true });
+  writeFileSync(join(root, path), text);
+}
 
 /** One scratch copy of every fixture, outside any test directory, scanned once. */
 const scratch = mkdtempSync(join(tmpdir(), 'ts-std-ast-grep-'));
