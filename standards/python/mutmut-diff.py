@@ -224,7 +224,7 @@ def read_config(path: Path) -> tuple[list[str], list[str]]:
         return ["src"], []
     try:
         table = tomllib.loads(path.read_text(encoding="utf-8")).get("tool", {}).get("mutmut", {})
-    except (tomllib.TOMLDecodeError, UnicodeDecodeError) as exc:
+    except (tomllib.TOMLDecodeError, UnicodeDecodeError, OSError) as exc:
         print(f"mutmut-diff: cannot read {path}: {exc}", file=sys.stderr)
         raise SystemExit(EXIT_USAGE) from None
     return list(table.get("source_paths", ["src"])), list(table.get("do_not_mutate", []))
@@ -259,8 +259,14 @@ def exclusive(config: Path) -> Iterator[None]:
     try:
         yield
     finally:
-        with contextlib.suppress(FileNotFoundError):
+        try:
             lock.unlink()
+        except FileNotFoundError:
+            pass
+        except OSError as exc:
+            # The lock is kept when it cannot be removed, so the next run still refuses.
+            print(f"mutmut-diff: cannot remove the lock {lock}, which is kept: {exc}", file=sys.stderr)
+            raise SystemExit(EXIT_USAGE) from None
 
 
 def read_block(path: Path) -> str:
@@ -406,6 +412,15 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--run", action="store_true", help="write, mutmut run, report, restore")
     p.add_argument("--max-survivors", type=int, default=None, help="with --run: fail above N")
     args = p.parse_args(argv)
+
+    # A symlinked config would be replaced by the atomic write, leaving its target unchanged.
+    if (args.write or args.run or args.restore) and Path(args.config).is_symlink():
+        print(
+            f"mutmut-diff: {args.config} is a symlink: refusing to write through it; "
+            "use the regular file",
+            file=sys.stderr,
+        )
+        return EXIT_USAGE
 
     # mutmut reads only ./pyproject.toml, so a block written anywhere else would be ignored.
     if args.run and Path(args.config).resolve() != (Path.cwd() / "pyproject.toml").resolve():

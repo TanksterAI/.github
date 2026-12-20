@@ -43,11 +43,12 @@ also turns on a reentrancy guard. So 3.12 or newer is recommended for the
 mutation step, not required; the repo can run it on 3.11.
 
 If a `--run` is killed outright (SIGKILL, power loss), the `finally` that puts the
-block back never runs and the managed block stays filled in the working
-tree. Run `python scripts/mutmut-diff.py --restore` to empty it, and check
-`git diff pyproject.toml` before committing. The killed run also leaves its lock
-file, `pyproject.toml.mutmut-diff.lock`: check that no run is active, then delete
-it. Until then every write (`--write`, `--run`, `--restore`) refuses with exit 2.
+block back never runs and the managed block stays filled in the working tree. The
+killed run also leaves its lock file, `pyproject.toml.mutmut-diff.lock`, and every
+write (`--write`, `--run`, `--restore`) refuses with exit 2 while it exists. Recover
+in this order: check that no run is active, delete the lock file, run
+`python scripts/mutmut-diff.py --restore` to empty the block, then check
+`git diff pyproject.toml` before committing.
 
 Run the `mutation` command with the Hypothesis profile set, so property tests are
 small and repeatable under mutmut:

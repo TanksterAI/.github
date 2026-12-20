@@ -729,6 +729,55 @@ class MutmutDiffUnit(unittest.TestCase):
         self.assertEqual(code, 2)
         self.assertIn("cannot create the lock", err)
 
+    def test_an_unreadable_config_is_exit_2_with_no_traceback(self) -> None:
+        """A config the user cannot read is a usage error (2), not an uncaught OSError (1)."""
+        with tempfile.TemporaryDirectory() as tmp, contextlib.chdir(tmp):
+            self._config(Path(tmp))
+            err = io.StringIO()
+            with (
+                mock.patch.object(self.m.Path, "read_text", side_effect=PermissionError("denied")),
+                contextlib.redirect_stderr(err),
+                self.assertRaises(SystemExit) as caught,
+            ):
+                self.m.main(["--files", "src/a.py", "--config", "pyproject.toml"])
+            self.assertEqual(caught.exception.code, 2)
+            self.assertNotIn("Traceback", err.getvalue())
+
+    def test_a_symlinked_config_is_refused_for_write(self) -> None:
+        """An atomic replace would swap the link for a file and leave its target untouched."""
+        with tempfile.TemporaryDirectory() as tmp, contextlib.chdir(tmp):
+            target = Path(tmp, "real.toml")
+            target.write_text("[tool.x]\na = 1\n\n" + _mutmut_table(), encoding="utf-8")
+            before = target.read_text(encoding="utf-8")
+            Path(tmp, "pyproject.toml").symlink_to("real.toml")
+            err = io.StringIO()
+            with contextlib.redirect_stderr(err):
+                code = self.m.main(["--write", "--files", "src/a.py"])
+            self.assertEqual(code, 2)
+            self.assertIn("is a symlink", err.getvalue())
+            self.assertEqual(target.read_text(encoding="utf-8"), before)
+            self.assertTrue(Path(tmp, "pyproject.toml").is_symlink())
+
+    def test_a_lock_that_cannot_be_removed_is_kept_and_exit_2(self) -> None:
+        """If the lock cannot be removed it stays, so the next run still refuses."""
+        with tempfile.TemporaryDirectory() as tmp, contextlib.chdir(tmp):
+            cfg = Path(tmp, "pyproject.toml")
+            cfg.write_text("", encoding="utf-8")
+            lock = Path(tmp, "pyproject.toml.mutmut-diff.lock")
+            err = io.StringIO()
+            with (
+                mock.patch.object(self.m.Path, "unlink", side_effect=PermissionError("denied")),
+                contextlib.redirect_stderr(err),
+                self.assertRaises(SystemExit) as caught,
+            ):
+                with self.m.exclusive(cfg):
+                    pass
+            self.assertEqual(caught.exception.code, 2)
+            self.assertIn("which is kept", err.getvalue())
+            self.assertNotIn("Traceback", err.getvalue())
+            self.assertTrue(lock.exists())
+            lock.unlink()
+
     def test_run_puts_back_the_block_as_it_was_not_an_empty_one(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             cfg = self._config(tmp)
