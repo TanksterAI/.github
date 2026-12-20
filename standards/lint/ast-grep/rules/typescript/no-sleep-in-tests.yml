@@ -1,0 +1,21 @@
+id: no-sleep-in-tests
+language: Tsx
+severity: error
+message: A test must not wait for real time.
+note: Use fake timers, or wait on the event the test is about.
+files:
+  - '**/*.test.ts'
+  - '**/*.test.tsx'
+  - '**/*.test.mts'
+  - '**/*.test.js'
+  - '**/*.test.mjs'
+  - '**/*.spec.ts'
+  - '**/test/**'
+  - '**/tests/**'
+rule:
+  any:
+    - pattern: setTimeout($$$)
+    - pattern: setInterval($$$)
+    - pattern: setImmediate($$$)
+    - pattern: sleep($$$)
+    - pattern: delay($$$)

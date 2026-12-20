@@ -1,0 +1,23 @@
+id: no-boolean-flag-params
+language: Tsx
+severity: error
+message: Do not pass a behaviour switch as a boolean parameter.
+note: >-
+  Split the function in two, or take an options object with a named property. Properties of an options
+  object are fine; positional boolean parameters are not.
+rule:
+  any:
+    - kind: required_parameter
+      has:
+        kind: type_annotation
+        regex: '^:\s*boolean$'
+    - kind: optional_parameter
+      has:
+        kind: type_annotation
+        regex: '^:\s*boolean$'
+    - kind: required_parameter
+      has:
+        field: value
+        any:
+          - kind: 'true'
+          - kind: 'false'

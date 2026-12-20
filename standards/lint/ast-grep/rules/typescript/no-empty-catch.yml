@@ -1,0 +1,14 @@
+id: no-empty-catch
+language: Tsx
+severity: error
+message: A catch block must handle the error, not swallow it.
+note: >-
+  Empty blocks, comment-only blocks and blocks that only return, break or continue hide failures.
+  Handle the error (recover, translate it, rethrow it, report it) or do not catch it. A catch that
+  runs any other statement is accepted; this rule cannot judge whether that statement is real handling.
+rule:
+  kind: catch_clause
+  has:
+    field: body
+    kind: statement_block
+    regex: '^\{(?:\s|//[^\n]*|/\*[\s\S]*?\*/|(?:return|break|continue)\s*(?:undefined)?;?)*\}$'
