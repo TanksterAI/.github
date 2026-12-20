@@ -754,7 +754,7 @@ class MutmutDiffUnit(unittest.TestCase):
             with contextlib.redirect_stderr(err):
                 code = self.m.main(["--write", "--files", "src/a.py"])
             self.assertEqual(code, 2)
-            self.assertIn("reached through a symlink", err.getvalue())
+            self.assertIn("a symlink", err.getvalue())
             self.assertEqual(target.read_text(encoding="utf-8"), before)
             self.assertTrue(Path(tmp, "pyproject.toml").is_symlink())
 
@@ -771,8 +771,47 @@ class MutmutDiffUnit(unittest.TestCase):
             with contextlib.redirect_stderr(err):
                 code = self.m.main(["--write", "--files", "src/a.py", "--config", "linked/pyproject.toml"])
             self.assertEqual(code, 2)
-            self.assertIn("reached through a symlink", err.getvalue())
+            self.assertIn("a symlink", err.getvalue())
             self.assertEqual(target.read_text(encoding="utf-8"), before)
+
+    def test_a_string_source_paths_is_a_configuration_error_not_characters(self) -> None:
+        """source_paths = "src" must not be split into ['s', 'r', 'c'] (that selects nothing, exit 3)."""
+        with tempfile.TemporaryDirectory() as tmp, contextlib.chdir(tmp):
+            Path(tmp, "pyproject.toml").write_text(
+                '[tool.mutmut]\nsource_paths = "src"\n', encoding="utf-8"
+            )
+            err = io.StringIO()
+            with contextlib.redirect_stderr(err), self.assertRaises(SystemExit) as caught:
+                self.m.main(["--files", "src/a.py", "--config", "pyproject.toml"])
+            self.assertEqual(caught.exception.code, 2)
+            self.assertIn("must be a list of strings", err.getvalue())
+            self.assertNotIn("Traceback", err.getvalue())
+
+    def test_a_non_table_tool_is_a_configuration_error(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp, contextlib.chdir(tmp):
+            Path(tmp, "pyproject.toml").write_text('tool = "nope"\n', encoding="utf-8")
+            err = io.StringIO()
+            with contextlib.redirect_stderr(err), self.assertRaises(SystemExit) as caught:
+                self.m.main(["--files", "src/a.py", "--config", "pyproject.toml"])
+            self.assertEqual(caught.exception.code, 2)
+            self.assertNotIn("Traceback", err.getvalue())
+
+    def test_parent_traversal_without_a_symlink_is_allowed(self) -> None:
+        """sub/../pyproject.toml names a regular file; only real symlinks are refused."""
+        with tempfile.TemporaryDirectory() as tmp:
+            Path(tmp, "sub").mkdir()
+            self.assertFalse(self.m._through_symlink(Path(tmp, "sub", "..", "pyproject.toml")))
+            with contextlib.chdir(tmp):
+                self.assertFalse(self.m._through_symlink(Path("sub", "..", "pyproject.toml")))
+
+    def test_a_self_referencing_symlink_is_refused_without_a_traceback(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp, contextlib.chdir(tmp):
+            Path(tmp, "loop.toml").symlink_to("loop.toml")
+            err = io.StringIO()
+            with contextlib.redirect_stderr(err):
+                code = self.m.main(["--restore", "--config", "loop.toml"])
+            self.assertEqual(code, 2)
+            self.assertNotIn("Traceback", err.getvalue())
 
     def test_a_lock_that_cannot_be_removed_is_kept_and_exit_2(self) -> None:
         """If the lock cannot be removed it stays, so the next run still refuses."""

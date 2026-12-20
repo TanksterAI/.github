@@ -53,6 +53,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import tomllib
 from collections import Counter
 from collections.abc import Iterator
@@ -219,15 +220,35 @@ def changed_files(base: str, worktree: bool) -> list[str]:
     return names
 
 
+def _bad_config(path: Path, why: str) -> SystemExit:
+    print(f"mutmut-diff: {path}: {why}", file=sys.stderr)
+    return SystemExit(EXIT_USAGE)
+
+
+def _string_list(path: Path, table: dict[str, object], key: str, default: list[str]) -> list[str]:
+    value = table.get(key, default)
+    if not isinstance(value, list) or not all(isinstance(v, str) for v in value):
+        raise _bad_config(path, f"[tool.mutmut] {key} must be a list of strings")
+    return list(value)
+
+
 def read_config(path: Path) -> tuple[list[str], list[str]]:
     if not path.is_file():
         return ["src"], []
     try:
-        table = tomllib.loads(path.read_text(encoding="utf-8")).get("tool", {}).get("mutmut", {})
+        document = tomllib.loads(path.read_text(encoding="utf-8"))
     except (tomllib.TOMLDecodeError, UnicodeDecodeError, OSError) as exc:
         print(f"mutmut-diff: cannot read {path}: {exc}", file=sys.stderr)
         raise SystemExit(EXIT_USAGE) from None
-    return list(table.get("source_paths", ["src"])), list(table.get("do_not_mutate", []))
+    tool = document.get("tool", {})
+    if not isinstance(tool, dict):
+        raise _bad_config(path, "[tool] must be a table")
+    table = tool.get("mutmut", {})
+    if not isinstance(table, dict):
+        raise _bad_config(path, "[tool.mutmut] must be a table")
+    return _string_list(path, table, "source_paths", ["src"]), _string_list(
+        path, table, "do_not_mutate", []
+    )
 
 
 def _missing_block(path: Path) -> SystemExit:
@@ -284,9 +305,13 @@ def write_block(path: Path, body: str) -> None:
         raise _missing_block(path)
     new = _BLOCK.sub(lambda m: m["begin"] + body + m["end"], text, count=1)
     # Written beside the config, then renamed over it: a failed write leaves the old file whole.
-    tmp = path.with_name(path.name + TMP_SUFFIX)
+    # mkstemp creates the file exclusively (O_EXCL), so a symlink planted at a guessable name
+    # cannot redirect the write.
+    fd, name = tempfile.mkstemp(dir=path.parent, prefix=path.name + ".", suffix=TMP_SUFFIX)
+    tmp = Path(name)
     try:
-        tmp.write_text(new, encoding="utf-8")
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(new)
         shutil.copymode(path, tmp)
         os.replace(tmp, path)
     finally:
@@ -401,6 +426,21 @@ def run_mutmut(config: Path, body: str, max_survivors: int | None) -> int:
     return code if restored else EXIT_USAGE
 
 
+def _through_symlink(config: Path) -> bool:
+    """True when the file or any directory named on the way to it is a symbolic link.
+
+    `..` and `.` steps are not links, so `sub/../pyproject.toml` is judged by `sub` and the file.
+    """
+    current = Path(config.anchor) if config.is_absolute() else Path()
+    for part in config.parts[1:] if config.is_absolute() else config.parts:
+        if part in ("..", "."):
+            continue
+        current = current / part
+        if current.is_symlink():
+            return True
+    return False
+
+
 def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawTextHelpFormatter)
     p.add_argument("--base", default="origin/main", help="branch or ref to diff against")
@@ -415,17 +455,16 @@ def main(argv: list[str] | None = None) -> int:
 
     # The atomic write replaces the path it is given. Through a symlink, whether the file itself
     # or a directory on the way, the replacement lands elsewhere than the file mutmut reads.
-    config_path = Path(args.config)
-    if (args.write or args.run or args.restore) and config_path.absolute() != config_path.resolve():
+    if (args.write or args.run or args.restore) and _through_symlink(Path(args.config)):
         print(
-            f"mutmut-diff: {args.config} is reached through a symlink: refusing to write through it; "
-            "name the real path of the file",
+            f"mutmut-diff: {args.config} is, or is reached through, a symlink: refusing to write "
+            "through it; name the real path of the file",
             file=sys.stderr,
         )
         return EXIT_USAGE
 
     # mutmut reads only ./pyproject.toml, so a block written anywhere else would be ignored.
-    if args.run and Path(args.config).resolve() != (Path.cwd() / "pyproject.toml").resolve():
+    if args.run and os.path.normpath(os.path.abspath(args.config)) != os.path.join(os.getcwd(), "pyproject.toml"):
         print(
             "mutmut-diff: --run needs --config to be ./pyproject.toml: mutmut reads only that file",
             file=sys.stderr,
