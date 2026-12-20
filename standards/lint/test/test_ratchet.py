@@ -13,6 +13,10 @@ from pathlib import Path
 
 SCRIPT = Path(__file__).resolve().parent.parent / "ratchet.py"
 
+# The shared file is byte-identical in every language PR. Changing ratchet.py means
+# changing this hash in all of them in the same change.
+SHARED_SHA256 = "cbc30ccc59eceba4d6e9ac24a1794adea3159b740c042bd0e2c4388b20cfaaea"
+
 
 def run(args: list[str], stdin: str) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
@@ -132,6 +136,12 @@ class Ratchet(unittest.TestCase):
             run(["--format", "golangci", "--baseline", str(self.base)], report).returncode, 1
         )
 
+
+    def test_the_shared_file_is_the_pinned_copy(self) -> None:
+        import hashlib
+
+        digest = hashlib.sha256(SCRIPT.read_bytes()).hexdigest()
+        self.assertEqual(digest, SHARED_SHA256)
 
     def test_empty_input_fails_closed_and_writes_nothing(self) -> None:
         # a missing binary or a crashed tool leaves standard input empty: never a pass
