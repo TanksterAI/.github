@@ -122,8 +122,8 @@ python scripts/mutmut-diff.py --base origin/main --run      # write, mutate, rep
   block is put back either way. If it cannot be put back, the run exits 2 too.
 - It reports every mutant that is not killed (`survived`, `no tests`, `timeout`,
   `suspicious`, `not checked`, and any other status `mutmut results` lists), and exits 0.
-  `--max-survivors N` turns the report into a gate on their sum; only a killed mutant
-  passes, so a timeout or an unchecked mutant counts like a survivor. Start with report only, as the standards research recommends, and set a
+  `--max-survivors N` turns the report into a gate on their sum. Only a killed mutant, or one
+  `caught by type check`, passes; a timeout or an unchecked mutant counts like a survivor. Start with report only, as the standards research recommends, and set a
   limit only after a repo's real run times are known.
 - Hypothesis tests run under the `mutation` profile (`HYPOTHESIS_PROFILE=mutation`),
   which `tests/conftest.py` registers before any test module is collected.

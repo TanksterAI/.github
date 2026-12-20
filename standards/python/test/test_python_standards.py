@@ -678,6 +678,57 @@ class MutmutDiffUnit(unittest.TestCase):
             self.assertIn("could not empty the managed block", err.getvalue())
             self.assertNotIn("Traceback", err.getvalue())
 
+    def test_write_that_fails_is_exit_2_with_no_traceback_and_no_lock_left(self) -> None:
+        """--write: a failed write is a message and exit 2, the config is as it was, and the
+        lock file is removed."""
+        with tempfile.TemporaryDirectory() as tmp, contextlib.chdir(tmp):
+            cfg = self._config(Path(tmp))
+            before = cfg.read_text(encoding="utf-8")
+            err = io.StringIO()
+            with (
+                mock.patch.object(self.m, "write_block", side_effect=OSError("read-only fs")),
+                contextlib.redirect_stderr(err),
+            ):
+                code = self.m.main(["--write", "--files", "src/a.py", "--config", "pyproject.toml"])
+            self.assertEqual(code, 2)
+            self.assertIn("could not write the managed block", err.getvalue())
+            self.assertIn("read-only fs", err.getvalue())
+            self.assertNotIn("Traceback", err.getvalue())
+            self.assertEqual(cfg.read_text(encoding="utf-8"), before)
+            self.assertFalse(Path(tmp, "pyproject.toml.mutmut-diff.lock").exists())
+
+    def _lock_cannot_be_created(self, argv: list[str]) -> tuple[int, str, str]:
+        """Run main with the lock's O_EXCL create refused (a permission error): the exit is a
+        SystemExit with code 2 and a message, never an uncaught OSError."""
+        with tempfile.TemporaryDirectory() as tmp, contextlib.chdir(tmp):
+            cfg = self._config(Path(tmp))
+            before = cfg.read_text(encoding="utf-8")
+            err = io.StringIO()
+            with (
+                mock.patch.object(self.m.os, "open", side_effect=PermissionError("denied")),
+                contextlib.redirect_stderr(err),
+                self.assertRaises(SystemExit) as caught,
+            ):
+                self.m.main([*argv, "--config", "pyproject.toml"])
+            self.assertEqual(cfg.read_text(encoding="utf-8"), before)
+            self.assertNotIn("Traceback", err.getvalue())
+            return caught.exception.code, err.getvalue(), before
+
+    def test_a_lock_that_cannot_be_created_is_exit_2_for_run(self) -> None:
+        code, err, _ = self._lock_cannot_be_created(["--run", "--files", "src/a.py"])
+        self.assertEqual(code, 2)
+        self.assertIn("cannot create the lock", err)
+
+    def test_a_lock_that_cannot_be_created_is_exit_2_for_write(self) -> None:
+        code, err, _ = self._lock_cannot_be_created(["--write", "--files", "src/a.py"])
+        self.assertEqual(code, 2)
+        self.assertIn("cannot create the lock", err)
+
+    def test_a_lock_that_cannot_be_created_is_exit_2_for_restore(self) -> None:
+        code, err, _ = self._lock_cannot_be_created(["--restore"])
+        self.assertEqual(code, 2)
+        self.assertIn("cannot create the lock", err)
+
     def test_run_puts_back_the_block_as_it_was_not_an_empty_one(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             cfg = self._config(tmp)
@@ -835,6 +886,24 @@ class MutmutDiffUnit(unittest.TestCase):
         out = "    pkg.a.f__mutmut_1: killed\n    pkg.a.f__mutmut_2: killed\n"
         self.assertEqual(self.m.count_unkilled(out), {})
         self.assertEqual(self._gate(out, 0)[0], 0)
+
+    def test_caught_by_type_check_is_a_kill_and_passes_the_gate(self) -> None:
+        """The type checker rejected the mutant: that is a kill, so it does not count."""
+        out = "    pkg.a.f__mutmut_1: killed\n    pkg.a.f__mutmut_2: caught by type check\n"
+        self.assertEqual(self.m.count_unkilled(out), {})
+        code, stdout = self._gate(out, 0)
+        self.assertEqual(code, 0)
+        self.assertNotRegex(stdout, r"caught by type check: \d")  # no summary count for it
+
+    def test_other_statuses_still_fail_the_gate(self) -> None:
+        """Only killed and caught-by-type-check pass; every other status fails closed."""
+        for status in ("skipped", "segfault", "check was interrupted by user"):
+            with self.subTest(status=status):
+                out = f"    pkg.a.f__mutmut_1: {status}\n"
+                self.assertEqual(self.m.count_unkilled(out), {status: 1})
+                code, stdout = self._gate(out, 0)
+                self.assertEqual(code, 1)
+                self.assertIn(f"{status}: 1", stdout)
 
     def test_source_root_dot_selects_the_whole_tree(self) -> None:
         for root in (".", "./"):

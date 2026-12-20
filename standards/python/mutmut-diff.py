@@ -18,9 +18,9 @@ Usage (run from the directory that holds pyproject.toml):
     mutmut-diff.py --files src/a.py src/b.py       use these names instead of git
 
 Exit codes: 0 done; 1 unkilled mutants above --max-survivors (with --run: every
-mutant `mutmut results` lists that is not killed: survived, no tests, timeout,
-suspicious, not checked, and any other status); 2 usage, config or
-mutmut error (among them: --run with a --config other than ./pyproject.toml, a
+mutant `mutmut results` lists that is not killed or caught by the type check:
+survived, no tests, timeout, suspicious, not checked, and any other status); 2 usage,
+config or mutmut error (among them: --run with a --config other than ./pyproject.toml, a
 lock held by another run, a failing `mutmut run` or `mutmut results`, and a
 managed block that could not be put back); 3 nothing to mutate (no changed
 source file that still exists). Exit 3 prints and writes nothing, because an
@@ -252,6 +252,9 @@ def exclusive(config: Path) -> Iterator[None]:
             file=sys.stderr,
         )
         raise SystemExit(EXIT_USAGE) from None
+    except OSError as exc:
+        print(f"mutmut-diff: cannot create the lock {lock}: {exc}", file=sys.stderr)
+        raise SystemExit(EXIT_USAGE) from None
     os.close(fd)
     try:
         yield
@@ -286,9 +289,14 @@ def write_block(path: Path, body: str) -> None:
 
 
 def count_unkilled(results_output: str) -> Counter[str]:
-    """Every mutant `mutmut results` lists that is not killed, counted by its status."""
+    """Every mutant `mutmut results` lists that is not killed, counted by its status.
+
+    "caught by type check" is a kill (the type checker rejected the mutant), so it does not
+    count. Every other status does, so an unknown or new status fails closed.
+    """
     counts = Counter(status for _name, status in _RESULT_LINE.findall(results_output))
-    counts.pop("killed", None)
+    for passing in ("killed", "caught by type check"):
+        counts.pop(passing, None)
     return counts
 
 
@@ -344,7 +352,8 @@ def _mutmut_and_gate(max_survivors: int | None) -> int:
     gated = sum(unkilled.values())
     if max_survivors is not None and gated > max_survivors:
         print(
-            f"mutmut-diff: {gated} unkilled mutants (every result but killed) "
+            f"mutmut-diff: {gated} unkilled mutants (every result but killed and "
+            "caught by type check) "
             f"above the limit of {max_survivors}",
             file=sys.stderr,
         )
@@ -435,8 +444,15 @@ def main(argv: list[str] | None = None) -> int:
         with exclusive(args.config):
             return run_mutmut(args.config, body, args.max_survivors)
     if args.write:
-        with exclusive(args.config):
-            write_block(args.config, body)
+        try:
+            with exclusive(args.config):
+                write_block(args.config, body)
+        except (OSError, UnicodeDecodeError) as exc:
+            print(
+                f"mutmut-diff: could not write the managed block in {args.config}: {exc}",
+                file=sys.stderr,
+            )
+            return EXIT_USAGE
         print(body, end="")
         return 0
     print(body, end="")
