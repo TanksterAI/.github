@@ -17,11 +17,13 @@ Usage (run from the directory that holds pyproject.toml):
     mutmut-diff.py --base origin/main --run        write, `mutmut run`, report, restore
     mutmut-diff.py --files src/a.py src/b.py       use these names instead of git
 
-Exit codes: 0 done; 1 survivors above --max-survivors (with --run); 2 usage,
-config or mutmut error (among them: --run with a --config other than
-./pyproject.toml, a lock held by another run, a failing `mutmut results`);
-3 nothing to mutate (no changed source file that still exists). Exit 3 prints
-and writes nothing, because an empty `only_mutate` would mutate everything.
+Exit codes: 0 done; 1 unkilled mutants above --max-survivors (with --run: the
+survivors plus the mutants no test reaches, `no tests`); 2 usage, config or
+mutmut error (among them: --run with a --config other than ./pyproject.toml, a
+lock held by another run, a failing `mutmut run` or `mutmut results`, and a
+managed block that could not be put back); 3 nothing to mutate (no changed
+source file that still exists). Exit 3 prints and writes nothing, because an
+empty `only_mutate` would mutate everything.
 
 Only Python files under `source_paths` (read from `[tool.mutmut]`, default
 `src`) are kept. Deleted files, tests (anything under a `tests/` or `test/`
@@ -64,7 +66,11 @@ _BLOCK = re.compile(
     rf"(?P<begin>^{re.escape(BEGIN)}[^\n]*\n)(?P<body>.*?)(?P<end>^{re.escape(END)}[^\n]*$)",
     re.S | re.M,
 )
-_SURVIVORS = re.compile(r"^\s*\S+: survived\s*$", re.M)
+# `mutmut results` lists every mutant that was not killed. "survived" ran and got past the
+# tests; "no tests" was never reached by any test. The gate counts both: an unreached mutant
+# is unproven, not safe.
+_SURVIVED = re.compile(r"^\s*\S+: survived\s*$", re.M)
+_NO_TESTS = re.compile(r"^\s*\S+: no tests\s*$", re.M)
 _TEST_DIRS = frozenset({"test", "tests"})
 _TOML_ESCAPE = {'"': '\\"', "\\": "\\\\"}
 
@@ -278,49 +284,81 @@ def write_block(path: Path, body: str) -> None:
 
 
 def count_survivors(results_output: str) -> int:
-    return len(_SURVIVORS.findall(results_output))
+    """Mutants that ran and survived."""
+    return len(_SURVIVED.findall(results_output))
+
+
+def count_uncovered(results_output: str) -> int:
+    """Mutants no test reaches."""
+    return len(_NO_TESTS.findall(results_output))
+
+
+def _restore(config: Path, original: str) -> bool:
+    """Put the managed block back. False (and a message) when it could not be done."""
+    try:
+        write_block(config, original)
+    except (SystemExit, OSError, UnicodeDecodeError):
+        print(
+            f"mutmut-diff: could not put the managed block back in {config}: "
+            f"the config still holds the mutmut-diff block. Run --restore and check "
+            f"`git diff {config.name}` before committing.",
+            file=sys.stderr,
+        )
+        return False
+    return True
+
+
+def _mutmut_and_gate(max_survivors: int | None) -> int:
+    run = subprocess.run([sys.executable, "-m", "mutmut", "run"], check=False)
+    if run.returncode != 0:
+        print(f"mutmut-diff: mutmut run exited {run.returncode}", file=sys.stderr)
+        return EXIT_USAGE
+    res = subprocess.run(
+        [sys.executable, "-m", "mutmut", "results"],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        check=False,
+    )
+    if res.returncode != 0:
+        print(f"mutmut-diff: mutmut results exited {res.returncode}", file=sys.stderr)
+        print(res.stderr, end="", file=sys.stderr)
+        return EXIT_USAGE
+    print(res.stdout, end="")
+    survived = count_survivors(res.stdout)
+    uncovered = count_uncovered(res.stdout)
+    print(f"mutmut-diff: survivors: {survived}")
+    print(f"mutmut-diff: no tests: {uncovered}")
+    gated = survived + uncovered
+    if max_survivors is not None and gated > max_survivors:
+        print(
+            f"mutmut-diff: {gated} unkilled mutants (survivors and no tests) "
+            f"above the limit of {max_survivors}",
+            file=sys.stderr,
+        )
+        return 1
+    return 0
 
 
 def run_mutmut(config: Path, body: str, max_survivors: int | None) -> int:
+    """Fill the block, run mutmut, gate, put the block back.
+
+    Exit codes follow commands.md: 0 done, 1 gate tripped, 2 mutmut or config error. A
+    failed restore is 2 even when the run itself passed, because the config is left filled.
+    """
     # Only the block is saved and put back: the rest of the file may be edited by the
     # user while mutmut runs, and a whole-file restore would undo those edits.
     original = read_block(config)
+    code = EXIT_USAGE
     try:
         write_block(config, body)
-        run = subprocess.run([sys.executable, "-m", "mutmut", "run"], check=False)
-        if run.returncode != 0:
-            print(f"mutmut-diff: mutmut run exited {run.returncode}", file=sys.stderr)
-            return run.returncode
-        res = subprocess.run(
-            [sys.executable, "-m", "mutmut", "results"],
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            check=False,
-        )
-        if res.returncode != 0:
-            print(f"mutmut-diff: mutmut results exited {res.returncode}", file=sys.stderr)
-            print(res.stderr, end="", file=sys.stderr)
-            return EXIT_USAGE
-        print(res.stdout, end="")
-        survivors = count_survivors(res.stdout)
-        print(f"mutmut-diff: survivors: {survivors}")
-        if max_survivors is not None and survivors > max_survivors:
-            print(f"mutmut-diff: more than {max_survivors} survivors", file=sys.stderr)
-            return 1
-        return 0
+        code = _mutmut_and_gate(max_survivors)
     finally:
-        # The run's own result (exit code, survivor gate) must survive a failed restore: an
-        # exception raised here would replace it. A missing block, an OS error or bytes that
-        # do not decode (the user edited the file meanwhile) all leave the block to restore.
-        try:
-            write_block(config, original)
-        except (SystemExit, OSError, UnicodeDecodeError):
-            print(
-                f"mutmut-diff: could not put the managed block back in {config}",
-                file=sys.stderr,
-            )
+        # An exception raised here would replace the run's own result, so the restore is
+        # attempted in finally and its failure is recorded, not raised.
+        restored = _restore(config, original)
+    return code if restored else EXIT_USAGE
 
 
 def main(argv: list[str] | None = None) -> int:

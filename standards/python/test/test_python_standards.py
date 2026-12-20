@@ -17,6 +17,7 @@ directory for inspection.
 # needs no pytest; S603: it runs fixed tool commands in temp directories.)
 from __future__ import annotations
 
+import atexit
 import contextlib
 import importlib.util
 import io
@@ -188,22 +189,42 @@ class Fixture:
             shutil.rmtree(self.tmp, ignore_errors=True)
 
 
-FIX: Fixture
+NO_UV = (
+    "uv is not on PATH. The fixture tests need uv 0.14.0 (see commands.md); the pure unit "
+    "tests run without it. This test fails rather than skipping, so a missing uv cannot "
+    "pass as a green run."
+)
+
+# None until the first fixture test asks for it, and stays None when uv is not on PATH: the
+# pure tests still run, and the fixture tests fail with NO_UV (NeedsUv). Built lazily, not in
+# setUpModule: unittest runs a module's setUpModule/tearDownModule again for any suite built
+# from this module, which would rebuild or delete the fixture under the tests that run next.
+FIX: Fixture | None = None
 
 
-def setUpModule() -> None:
+def ensure_fixture() -> Fixture | None:
     global FIX
-    if shutil.which("uv") is None:
-        raise unittest.SkipTest("uv is not on PATH")
-    FIX = Fixture.build()
-    lock = run(["uv", "lock"], FIX.root)
-    assert lock.returncode == 0, lock.stdout + lock.stderr
-    sync = run(["uv", "sync", "--frozen"], FIX.root)
-    assert sync.returncode == 0, sync.stdout + sync.stderr
+    if FIX is None and shutil.which("uv") is not None:
+        FIX = Fixture.build()
+        atexit.register(FIX.close)
+        lock = run(["uv", "lock"], FIX.root)
+        assert lock.returncode == 0, lock.stdout + lock.stderr
+        sync = run(["uv", "sync", "--frozen"], FIX.root)
+        assert sync.returncode == 0, sync.stdout + sync.stderr
+    return FIX
 
 
-def tearDownModule() -> None:
-    FIX.close()
+def need_uv(test: unittest.TestCase) -> None:
+    """Fail the calling test loudly when the fixture cannot be had (uv missing)."""
+    if ensure_fixture() is None:
+        test.fail(NO_UV)
+
+
+class NeedsUv(unittest.TestCase):
+    """Every test in a subclass runs against the uv fixture: it fails without uv."""
+
+    def setUp(self) -> None:
+        need_uv(self)
 
 
 class FilesExist(unittest.TestCase):
@@ -312,7 +333,7 @@ class FilesExist(unittest.TestCase):
                     self.fail(f"{path}: {m.group(0)}")
 
 
-class Pinned(unittest.TestCase):
+class Pinned(NeedsUv):
     def test_installed_tools_are_the_pinned_versions(self) -> None:
         out = FIX.uv(
             "python",
@@ -327,7 +348,7 @@ class Pinned(unittest.TestCase):
         self.assertEqual(got, want)
 
 
-class RuffTests(unittest.TestCase):
+class RuffTests(NeedsUv):
     def ruff(self, *args: str, cwd: Path | None = None) -> subprocess.CompletedProcess[str]:
         return run([FIX.venv_bin("ruff"), *args], cwd or FIX.root)
 
@@ -378,7 +399,7 @@ class RuffTests(unittest.TestCase):
         self.assertRegex(r.stdout, r"target_version\s*=\s*3\.11|Py311")
 
 
-class MypyTests(unittest.TestCase):
+class MypyTests(NeedsUv):
     def mypy(self, cwd: Path, *args: str) -> subprocess.CompletedProcess[str]:
         return run([FIX.venv_bin("mypy"), *args], cwd)
 
@@ -443,7 +464,7 @@ class MypyTests(unittest.TestCase):
         self.assertEqual(run([FIX.venv_bin("ruff"), "check", "."], d).returncode, 0)
 
 
-class PytestHypothesisTests(unittest.TestCase):
+class PytestHypothesisTests(NeedsUv):
     def test_suite_passes_including_the_hypothesis_example(self) -> None:
         r = FIX.uv("pytest", "-q")
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
@@ -512,7 +533,7 @@ class PytestHypothesisTests(unittest.TestCase):
             p.unlink()
 
 
-class CoverageTests(unittest.TestCase):
+class CoverageTests(NeedsUv):
     def test_coverage_passes_with_branch_and_floor_from_config(self) -> None:
         r = FIX.uv("pytest", "--cov", "--cov-report=term-missing")
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
@@ -656,18 +677,19 @@ class MutmutDiffUnit(unittest.TestCase):
             got = self.m.run_mutmut(cfg, 'only_mutate = ["src/a.py"]\n', max_survivors)
         return got, err.getvalue()
 
-    def test_failed_restore_on_oserror_keeps_the_run_exit_code(self) -> None:
-        """A restore that raises OSError must not hide the run's own exit code."""
+    def test_failed_restore_on_oserror_is_an_error_even_when_the_run_passed(self) -> None:
+        """A restore that raises OSError leaves the config filled: exit 2, and say so."""
         with tempfile.TemporaryDirectory() as tmp:
             cfg = self._config(tmp)
             got, err = self._run_with_failing_restore(
-                cfg, survivors="", max_survivors=None, bad_bytes=False, code=5
+                cfg, survivors="", max_survivors=None, bad_bytes=False, code=0
             )
-            self.assertEqual(got, 5)
+            self.assertEqual(got, 2)
             self.assertIn("could not put the managed block back", err)
+            self.assertIn("--restore", err)
 
-    def test_failed_restore_keeps_the_survivor_gate_result(self) -> None:
-        """Survivors above the limit still return 1 when the restore fails afterwards."""
+    def test_failed_restore_beats_the_survivor_gate(self) -> None:
+        """Survivors above the limit do not hide a failed restore: the config is left dirty."""
         with tempfile.TemporaryDirectory() as tmp:
             cfg = self._config(tmp)
             got, err = self._run_with_failing_restore(
@@ -677,18 +699,52 @@ class MutmutDiffUnit(unittest.TestCase):
                 bad_bytes=False,
                 code=0,
             )
-            self.assertEqual(got, 1)
+            self.assertEqual(got, 2)
             self.assertIn("could not put the managed block back", err)
 
-    def test_restore_that_cannot_decode_the_file_keeps_the_run_result(self) -> None:
+    def test_restore_that_cannot_decode_the_file_is_an_error(self) -> None:
         """Non-UTF-8 bytes left in the config make the restore raise UnicodeDecodeError."""
         with tempfile.TemporaryDirectory() as tmp:
             cfg = self._config(tmp)
             got, err = self._run_with_failing_restore(
                 cfg, survivors="", max_survivors=None, bad_bytes=True, code=0
             )
-            self.assertEqual(got, 0)
+            self.assertEqual(got, 2)
             self.assertIn("could not put the managed block back", err)
+
+    def test_a_failing_mutmut_run_is_exit_2_as_the_docs_say(self) -> None:
+        """commands.md documents exit 2 for a mutmut error, whatever mutmut's own code was."""
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg = self._config(tmp)
+            before = cfg.read_text(encoding="utf-8")
+
+            def fake_run(cmd: list[str], **_: object) -> subprocess.CompletedProcess[str]:
+                return subprocess.CompletedProcess(cmd, 5 if cmd[-1] == "run" else 0, "", "")
+
+            with mock.patch.object(self.m.subprocess, "run", fake_run):
+                code = self.m.run_mutmut(cfg, 'only_mutate = ["src/a.py"]\n', None)
+            self.assertEqual(code, 2)
+            self.assertEqual(cfg.read_text(encoding="utf-8"), before)
+
+    def test_no_tests_counts_against_the_gate_like_a_survivor(self) -> None:
+        """An unreached mutant is unproven: the gate counts it, and reports it apart."""
+        out = (
+            "    pkg.a.f__mutmut_1: killed\n"
+            "    pkg.a.f__mutmut_2: survived\n"
+            "    pkg.b.g__mutmut_1: no tests\n"
+        )
+        self.assertEqual(self.m.count_survivors(out), 1)
+        self.assertEqual(self.m.count_uncovered(out), 1)
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg = self._config(tmp)
+            done = subprocess.CompletedProcess([], 0, stdout=out, stderr="")
+            with (
+                mock.patch.object(self.m.subprocess, "run", return_value=done),
+                contextlib.redirect_stdout(io.StringIO()),
+                contextlib.redirect_stderr(io.StringIO()),
+            ):
+                self.assertEqual(self.m.run_mutmut(cfg, 'only_mutate = ["src/a.py"]\n', 2), 0)
+                self.assertEqual(self.m.run_mutmut(cfg, 'only_mutate = ["src/a.py"]\n', 1), 1)
 
     def test_source_root_dot_selects_the_whole_tree(self) -> None:
         for root in (".", "./"):
@@ -760,7 +816,7 @@ class MutmutDiffUnit(unittest.TestCase):
         self.assertEqual(len(data["only_mutate"]), 3)
 
 
-class MutmutDiffCli(unittest.TestCase):
+class MutmutDiffCli(NeedsUv):
     """The script against a real git history."""
 
     def make_repo(self, sub: str = "") -> Path:
@@ -1042,6 +1098,38 @@ class MutmutDiffCli(unittest.TestCase):
         self.assertEqual(gate.returncode, 1, gate.stdout + gate.stderr)
         self.assertEqual((d / "pyproject.toml").read_text(), before)
 
+    def test_an_untested_file_fails_the_zero_survivor_gate(self) -> None:
+        """A fully killed, covered file plus a file no test reaches: --max-survivors 0 must
+        fail, because a mutant nothing runs is as unproven as one that survives."""
+        d = self.make_repo()
+        (d / "src/pkg/a.py").write_text("def add(x: int, y: int) -> int:\n    return x + y\n")
+        (d / "src/pkg/b.py").write_text("def mul(x: int, y: int) -> int:\n    return x * y\n")
+        (d / "tests/test_a.py").write_text(
+            "from pkg.a import add\n\n\ndef test_add() -> None:\n"
+            "    assert add(1, 2) == 3\n    assert add(-1, 1) == 0\n    assert add(0, 0) == 0\n"
+        )
+        git(d, "commit", "-q", "-am", "change")
+        before = (d / "pyproject.toml").read_text()
+        env = {"PATH": f"{FIX.root / '.venv' / 'bin'}{os.pathsep}{os.environ['PATH']}"}
+        r = run(
+            [
+                FIX.venv_bin("python"),
+                str(MUTMUT_DIFF),
+                "--base",
+                "main",
+                "--run",
+                "--max-survivors",
+                "0",
+            ],
+            d,
+            env,
+        )
+        out = r.stdout + r.stderr
+        self.assertEqual(r.returncode, 1, out)
+        self.assertRegex(out, r"pkg\.b\.\S+: no tests")  # the untested file is what failed it
+        self.assertNotRegex(out, r"pkg\.a\.\S+: survived")  # the covered file is fully killed
+        self.assertEqual((d / "pyproject.toml").read_text(), before)
+
 
 def _mutmut_table() -> str:
     """The seed's [tool.mutmut] table, verbatim, so the CLI tests use the real markers."""
@@ -1066,6 +1154,7 @@ class CommandsContract(unittest.TestCase):
         self.assertEqual(sorted(self.commands()), sorted(self.NAMES))
 
     def test_the_runnable_commands_pass_on_the_fixture(self) -> None:
+        need_uv(self)
         cmds = self.commands()
         for name in ("lint", "format-check", "typecheck", "test", "coverage"):
             for runner in ("uv run --frozen", "python -m"):
@@ -1085,6 +1174,7 @@ class CommandsContract(unittest.TestCase):
     def test_mutation_command_runs_in_both_runner_forms(self) -> None:
         """A script is run as `python script`, not `python -m python script`. --help proves
         the command line runs; a real mutation run needs a git history (tested above)."""
+        need_uv(self)
         cmd = self.commands()["mutation"]
         self.assertNotIn("python -m python", cmd)
         script = FIX.root / "scripts" / "mutmut-diff.py"
@@ -1110,6 +1200,53 @@ class CommandsContract(unittest.TestCase):
         text = (STD / "commands.md").read_text(encoding="utf-8")
         self.assertIn("fetch-depth: 0", text)
         self.assertIn("git fetch --unshallow origin", text)
+
+
+class NoUvPath(unittest.TestCase):
+    """What happens when uv is not on PATH: nothing is skipped, the pure tests still pass
+    and the fixture tests fail with the reason (not a silent green run)."""
+
+    def setUp(self) -> None:
+        global FIX
+        self._saved = FIX
+
+    def tearDown(self) -> None:
+        global FIX
+        FIX = self._saved
+
+    def _run_cases(self, *cases: type[unittest.TestCase]) -> unittest.TestResult:
+        suite = unittest.TestSuite(
+            unittest.defaultTestLoader.loadTestsFromTestCase(c) for c in cases
+        )
+        return unittest.TextTestRunner(stream=io.StringIO(), verbosity=0).run(suite)
+
+    def test_without_uv_nothing_is_built_and_nothing_is_skipped(self) -> None:
+        global FIX
+        FIX = None
+        with mock.patch.object(shutil, "which", return_value=None):
+            self.assertIsNone(ensure_fixture())  # returns; a SkipTest here was the silent green run
+        self.assertIsNone(FIX)
+
+    def test_fixture_tests_fail_loudly_without_uv(self) -> None:
+        global FIX
+        FIX = None
+        with mock.patch.object(shutil, "which", return_value=None):  # uv is not on PATH
+            result = self._run_cases(RuffTests, MutmutDiffCli)
+        self.assertEqual(result.skipped, [])
+        self.assertFalse(result.wasSuccessful())
+        ran = result.testsRun
+        self.assertEqual(len(result.failures) + len(result.errors), ran)
+        self.assertTrue(all(NO_UV in text for _, text in result.failures), result.failures[:1])
+
+    def test_pure_unit_tests_pass_without_uv(self) -> None:
+        global FIX
+        FIX = None
+        with mock.patch.object(shutil, "which", return_value=None):  # uv is not on PATH
+            result = self._run_cases(MutmutDiffUnit, FilesExist)
+        self.assertEqual(result.skipped, [])
+        self.assertEqual(result.errors, [])
+        self.assertEqual(result.failures, [])
+        self.assertGreater(result.testsRun, 0)
 
 
 if __name__ == "__main__":

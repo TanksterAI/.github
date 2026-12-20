@@ -117,10 +117,11 @@ python scripts/mutmut-diff.py --base origin/main --run      # write, mutate, rep
   script's read and its replace can still lose that edit. Keep the config idle
   while a run goes. The replace itself is atomic: a failed write leaves the old
   file whole.
-- A failing `mutmut results` is an error (exit 2) with its stderr printed, and
-  the managed block is still put back.
-- It reports survivors and exits 0. `--max-survivors N` turns the report into a
-  gate; start with report only, as the standards research recommends, and set a
+- A failing `mutmut run` or `mutmut results` is an error (exit 2), whatever code
+  mutmut itself returned; a failing `mutmut results` prints its stderr. The managed
+  block is put back either way. If it cannot be put back, the run exits 2 too.
+- It reports survivors and mutants no test reaches (`no tests`), and exits 0.
+  `--max-survivors N` turns the report into a gate on their sum; start with report only, as the standards research recommends, and set a
   limit only after a repo's real run times are known.
 - Hypothesis tests run under the `mutation` profile (`HYPOTHESIS_PROFILE=mutation`),
   which `tests/conftest.py` registers before any test module is collected.
