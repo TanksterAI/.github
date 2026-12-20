@@ -754,9 +754,25 @@ class MutmutDiffUnit(unittest.TestCase):
             with contextlib.redirect_stderr(err):
                 code = self.m.main(["--write", "--files", "src/a.py"])
             self.assertEqual(code, 2)
-            self.assertIn("is a symlink", err.getvalue())
+            self.assertIn("reached through a symlink", err.getvalue())
             self.assertEqual(target.read_text(encoding="utf-8"), before)
             self.assertTrue(Path(tmp, "pyproject.toml").is_symlink())
+
+    def test_a_config_in_a_symlinked_directory_is_refused_for_write(self) -> None:
+        """A symlinked directory on the way to the config is refused the same way as a file."""
+        with tempfile.TemporaryDirectory() as tmp, contextlib.chdir(tmp):
+            real = Path(tmp, "real")
+            real.mkdir()
+            target = real / "pyproject.toml"
+            target.write_text("[tool.x]\na = 1\n\n" + _mutmut_table(), encoding="utf-8")
+            before = target.read_text(encoding="utf-8")
+            Path(tmp, "linked").symlink_to(real, target_is_directory=True)
+            err = io.StringIO()
+            with contextlib.redirect_stderr(err):
+                code = self.m.main(["--write", "--files", "src/a.py", "--config", "linked/pyproject.toml"])
+            self.assertEqual(code, 2)
+            self.assertIn("reached through a symlink", err.getvalue())
+            self.assertEqual(target.read_text(encoding="utf-8"), before)
 
     def test_a_lock_that_cannot_be_removed_is_kept_and_exit_2(self) -> None:
         """If the lock cannot be removed it stays, so the next run still refuses."""

@@ -413,11 +413,13 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--max-survivors", type=int, default=None, help="with --run: fail above N")
     args = p.parse_args(argv)
 
-    # A symlinked config would be replaced by the atomic write, leaving its target unchanged.
-    if (args.write or args.run or args.restore) and Path(args.config).is_symlink():
+    # The atomic write replaces the path it is given. Through a symlink, whether the file itself
+    # or a directory on the way, the replacement lands elsewhere than the file mutmut reads.
+    config_path = Path(args.config)
+    if (args.write or args.run or args.restore) and config_path.absolute() != config_path.resolve():
         print(
-            f"mutmut-diff: {args.config} is a symlink: refusing to write through it; "
-            "use the regular file",
+            f"mutmut-diff: {args.config} is reached through a symlink: refusing to write through it; "
+            "name the real path of the file",
             file=sys.stderr,
         )
         return EXIT_USAGE
