@@ -1,0 +1,11 @@
+# The project table and the dev packages the template's own test needs. The tool tables
+# (ruff, mypy, pytest, coverage, mutmut) are appended below by the standards sync.
+# Pin the packages to exact versions as the Python standards README says once the repo has a lockfile.
+[project]
+name = "template-python"
+version = "0.0.0"
+requires-python = ">=3.11"
+dependencies = []
+
+[dependency-groups]
+dev = ["hypothesis", "pytest"]

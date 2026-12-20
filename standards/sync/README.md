@@ -86,6 +86,14 @@ A missing file is created only when the entry says `create`; otherwise it is `bl
 the reason and left untouched; merging by hand is the repo's job. Append targets are not hash-tracked in the lock, and
 the file keeps the permission bits it had.
 
+A fragment's repo-specific lines (import roots, paths, a file the repo's own tools fill in) must not sit in the
+versioned block, because the block is only ever the part the standards own and the sync never asks anyone to edit it.
+An entry may name a second source, `seed_source`: it is written once, right after the block, between its own
+`repo-owned` marker lines, and is never read, hashed or updated again. The repo edits it freely and a tool such as
+the mutation-diff script may fill it. The two sources must not define the same table; the composed-file check
+refuses a file where they do. If the block is damaged, deleting it and running the sync again appends a fresh
+block and leaves the repo-owned region alone.
+
 An entry may name an `opt_in` check for a step the block cannot do for the repo. The Rust entry's check reads the
 workspace members (and the root package) and warns, as the finding `lints-not-opted-in`, for each one that does not
 set the workspace lints on in its own manifest, because the lints reach a crate only when it does; a member pattern it
@@ -131,6 +139,12 @@ so the pull request shows exactly what a local edit lost. Use `--keep-local` to 
   A repo's own settings file that differs from it in any way, other keys or other hooks, is `blocked`, not replaced.
 - Writes are atomic (temp file, then rename), a new file is 0644 and an existing file keeps its permission bits. No
   entry ships an executable bit: the hooks and CI run the scripts through `node` and `python3`.
+
+## Files the checks read from the repository
+
+The pull request size limits file is one of the files the sync copies into every repo, and the check script reads the
+copy in the working tree before the one next to itself. Until that loader reads it from the base commit instead, put
+that file under CODEOWNERS in each consuming repo, so a pull request cannot loosen the bar it is judged by.
 
 ## `.github/standards.lock`
 

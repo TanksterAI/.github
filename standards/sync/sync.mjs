@@ -286,11 +286,14 @@ export function loadStandards(standardsDir) {
         safeRel(file) && Array.isArray(names) && names.length > 0 && names.every((n) => typeof n === "string" && SECTION.test(n))))) {
         throw new UsageError(`manifest.json: ${f.path}: conflict_sections must map a relative file to a list of INI section names (a trailing * matches a prefix)`);
       }
+      if (f.seed_source !== undefined && (typeof f.seed_source !== "string" || f.seed_source === "")) {
+        throw new UsageError(`manifest.json: ${f.path}: seed_source must name a file in the same root as source`);
+      }
       if (f.opt_in !== undefined && !OPT_INS.includes(f.opt_in)) {
         throw new UsageError(`manifest.json: ${f.path}: opt_in must be one of ${OPT_INS.join(", ")}`);
       }
-    } else if (["marker", "create", "conflict_tables", "conflict_files", "conflict_sections", "opt_in"].some((k) => f[k] !== undefined)) {
-      throw new UsageError(`manifest.json: ${f.path}: marker, create, conflict and opt_in fields belong to append-if-absent entries only`);
+    } else if (["marker", "create", "conflict_tables", "conflict_files", "conflict_sections", "opt_in", "seed_source"].some((k) => f[k] !== undefined)) {
+      throw new UsageError(`manifest.json: ${f.path}: marker, create, conflict, opt_in and seed_source fields belong to append-if-absent entries only`);
     }
 
     const rootName = f.root ?? "template";
@@ -303,6 +306,7 @@ export function loadStandards(standardsDir) {
       marker: f.marker, create: f.create === true,
       conflictTables: f.conflict_tables ?? [], conflictFiles: f.conflict_files ?? [], conflictSections: f.conflict_sections ?? {},
       optIn: f.opt_in ?? null,
+      seed: f.seed_source === undefined ? null : readSource(f, rootName, f.seed_source),
     };
   });
   return { manifest, entries };
@@ -358,10 +362,14 @@ const ESCAPES = { b: "\b", t: "\t", n: "\n", f: "\f", r: "\r", e: "\u001b", '"':
  * `values` (a key's value shape, by NUL-joined path), `implicit` (tables made by dotted keys), `spans`
  * (the insides of multi-line strings: text there is never structure), and `uncertain`.
  */
+// A byte-order mark, as a character ("\uFEFF") or as the three bytes read one per character (latin1).
+const bomLength = (text) => (text.startsWith("\uFEFF") ? 1 : text.startsWith("\u00EF\u00BB\u00BF") ? 3 : 0);
+
 export function scanToml(text) {
-  const s = text.replace(/^\uFEFF/, "");
+  const bom = bomLength(text);
+  const s = text.slice(bom);
   const n = s.length;
-  const out = { paths: new Set(), headers: [], keys: [], values: new Map(), implicit: new Set(), spans: [], uncertain: false, offset: text.length - s.length };
+  const out = { paths: new Set(), headers: [], keys: [], values: new Map(), implicit: new Set(), spans: [], uncertain: false, offset: bom };
   const arrayHeaders = new Set();
   let i = 0;
   const stop = () => {
@@ -572,10 +580,17 @@ const spanWalker = (scan) => {
   };
 };
 const escapeRe = (t) => t.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-const norm = (t) => t.replace(/\r\n/g, "\n").replace(/\n*$/, "\n");
+const lf = (t) => t.replace(/\r\n/g, "\n");
+// The standard's own text as the block carries it: LF, one final newline.
+const norm = (t) => lf(t).replace(/\n*$/, "\n");
+const hashBody = (t) => sha256(Buffer.from(t, "latin1")).slice(0, 12);
 
-/** A block's version: the first 12 hex digits of the SHA-256 of its LF-normalised body. */
-export const blockVersion = (body) => sha256(Buffer.from(norm(body))).slice(0, 12);
+/**
+ * A block's version: the first 12 hex digits of the SHA-256 of its body as written (LF, one final newline).
+ * The body in a file is hashed exactly as it stands, so any change to it, blank lines included, is an edit.
+ * Text is handled one byte per character (latin1), so the hash is of the file's own bytes.
+ */
+export const blockVersion = (body) => hashBody(norm(body));
 
 /**
  * The block an append-if-absent entry wrote into a file, found by its marker lines (never one inside a
@@ -588,31 +603,52 @@ export function findBlock(text, marker, scan = scanToml(text)) {
   const end = new RegExp(`^# end ${escapeRe(marker)}[ \\t\\r]*$`);
   const starts = [];
   const ends = [];
-  const inSpan = spanWalker(scan);
-  let off = 0;
-  for (const raw of text.split("\n")) {
-    if (!inSpan(off)) {
-      const m = start.exec(raw);
-      if (m) starts.push({ off, raw, version: m[1] ?? null });
-      else if (end.test(raw)) ends.push({ off, raw });
-    }
-    off += raw.length + 1;
+  for (const line of markerLines(text, scan)) {
+    const m = start.exec(line.raw);
+    if (m) starts.push({ ...line, version: m[1] ?? null });
+    else if (end.test(line.raw)) ends.push(line);
   }
   if (starts.length === 0) return { kind: "none" };
   const bad = (detail) => ({ kind: "bad", detail });
-  if (starts.length > 1) return bad(`the block is duplicated: its start marker appears more than once (${starts.length} times); keep one copy by hand`);
-  if (ends.length !== 1 || ends[0].off < starts[0].off) return bad("the block's end marker is missing, repeated or before its start; the block cannot be updated safely, fix it by hand");
+  if (starts.length > 1) return bad(`the block is duplicated: its start marker appears more than once (${starts.length} times); ${HOW_TO_RESTORE}`);
+  if (ends.length !== 1 || ends[0].off < starts[0].off) return bad(`the block's end marker is missing, repeated or before its start, so it cannot be updated safely; ${HOW_TO_RESTORE}`);
   const [a] = starts;
   const [b] = ends;
-  if (a.version === null) return bad("the block's marker has no version, so it cannot be checked or updated; replace the marker by hand or remove the block");
+  if (a.version === null) return bad(`the block's marker has no version, so it cannot be checked or updated; ${HOW_TO_RESTORE}`);
   const bodyStart = a.off + a.raw.length + 1;
   const body = text.slice(bodyStart, b.off);
   const to = b.off + b.raw.length - (b.raw.endsWith("\r") ? 1 : 0);
   const region = text.slice(a.off, to);
   return {
-    kind: "block", version: a.version, intact: bodyStart <= b.off && blockVersion(body) === a.version,
+    kind: "block", version: a.version, intact: bodyStart <= b.off && hashBody(lf(body)) === a.version,
     from: a.off, to, eol: region.includes("\r\n") ? "\r\n" : "\n",
   };
+}
+
+const HOW_TO_RESTORE = "to restore it, put back the text the standard wrote between the markers, or delete the whole block (both marker lines and everything between them) and run the sync again to append it fresh; settings of your own belong outside the markers, where the sync never reads them";
+
+/** The lines of a text that start outside any multi-line string, with their offsets (a byte-order mark is skipped). */
+function* markerLines(text, scan) {
+  const inSpan = spanWalker(scan);
+  let off = 0;
+  let first = true;
+  for (const raw of text.split("\n")) {
+    const skip = first ? bomLength(text) : 0;
+    first = false;
+    if (!inSpan(off + skip)) yield { off: off + skip, raw: raw.slice(skip) };
+    off += raw.length + 1;
+  }
+}
+
+/** The repo-owned region next to a block (its own marker pair), or null. Its text is never read or changed. */
+function repoRegion(text, marker, scan) {
+  const start = new RegExp(`^# ${escapeRe(marker)} repo-owned[ \\t\\r]*$`);
+  const end = new RegExp(`^# end ${escapeRe(marker)} repo-owned[ \\t\\r]*$`);
+  const lines = [...markerLines(text, scan)];
+  const a = lines.find((l) => start.test(l.raw));
+  if (!a) return null;
+  const b = lines.find((l) => l.off > a.off && end.test(l.raw));
+  return { from: a.off, to: b ? b.off + b.raw.length - (b.raw.endsWith("\r") ? 1 : 0) : a.off + a.raw.length };
 }
 
 const eolOf = (text) => (text.includes("\r\n") ? "\r\n" : "\n");
@@ -680,46 +716,51 @@ function shadowing(e, targetRoot) {
 
 /**
  * The state of an append-if-absent file: ok, append-pending, append-outdated or blocked (with the reason),
- * plus the bytes to write for the two pending states. Nothing is written here.
+ * plus the bytes to write for the two pending states. Nothing is written here. The file is handled one byte
+ * per character (latin1), so what is outside the markers is carried through byte for byte.
  */
 function appendState(e, content, cur, targetRoot) {
   if (cur === null && !e.create) return { state: "blocked", detail: `${e.path} does not exist; create it first, then run the sync again` };
-  const text = cur === null ? "" : cur.toString("utf8");
-  const body = content.toString("utf8");
+  const text = cur === null ? "" : cur.toString("latin1");
+  const body = content.toString("latin1");
+  const seed = e.seed ? e.seed.content.toString("latin1") : null;
   const scan = scanToml(text);
   const found = findBlock(text, e.marker, scan);
   const blocked = (detail) => ({ state: "blocked", detail });
   const version = blockVersion(body);
   const guard = (after) => {
-    const problems = repeatProblems(after, body);
+    const problems = repeatProblems(after, seed === null ? body : `${body}\n${seed}`);
     return problems.length ? blocked(`not written: ${problems.slice(0, 3).join("; ")}; merge the standard's block by hand (it is never edited over)`) : null;
   };
   if (found.kind === "bad") return blocked(found.detail);
   if (found.kind === "block") {
     if (scan.uncertain) return blocked("the file could not be read as TOML, so the block cannot be checked safely; fix the file by hand");
-    if (!found.intact) return blocked(`the block was edited or emptied after it was written (its text no longer matches the version v${found.version} in its marker); restore it or remove it, the sync never rewrites an edited block`);
+    if (!found.intact) return blocked(`the block was edited or emptied after it was written (its text no longer matches the version v${found.version} in its marker), and the sync never rewrites an edit; ${HOW_TO_RESTORE}`);
     if (found.version === version) return { state: "ok" };
     const after = text.slice(0, found.from) + blockText(e.marker, body, found.eol) + text.slice(found.to);
-    return guard(after) ?? { state: "append-outdated", detail: `block v${found.version} is replaced by v${version}; nothing outside the markers changes`, data: Buffer.from(after) };
+    return guard(after) ?? { state: "append-outdated", detail: `block v${found.version} is replaced by v${version}; nothing outside the markers changes`, data: Buffer.from(after, "latin1") };
   }
   if (scan.uncertain) return blocked("the file could not be read as TOML (a line the scanner does not understand), so nothing is appended; fix the file or merge the block by hand");
-  const paths = scan.paths;
-  const tables = e.conflictTables.filter((t) => [...paths].some((p) => p === t || p.startsWith(`${t}.`)));
+  const region = seed === null ? null : repoRegion(text, e.marker, scan);
+  // The repo-owned region is the repo's: what it defines is not a conflict with the block it sits beside.
+  const rest = region ? scanToml(text.slice(0, region.from) + text.slice(region.to)) : scan;
+  const tables = e.conflictTables.filter((t) => [...rest.paths].some((p) => p === t || p.startsWith(`${t}.`)));
   const files = shadowing(e, targetRoot);
   if (tables.length || files.length) {
     const why = [tables.length ? `already defines ${tables.join(", ")}` : null, ...files].filter(Boolean);
     return blocked(`${why.join(" and ")}; merge the standard's block by hand (it is never edited over)`);
   }
-  const data = appendBlock(e, body, cur);
-  return guard(data.toString("utf8")) ?? { state: "append-pending", data };
+  const data = appendBlock(e, body, region ? null : seed, cur);
+  return guard(data.toString("latin1")) ?? { state: "append-pending", data };
 }
 
-/** The file's bytes plus the block: the existing bytes are never touched. */
-function appendBlock(e, body, cur) {
+/** The file's bytes plus the block (and the repo-owned region when it is not there yet): existing bytes are never touched. */
+function appendBlock(e, body, seed, cur) {
   const existing = cur ?? Buffer.alloc(0);
-  const eol = eolOf(existing.toString("utf8"));
+  const eol = eolOf(existing.toString("latin1"));
   const gap = existing.length === 0 ? "" : existing.at(-1) === 0x0a ? eol : eol + eol;
-  return Buffer.concat([existing, Buffer.from(`${gap}${blockText(e.marker, body, eol)}${eol}`)]);
+  const own = seed === null ? "" : `${eol}${`# ${e.marker} repo-owned\n${norm(seed)}# end ${e.marker} repo-owned`.replace(/\n/g, eol)}${eol}`;
+  return Buffer.concat([existing, Buffer.from(`${gap}${blockText(e.marker, body, eol)}${eol}${own}`, "latin1")]);
 }
 
 // ---- what a repo's own members must still do after a block is in ------------------------------------------------------

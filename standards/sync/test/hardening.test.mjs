@@ -3,7 +3,7 @@
 // profile priority and orphans, and file modes. Everything runs against temp trees.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { chmodSync, cpSync, readFileSync, rmSync, statSync } from "node:fs";
+import { chmodSync, cpSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { LOCK_PATH, scanToml, tomlPaths } from "../sync.mjs";
@@ -618,4 +618,163 @@ test("REQUIRE_HEADS turns a fallback to the pinned fixtures into a failure", () 
   assert.doesNotThrow(() => assertHeadsWhenRequired({ from: "heads" }, { REQUIRE_HEADS: "1" }));
   assert.doesNotThrow(() => assertHeadsWhenRequired({ from: "fixtures" }, {}));
   assert.doesNotThrow(() => assertHeadsWhenRequired({ from: "fixtures" }, { REQUIRE_HEADS: "" }));
+});
+
+// ---- round 5: repo-owned lines live outside the block ------------------------------------------------------------------------
+const SEED = '[package.metadata.tankster]\npaths = ["src"]  # repo-specific\n';
+const SEED_START = `# ${MARKER} repo-owned`;
+const SEED_END = `# end ${MARKER} repo-owned`;
+const seedStd = (over = {}, fragment = FRAGMENT) => {
+  const s = appendStd({ seed_source: "rust/repo-owned.toml", ...over }, fragment);
+  put(s, "rust/repo-owned.toml", SEED);
+  return s;
+};
+const seedWritten = (over = {}) => {
+  const s = seedStd(over);
+  const t = cargoRepo();
+  assert.equal(sync(s, t, "--write").code, 0);
+  return { s, t };
+};
+
+test("repo-owned part: the first append writes the block, then a repo-owned region once; cargo parses it", () => {
+  const { s, t } = seedWritten();
+  const text = read(t, "Cargo.toml");
+  assert.ok(text.startsWith(CARGO));
+  const lines = text.split("\n");
+  assert.ok(lines.includes(START()) && lines.includes(END) && lines.includes(SEED_START) && lines.includes(SEED_END));
+  assert.ok(text.indexOf(END) < text.indexOf(SEED_START), "the block first, the repo-owned region after it");
+  assert.ok(text.includes(SEED.trim()));
+  assert.equal(cargoState(t, s, "--check").state.state, "ok");
+  assert.ok(!(START() + SEED).includes(SEED_START), "the repo-owned marker is not the block's marker");
+  assertCargoParses(t);
+});
+
+test("repo-owned part: editing it is not an edit of the block: --check stays clean, an update leaves it alone", () => {
+  const { s, t } = seedWritten();
+  const edited = read(t, "Cargo.toml").replace('paths = ["src"]', 'paths = ["mypkg", "tests"]\nextra = true');
+  put(t, "Cargo.toml", edited);
+  for (const flag of ["--check", "--write"]) {
+    const r = cargoState(t, s, flag);
+    assert.equal(r.state.state, "ok", flag);
+    assert.equal(r.code, 0);
+  }
+  assert.equal(read(t, "Cargo.toml"), edited);
+  put(s, "rust/lints.fragment.toml", V2);
+  assert.equal(cargoState(t, s, "--write").state.state, "append-outdated");
+  const now = read(t, "Cargo.toml");
+  assert.ok(now.includes('paths = ["mypkg", "tests"]\nextra = true'), "the repo's edit survives a standard bump");
+  assert.ok(now.includes('unwrap_used = "warn"'));
+  assert.equal(cargoState(t, s, "--check").code, 0);
+});
+
+test("repo-owned part: it is written once. Restoring a damaged block (delete it, run again) appends the block only", () => {
+  const { s, t } = seedWritten({ conflict_tables: ["workspace.lints", "package.metadata.tankster"] });
+  const text = read(t, "Cargo.toml");
+  const { before, after } = blockOf(text);
+  put(t, "Cargo.toml", `${before}${after}`.replace(/\n\n+# tankster/, "\n\n# tankster"));
+  const r = cargoState(t, s, "--write");
+  assert.equal(r.state.state, "append-pending", JSON.stringify(r.state));
+  const now = read(t, "Cargo.toml");
+  assert.equal([...now.matchAll(new RegExp(`^${SEED_START}$`, "gm"))].length, 1, "no second repo-owned region");
+  assert.equal(cargoState(t, s, "--check").state.state, "ok");
+});
+
+test("repo-owned part: a table in both parts is refused as a duplicate, and nothing is written", () => {
+  const s = seedStd();
+  put(s, "rust/repo-owned.toml", '[workspace.lints.rust]\nunsafe_code = "warn"\n');
+  const t = cargoRepo();
+  const r = cargoState(t, s, "--write");
+  assert.equal(r.state.state, "blocked");
+  assert.match(r.state.detail, /workspace\.lints\.rust/);
+  assert.equal(read(t, "Cargo.toml"), CARGO);
+});
+
+test("repo-owned part: the manifest names it only on append entries, inside a standards directory", () => {
+  for (const edit of [
+    (m) => (m.files.find((f) => f.path === "deny.toml").seed_source = "rust/clippy.toml"),
+    (m) => (m.files.find((f) => f.path === "Cargo.toml").seed_source = "../README.md"),
+    (m) => (m.files.find((f) => f.path === "Cargo.toml").seed_source = "sync/sync.mjs"),
+    (m) => (m.files.find((f) => f.path === "Cargo.toml").seed_source = "rust/not-there.toml"),
+  ]) {
+    const copy = cloneStd();
+    rewriteManifest(copy, edit);
+    const r = run(["--standards", copy, "--target", cargoRepo()]);
+    assert.equal(r.code, 2);
+    assert.match(r.stderr, /seed_source|source|missing/);
+  }
+});
+
+test("an edited block says how to get back: restore the text, or delete the block and run again; repo settings go outside it", () => {
+  const { s, t } = written();
+  put(t, "Cargo.toml", read(t, "Cargo.toml").replace('unsafe_code = "forbid"', 'unsafe_code = "deny"'));
+  const detail = cargoState(t, s, "--check").state.detail;
+  assert.match(detail, /restore/i);
+  assert.match(detail, /delete/i);
+  assert.match(detail, /outside/i);
+});
+
+// ---- round 5 minors -----------------------------------------------------------------------------------------------------------------
+test("bytes outside an outdated block are replaced byte for byte, invalid UTF-8 included", () => {
+  const { s, t } = written();
+  const text = Buffer.from(read(t, "Cargo.toml"), "utf8");
+  const at = text.indexOf("[package]");
+  const withBad = Buffer.concat([text.subarray(0, at), Buffer.from("# caf\xe9 \xff\n", "latin1"), text.subarray(at), Buffer.from("\n# na\xefve tail \xfe\n", "latin1")]);
+  writeFileSync(join(t, "Cargo.toml"), withBad);
+  put(s, "rust/lints.fragment.toml", V2);
+  const r = cargoState(t, s, "--write");
+  assert.equal(r.state.state, "append-outdated");
+  const now = readFileSync(join(t, "Cargo.toml"));
+  const a = withBad.indexOf(`# ${MARKER} v`);
+  const b = withBad.indexOf(END) + END.length;
+  assert.ok(now.subarray(0, a).equals(withBad.subarray(0, a)), "the bytes before are identical");
+  assert.ok(now.subarray(now.length - (withBad.length - b)).equals(withBad.subarray(b)), "the bytes after are identical");
+  assert.ok(now.includes(START(V2)));
+  assert.ok(!now.includes(Buffer.from([0xef, 0xbf, 0xbd])), "no replacement character was introduced");
+});
+
+test("a byte-order mark before a block on the first line is skipped, not mistaken for text", () => {
+  const { s } = written();
+  const t = cargoRepo("");
+  const block = `${START()}\n${FRAGMENT.replace(/\n*$/, "\n")}${END}\n`;
+  writeFileSync(join(t, "Cargo.toml"), Buffer.concat([Buffer.from([0xef, 0xbb, 0xbf]), Buffer.from(block)]));
+  assert.equal(cargoState(t, s, "--check").state.state, "ok");
+  put(s, "rust/lints.fragment.toml", V2);
+  assert.equal(cargoState(t, s, "--write").state.state, "append-outdated");
+  const now = readFileSync(join(t, "Cargo.toml"));
+  assert.deepEqual([...now.subarray(0, 3)], [0xef, 0xbb, 0xbf], "the BOM is kept");
+  assert.ok(now.toString("utf8").includes(START(V2)));
+});
+
+test("a block that gained blank lines is an edited block: the version covers every byte of the body", () => {
+  const { s, t } = written();
+  const text = read(t, "Cargo.toml");
+  put(t, "Cargo.toml", text.replace(END, `\n\n${END}`));
+  const r = cargoState(t, s, "--check");
+  assert.equal(r.state.state, "blocked");
+  put(t, "Cargo.toml", text.replace(START(), `${START()}\n`));
+  assert.equal(cargoState(t, s, "--check").state.state, "blocked");
+});
+
+test("the Python template is green on a fresh repo: it declares a project and its dev packages, and the caller installs them", () => {
+  const out = join(tmp("std-asm-"), "repo");
+  const r = spawnSync(process.execPath, [join(STD, "template", "assemble.mjs"), "--lang", "python", "--out", out], { encoding: "utf8" });
+  assert.equal(r.status, 0, r.stderr);
+  const toml = read(out, "pyproject.toml");
+  assert.match(toml, /^\[project\]$/m);
+  assert.match(toml, /^\[dependency-groups\]$/m);
+  const dev = /^dev = \[([^\]]*)\]/m.exec(toml)?.[1] ?? "";
+  for (const pkg of ["hypothesis", "pytest"]) assert.ok(dev.includes(pkg), `${pkg} is in the dev group`);
+  const ci = read(STD, "template/lang/python/.github/workflows/ci.yml");
+  assert.match(ci, /install:.*hypothesis/, "the shared pipeline's install step gets the test packages");
+  assert.equal(scanToml(toml).uncertain, false);
+  assert.equal(run(["--standards", STD, "--target", out, "--check"]).code, 0);
+  if (spawnSync("python3", ["-c", "import hypothesis, pytest"]).status === 0) {
+    const t = spawnSync("python3", ["-m", "pytest", "-q", "-p", "no:cacheprovider"], { cwd: out, encoding: "utf8" });
+    assert.equal(t.status, 0, t.stdout + t.stderr);
+  }
+});
+
+test("the sync README tells consumers to put the pull-request limits file under CODEOWNERS", () => {
+  const text = readFileSync(join(REAL_STANDARDS, "sync", "README.md"), "utf8");
+  assert.match(text, /CODEOWNERS/);
 });

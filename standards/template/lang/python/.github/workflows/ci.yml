@@ -24,6 +24,7 @@ jobs:
     with:
       python-version: "3.12"
       lint-strict: true
+      install: python -m pip install pytest hypothesis
       verify: python -m pytest -q
 
   security:

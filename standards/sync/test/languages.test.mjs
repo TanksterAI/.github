@@ -74,7 +74,7 @@ test("the template keeps no copy of a config the language branches own", () => {
   const walk = (d) => readdirSync(d, { withFileTypes: true }).forEach((n) => (n.isDirectory() ? walk(join(d, n.name)) : files.push(join(d, n.name).slice(TEMPLATE.length + 1))));
   walk(join(TEMPLATE, "lang"));
   assert.deepEqual(files.sort(), [
-    "lang/node/.github/workflows/ci.yml", "lang/node/.nvmrc", "lang/python/.github/workflows/ci.yml",
+    "lang/node/.github/workflows/ci.yml", "lang/node/.nvmrc", "lang/python/.github/workflows/ci.yml", "lang/python/pyproject.toml",
     "lang/rust/.github/workflows/ci.yml", "lang/rust/Cargo.toml", "lang/rust/src/lib.rs",
   ]);
   for (const forbidden of ["biome.shared.json", "biome.json", "ruff.toml", "ruff.shared.toml", "rustfmt.toml", "clippy.toml"]) {

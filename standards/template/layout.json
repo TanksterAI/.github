@@ -9,6 +9,7 @@
     { "to": ".github/workflows/ci.yml", "from": "lang/python/.github/workflows/ci.yml", "languages": ["python"] },
     { "to": ".github/workflows/ci.yml", "from": "lang/rust/.github/workflows/ci.yml", "languages": ["rust"] },
     { "to": "Cargo.toml", "from": "lang/rust/Cargo.toml", "languages": ["rust"] },
+    { "to": "pyproject.toml", "from": "lang/python/pyproject.toml", "languages": ["python"] },
     { "to": "src/lib.rs", "from": "lang/rust/src/lib.rs", "languages": ["rust"] },
     { "to": "tests/test_properties.py", "from": "python/hypothesis_example_test.py", "root": "standards", "languages": ["python"] }
   ]
