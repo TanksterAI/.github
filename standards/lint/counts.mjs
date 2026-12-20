@@ -51,6 +51,11 @@ const astGrep = (cwd) => {
     ['scan', '-c', join(here, 'ast-grep', 'sgconfig.yml'), '--json=stream', ...globs, '.'],
     cwd,
   );
+  // Exit 0 is a clean run and 1 is a run with findings. Anything else, or 1 with no output, means
+  // the rules did not run: counting that as zero would let a broken rule file pass the ratchet.
+  if (![0, 1].includes(result.status) || (result.status === 1 && !result.stdout)) {
+    throw new UsageError(`ast-grep did not run its rules (exit ${result.status}): ${result.stderr.trim()}`);
+  }
   return tally(lines(result.stdout).map((line) => `ast-grep/${JSON.parse(line).ruleId}`));
 };
 
