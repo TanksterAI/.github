@@ -11,9 +11,17 @@ appears that the baseline does not hold.
     ratchet.py --format ruff --baseline ratchet-baseline.json --update < report.json
 
 The baseline is a JSON object of rule name to count. `--update` lowers counts
-to today's numbers and drops rules that reached zero; it never raises one, and
-it refuses to create a baseline that is missing unless `--init` is given (the
-first run in a repo records what is there, once, in a reviewed commit).
+to today's numbers and drops rules that reached zero. It never raises one: if
+any count rose or a new rule appeared, `--update` writes nothing at all, so a
+baseline is never half-updated. It refuses to create a baseline that is missing
+unless `--init` is given (the first run in a repo records what is there, once,
+in a reviewed commit).
+
+Input is checked before anything is counted. Empty standard input, output that
+is not the shape the format needs, and a clippy run without its
+`build-finished` line are all usage errors (exit 2): a tool that crashed or was
+missing must never read as zero findings. The command that feeds this script
+must also stop when the tool exits non-zero; see the repo's commands.toml.
 
 Exit codes: 0 no count rose, 1 a count rose or a new rule appeared, 2 usage or
 input error.
@@ -34,8 +42,17 @@ from pathlib import Path
 from typing import Any
 
 
+def need_input(text: str) -> str:
+    """Empty input is an error: it is what a missing or crashed tool leaves behind."""
+    if not text.strip():
+        raise ValueError("no input on standard input (the tool crashed or is missing?)")
+    return text
+
+
 def count_ruff(text: str) -> Counter[str]:
-    data = json.loads(text or "[]")
+    data = json.loads(need_input(text))
+    if not isinstance(data, list) or not all(isinstance(item, dict) for item in data):
+        raise ValueError("ruff output must be a JSON array of findings")
     return Counter(item["code"] for item in data if item.get("code"))
 
 
@@ -61,9 +78,14 @@ def parse_json_line(line: str) -> dict[str, Any] | None:
 def count_clippy(text: str, level: str | None = None) -> Counter[str]:
     seen: set[tuple[str, str, int, int]] = set()
     counts: Counter[str] = Counter()
-    for line in text.splitlines():
+    finished = False
+    for line in need_input(text).splitlines():
         msg = parse_json_line(line.strip())
-        if msg is None or msg.get("reason") != "compiler-message":
+        if msg is None:
+            continue
+        if msg.get("reason") == "build-finished":
+            finished = True
+        if msg.get("reason") != "compiler-message":
             continue
         body = msg.get("message", {})
         if level is not None and body.get("level") != level:
@@ -78,16 +100,23 @@ def count_clippy(text: str, level: str | None = None) -> Counter[str]:
         if key not in seen:
             seen.add(key)
             counts[code] += 1
+    if not finished:
+        raise ValueError("clippy output has no build-finished line: cargo did not finish")
     return counts
 
 
 def count_golangci(text: str) -> Counter[str]:
-    data = json.loads(text or "{}")
-    return Counter(i["FromLinter"] for i in (data.get("Issues") or []) if i.get("FromLinter"))
+    data = json.loads(need_input(text))
+    if not isinstance(data, dict) or "Issues" not in data:
+        raise ValueError("golangci-lint output must be its JSON report with an Issues key")
+    return Counter(i["FromLinter"] for i in (data["Issues"] or []) if i.get("FromLinter"))
 
 
 def count_counts(text: str) -> Counter[str]:
-    return Counter({k: int(v) for k, v in json.loads(text or "{}").items()})
+    data = json.loads(need_input(text))
+    if not isinstance(data, dict):
+        raise ValueError("counts input must be a JSON object of rule to count")
+    return Counter({k: int(v) for k, v in data.items()})
 
 
 FORMATS = {
@@ -125,6 +154,22 @@ def write_baseline(path: Path, counts: dict[str, int]) -> None:
     path.write_text(json.dumps(kept, indent=2, sort_keys=True) + "\n", encoding="utf-8")
 
 
+def update(
+    path: Path, baseline: dict[str, int], current: Counter[str], rises: list[str], falls: list[str]
+) -> int:
+    """Lower the baseline, all or nothing: any rise writes nothing."""
+    if rises:
+        for line in rises:
+            err(f"ratchet: RISE {line}")
+        err("ratchet: nothing written: fix the rises, then run --update again")
+        return 1
+    lowered = {rule: min(baseline.get(rule, 0), current.get(rule, 0)) for rule in baseline}
+    write_baseline(path, lowered)
+    for line in falls:
+        out(f"ratchet: lowered {line}\n")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
@@ -140,11 +185,11 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--init", action="store_true", help="with --update: create a missing baseline")
     args = ap.parse_args(argv)
 
+    if args.level is not None and args.format != "clippy":
+        err("ratchet: --level applies to the clippy format only")
+        return 2
     try:
         text = sys.stdin.read()
-        if args.level is not None and args.format != "clippy":
-            err("ratchet: --level applies to the clippy format only")
-            return 2
         current = (
             count_clippy(text, args.level)
             if args.format == "clippy"
@@ -165,13 +210,7 @@ def main(argv: list[str] | None = None) -> int:
 
     rises, falls = compare(current, baseline)
     if args.update:
-        lowered = {rule: min(baseline.get(rule, 0), current.get(rule, 0)) for rule in baseline}
-        write_baseline(args.baseline, lowered)
-        for line in falls:
-            out(f"ratchet: lowered {line}\n")
-        for line in rises:
-            err(f"ratchet: NOT raised {line}")
-        return 1 if rises else 0
+        return update(args.baseline, baseline, current, rises, falls)
     for line in rises:
         err(f"ratchet: RISE {line}")
     for line in falls:

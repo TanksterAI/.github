@@ -90,6 +90,7 @@ class Ratchet(unittest.TestCase):
         )
         noise = '{"reason":"build-finished"}\nnot json'
         self.base.write_text("{}")
+        noise = noise + '\n{"reason":"build-finished","success":true}'
         r = run(["--format", "clippy", "--baseline", str(self.base)], f"{line}\n{line}\n{noise}\n")
         self.assertEqual(r.returncode, 1)
         self.assertIn("clippy::too_many_lines: 0 -> 1", r.stderr)
@@ -103,7 +104,11 @@ class Ratchet(unittest.TestCase):
             return json.dumps({"reason": "compiler-message", "message": body})
 
         text = "\n".join(
-            [msg("clippy::unwrap_used", "error", 1), msg("clippy::too_many_lines", "warning", 2)]
+            [
+                msg("clippy::unwrap_used", "error", 1),
+                msg("clippy::too_many_lines", "warning", 2),
+                '{"reason":"build-finished","success":true}',
+            ]
         )
         self.base.write_text(json.dumps({"clippy::too_many_lines": 1}))
         args = ["--format", "clippy", "--baseline", str(self.base)]
@@ -126,6 +131,41 @@ class Ratchet(unittest.TestCase):
         self.assertEqual(
             run(["--format", "golangci", "--baseline", str(self.base)], report).returncode, 1
         )
+
+
+    def test_empty_input_fails_closed_and_writes_nothing(self) -> None:
+        # a missing binary or a crashed tool leaves standard input empty: never a pass
+        before = self.base.read_text()
+        self.assertEqual(run(self.args(), "").returncode, 2)
+        self.assertEqual(run(self.args("--update"), "").returncode, 2)
+        self.assertEqual(run(self.args("--update"), "   \n").returncode, 2)
+        self.assertEqual(self.base.read_text(), before)
+
+    def test_crash_shaped_output_is_rejected_for_every_format(self) -> None:
+        self.assertEqual(run(self.args(), "{}").returncode, 2)  # ruff wants an array
+        self.assertEqual(
+            run(["--format", "clippy", "--baseline", str(self.base)], '{"reason":"compiler-message"}').returncode,
+            2,  # cargo never finished: no build-finished line
+        )
+        self.assertEqual(
+            run(["--format", "golangci", "--baseline", str(self.base)], "{}").returncode, 2
+        )
+        self.assertEqual(
+            run(["--format", "counts", "--baseline", str(self.base)], "[]").returncode, 2
+        )
+
+    def test_update_writes_nothing_when_any_count_rose(self) -> None:
+        # a half-applied update that lowers one rule and refuses another is never written
+        before = self.base.read_text()
+        r = run(self.args("--update"), ruff_report(["PLR0912"] * 5))
+        self.assertEqual(r.returncode, 1)
+        self.assertEqual(self.base.read_text(), before)
+        self.assertIn("nothing written", r.stderr)
+
+    def test_update_lowers_every_fall_when_nothing_rose(self) -> None:
+        r = run(self.args("--update"), ruff_report(["PLR0912"]))
+        self.assertEqual(r.returncode, 0)
+        self.assertEqual(json.loads(self.base.read_text()), {"PLR0912": 1})
 
 
 if __name__ == "__main__":
