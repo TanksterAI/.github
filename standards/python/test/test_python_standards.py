@@ -17,7 +17,9 @@ directory for inspection.
 # needs no pytest; S603: it runs fixed tool commands in temp directories.)
 from __future__ import annotations
 
+import contextlib
 import importlib.util
+import io
 import os
 import re
 import shutil
@@ -170,6 +172,7 @@ class Fixture:
         (self.root / "src/fixture_pkg/calc.py").write_text(TYPED, encoding="utf-8")
         (self.root / "tests/test_calc.py").write_text(TEST_CALC, encoding="utf-8")
         shutil.copy(STD / "hypothesis_example_test.py", self.root / "tests/test_properties.py")
+        shutil.copy(STD / "hypothesis_conftest.py", self.root / "tests/conftest.py")
         return self
 
     def uv(self, *args: str, env: dict[str, str] | None = None) -> subprocess.CompletedProcess[str]:
@@ -210,6 +213,7 @@ class FilesExist(unittest.TestCase):
             "pyproject.repo.toml",
             "ruff.toml",
             "hypothesis_example_test.py",
+            "hypothesis_conftest.py",
             "mutmut-diff.py",
             "commands.md",
             "README.md",
@@ -288,6 +292,12 @@ class FilesExist(unittest.TestCase):
         docs = (STD / "README.md").read_text() + (STD / "commands.md").read_text()
         for name, version in PINS.items():
             self.assertIn(f"{name}=={version}", docs, f"{name}=={version} missing from docs")
+
+    def test_profiles_are_registered_in_conftest_not_the_example(self) -> None:
+        example = (STD / "hypothesis_example_test.py").read_text(encoding="utf-8")
+        conftest = (STD / "hypothesis_conftest.py").read_text(encoding="utf-8")
+        self.assertNotIn("register_profile", example)
+        self.assertIn("register_profile", conftest)
 
     def test_no_ticket_ids_or_secrets(self) -> None:
         pattern = re.compile(r"\b[A-Z]{2,6}-\d{1,5}\b|ghp_|github_pat_|AKIA[0-9A-Z]{8}")
@@ -456,6 +466,21 @@ class PytestHypothesisTests(unittest.TestCase):
         )
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
 
+    def test_profile_is_loaded_before_a_property_module_is_collected(self) -> None:
+        """conftest.py loads the profile, so a module collected first sees it too."""
+        p = FIX.root / "tests" / "test_a_first.py"
+        p.write_text(
+            "from hypothesis import settings\n\n\n"
+            "def test_mutation_profile_is_active() -> None:\n"
+            "    assert settings.default.max_examples == 20\n",
+            encoding="utf-8",
+        )
+        try:
+            r = FIX.uv("pytest", "-q", str(p), env={"HYPOTHESIS_PROFILE": "mutation"})
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        finally:
+            p.unlink()
+
     def test_unknown_profile_fails_loudly(self) -> None:
         r = FIX.uv("pytest", "-q", "tests/test_properties.py", env={"HYPOTHESIS_PROFILE": "nope"})
         self.assertNotEqual(r.returncode, 0)
@@ -598,6 +623,136 @@ class MutmutDiffUnit(unittest.TestCase):
                 self.m.run_mutmut(cfg, 'only_mutate = ["src/a.py"]\n', None)
             self.assertEqual(cfg.read_text(encoding="utf-8"), before)
 
+    def _run_with_failing_restore(
+        self, cfg: Path, *, survivors: str, max_survivors: int | None, bad_bytes: bool, code: int
+    ) -> tuple[int, str]:
+        """Run with a mutmut that exits `code`, then corrupt the config so the restore fails."""
+
+        def fake_run(cmd: list[str], **_: object) -> subprocess.CompletedProcess[str]:
+            if cmd[-1] == "run":
+                if bad_bytes:
+                    # the user leaves bytes that are not UTF-8 in the file during the run
+                    cfg.write_bytes(cfg.read_bytes() + b"\xff\xfe\n")
+                return subprocess.CompletedProcess(cmd, code, stdout="", stderr="")
+            return subprocess.CompletedProcess(cmd, 0, stdout=survivors, stderr="")
+
+        err = io.StringIO()
+        real_write = self.m.write_block
+        calls: list[int] = []
+
+        def restore_fails(path: Path, body: str) -> None:
+            calls.append(1)
+            if len(calls) == 2:  # the first call fills the block, the second is the restore
+                raise OSError("permission denied")
+            real_write(path, body)
+
+        # With bad bytes the real restore fails on its own: it reads the file as UTF-8.
+        patched_write = restore_fails if not bad_bytes else real_write
+        with (
+            mock.patch.object(self.m.subprocess, "run", fake_run),
+            mock.patch.object(self.m, "write_block", patched_write),
+            contextlib.redirect_stderr(err),
+        ):
+            got = self.m.run_mutmut(cfg, 'only_mutate = ["src/a.py"]\n', max_survivors)
+        return got, err.getvalue()
+
+    def test_failed_restore_on_oserror_keeps_the_run_exit_code(self) -> None:
+        """A restore that raises OSError must not hide the run's own exit code."""
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg = self._config(tmp)
+            got, err = self._run_with_failing_restore(
+                cfg, survivors="", max_survivors=None, bad_bytes=False, code=5
+            )
+            self.assertEqual(got, 5)
+            self.assertIn("could not put the managed block back", err)
+
+    def test_failed_restore_keeps_the_survivor_gate_result(self) -> None:
+        """Survivors above the limit still return 1 when the restore fails afterwards."""
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg = self._config(tmp)
+            got, err = self._run_with_failing_restore(
+                cfg,
+                survivors="pkg.a.f__mutmut_1: survived\n",
+                max_survivors=0,
+                bad_bytes=False,
+                code=0,
+            )
+            self.assertEqual(got, 1)
+            self.assertIn("could not put the managed block back", err)
+
+    def test_restore_that_cannot_decode_the_file_keeps_the_run_result(self) -> None:
+        """Non-UTF-8 bytes left in the config make the restore raise UnicodeDecodeError."""
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg = self._config(tmp)
+            got, err = self._run_with_failing_restore(
+                cfg, survivors="", max_survivors=None, bad_bytes=True, code=0
+            )
+            self.assertEqual(got, 0)
+            self.assertIn("could not put the managed block back", err)
+
+    def test_source_root_dot_selects_the_whole_tree(self) -> None:
+        for root in (".", "./"):
+            with self.subTest(root=root):
+                got = self.m.select_files(["module.py", "pkg/x.py", "tests/test_m.py"], [root], [])
+                self.assertEqual(got, ["module.py", "pkg/x.py"])
+
+    def test_directory_boundary_still_applies_to_named_roots(self) -> None:
+        self.assertEqual(self.m.select_files(["srcx/a.py", "src/a.py"], ["src"], []), ["src/a.py"])
+
+    def test_test_files_under_a_source_root_are_not_selected(self) -> None:
+        changed = [
+            "src/pkg/tests/test_a.py",
+            "src/pkg/test_b.py",
+            "src/pkg/x_test.py",
+            "src/pkg/conftest.py",
+            "src/test/t.py",
+            "src/pkg/testing.py",
+            "src/pkg/latest.py",
+        ]
+        got = self.m.select_files(changed, ["src"], [])
+        self.assertEqual(got, ["src/pkg/latest.py", "src/pkg/testing.py"])
+
+    @unittest.skipUnless(os.sep == "/", "a backslash separates names only on Windows")
+    def test_a_backslash_in_a_posix_name_is_part_of_the_name(self) -> None:
+        self.assertEqual(self.m.select_files(["src/a\\b.py"], ["src"], []), ["src/a\\b.py"])
+
+    def test_names_outside_the_basic_plane_render_as_valid_toml(self) -> None:
+        names = ["src/\U0001f642.py", 'src/q"b\\s\r\t.py', "src/caf\u00e9.py"]
+        data = tomllib.loads(self.m.render_only_mutate(names))
+        self.assertEqual(data["only_mutate"], names)
+
+    def test_a_failing_results_call_is_an_error_and_the_block_is_restored(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg = self._config(tmp)
+            before = cfg.read_text(encoding="utf-8")
+
+            def fake_run(cmd: list[str], **_: object) -> subprocess.CompletedProcess[str]:
+                if cmd[-1] == "results":
+                    return subprocess.CompletedProcess(cmd, 4, stdout="", stderr="results boom\n")
+                return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+
+            err = io.StringIO()
+            with (
+                mock.patch.object(self.m.subprocess, "run", fake_run),
+                contextlib.redirect_stderr(err),
+            ):
+                code = self.m.run_mutmut(cfg, 'only_mutate = ["src/a.py"]\n', None)
+            self.assertEqual(code, 2)
+            self.assertIn("results boom", err.getvalue())
+            self.assertEqual(cfg.read_text(encoding="utf-8"), before)
+
+    def test_a_failed_replace_keeps_the_old_config_and_leaves_no_temp_file(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg = self._config(tmp)
+            before = cfg.read_text(encoding="utf-8")
+            with (
+                mock.patch.object(self.m.os, "replace", side_effect=OSError("disk full")),
+                self.assertRaises(OSError),
+            ):
+                self.m.write_block(cfg, 'only_mutate = ["src/a.py"]\n')
+            self.assertEqual(cfg.read_text(encoding="utf-8"), before)
+            self.assertEqual(sorted(p.name for p in Path(tmp).iterdir()), ["pyproject.toml"])
+
     def test_render_block_is_valid_toml(self) -> None:
         text = self.m.render_only_mutate(["src/a.py", 'src/we"ird.py', "src/a[1].py"])
         data = tomllib.loads(text)
@@ -711,8 +866,9 @@ class MutmutDiffCli(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertEqual(sorted(tomllib.loads(r.stdout)["only_mutate"]), sorted(names))
 
-    def test_non_ascii_names_survive_the_worktree_diff_and_any_locale(self) -> None:
-        """Both git calls use -z; names are decoded as UTF-8 whatever the locale says."""
+    def test_non_ascii_names_survive_the_worktree_diff_under_the_c_locale(self) -> None:
+        """Git output is read as bytes and decoded as UTF-8; UTF-8 mode lets the file checks
+        open non-ASCII names while the locale is C."""
         d = self.make_repo()
         committed, loose = "src/caf\u00e9.py", "src/na\u00efve \u65e5\u672c.py"
         (d / committed).write_text("def f(x: int) -> int:\n    return x\n", encoding="utf-8")
@@ -720,10 +876,23 @@ class MutmutDiffCli(unittest.TestCase):
         git(d, "commit", "-q", "-m", "committed")
         (d / loose).write_text("def g(x: int) -> int:\n    return x\n", encoding="utf-8")
         git(d, "add", "-N", loose)  # known to git, not committed: only the worktree diff has it
-        env = {"LC_ALL": "C", "PYTHONUTF8": "0", "PYTHONCOERCECLOCALE": "0"}
+        env = {"LC_ALL": "C", "PYTHONUTF8": "1", "PYTHONCOERCECLOCALE": "0"}
         r = run([sys.executable, str(MUTMUT_DIFF), "--base", "main", "--worktree"], d, env)
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertEqual(sorted(tomllib.loads(r.stdout)["only_mutate"]), sorted([committed, loose]))
+
+    def test_non_ascii_names_on_an_ascii_filesystem_are_a_usage_error(self) -> None:
+        """Dropping such a file silently would exit 3 as if nothing changed: say so instead."""
+        d = self.make_repo()
+        name = "src/caf\u00e9.py"
+        (d / name).write_text("def f(x: int) -> int:\n    return x\n", encoding="utf-8")
+        git(d, "add", "-A")
+        git(d, "commit", "-q", "-m", "non-ascii")
+        env = {"LC_ALL": "C", "PYTHONUTF8": "0", "PYTHONCOERCECLOCALE": "0"}
+        r = run([sys.executable, str(MUTMUT_DIFF), "--base", "main"], d, env)
+        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+        self.assertIn("cannot open", r.stderr)
+        self.assertNotIn("Traceback", r.stderr)
 
     def test_run_from_a_subdirectory_matches_cwd_relative_source_paths(self) -> None:
         """The project lives in proj/; a file of the same shape outside it must not leak in."""
@@ -742,6 +911,79 @@ class MutmutDiffCli(unittest.TestCase):
         self.assertEqual(
             sorted(tomllib.loads(r.stdout)["only_mutate"]), ["src/pkg/a.py", "src/pkg/b.py"]
         )
+
+    def _touch_and_commit(self, d: Path) -> None:
+        (d / "src/pkg/a.py").write_text((d / "src/pkg/a.py").read_text() + "\n# touched\n")
+        git(d, "commit", "-q", "-am", "change")
+
+    def test_a_carriage_return_in_a_name_survives_git(self) -> None:
+        """Text-mode git output would turn the CR into a newline and mangle the name."""
+        d = self.make_repo()
+        name = "src/pkg/a\rb.py"
+        (d / name).write_text("def f(x: int) -> int:\n    return x\n", encoding="utf-8")
+        git(d, "add", "-A")
+        git(d, "commit", "-q", "-m", "cr name")
+        r = self.script(d, "--base", "main")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(tomllib.loads(r.stdout)["only_mutate"], [name])
+
+    def test_a_file_deleted_since_its_commit_is_not_mutated(self) -> None:
+        d = self.make_repo()
+        self._touch_and_commit(d)
+        git(d, "rm", "-q", "src/pkg/a.py")
+        r = self.script(d, "--base", "main", "--worktree")
+        self.assertEqual(r.returncode, 3, r.stdout + r.stderr)
+        self.assertIn("only_mutate = []", (d / "pyproject.toml").read_text())
+
+    def test_a_broken_config_is_a_usage_error_not_a_traceback(self) -> None:
+        d = self.make_repo()
+        (d / "pyproject.toml").write_text("[tool.mutmut\nbroken = \n")
+        r = self.script(d, "--base", "main", "--write")
+        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+        self.assertNotIn("Traceback", r.stderr)
+
+    def test_run_refuses_a_config_that_mutmut_does_not_read(self) -> None:
+        """mutmut reads only ./pyproject.toml; a block written elsewhere would be ignored."""
+        d = self.make_repo()
+        self._touch_and_commit(d)
+        other = d / "other.toml"
+        other.write_text((d / "pyproject.toml").read_text())
+        before, other_before = (d / "pyproject.toml").read_text(), other.read_text()
+        env = {"PATH": f"{FIX.root / '.venv' / 'bin'}{os.pathsep}{os.environ['PATH']}"}
+        r = run(
+            [
+                FIX.venv_bin("python"),
+                str(MUTMUT_DIFF),
+                "--base",
+                "main",
+                "--run",
+                "--config",
+                "other.toml",
+            ],
+            d,
+            env,
+        )
+        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+        self.assertEqual(other.read_text(), other_before)
+        self.assertEqual((d / "pyproject.toml").read_text(), before)
+
+    def test_a_held_lock_refuses_a_write_and_is_left_alone(self) -> None:
+        d = self.make_repo()
+        self._touch_and_commit(d)
+        lock = d / "pyproject.toml.mutmut-diff.lock"
+        lock.write_text("")
+        before = (d / "pyproject.toml").read_text()
+        r = self.script(d, "--base", "main", "--write")
+        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+        self.assertTrue(lock.exists())
+        self.assertEqual((d / "pyproject.toml").read_text(), before)
+
+    def test_the_lock_is_removed_after_a_write(self) -> None:
+        d = self.make_repo()
+        self._touch_and_commit(d)
+        r = self.script(d, "--base", "main", "--write")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertFalse((d / "pyproject.toml.mutmut-diff.lock").exists())
 
     def test_base_that_looks_like_an_option_is_refused(self) -> None:
         d = self.make_repo()
@@ -839,6 +1081,35 @@ class CommandsContract(unittest.TestCase):
 
     def test_mutation_command_points_at_the_script(self) -> None:
         self.assertIn("mutmut-diff.py", self.commands()["mutation"])
+
+    def test_mutation_command_runs_in_both_runner_forms(self) -> None:
+        """A script is run as `python script`, not `python -m python script`. --help proves
+        the command line runs; a real mutation run needs a git history (tested above)."""
+        cmd = self.commands()["mutation"]
+        self.assertNotIn("python -m python", cmd)
+        script = FIX.root / "scripts" / "mutmut-diff.py"
+        script.parent.mkdir(exist_ok=True)
+        shutil.copy(MUTMUT_DIFF, script)
+        venv_path = f"{FIX.root / '.venv' / 'bin'}{os.pathsep}{os.environ['PATH']}"
+        try:
+            for runner, env in (
+                ("uv run --frozen python", {}),
+                ("python", {"PATH": venv_path}),
+            ):
+                with self.subTest(runner=runner):
+                    argv = cmd.replace("{run}", runner).replace(
+                        "--base origin/main --run", "--help"
+                    )
+                    r = run(argv.split(), FIX.root, env)
+                    self.assertEqual(r.returncode, 0, f"{argv}\n{r.stdout}{r.stderr}")
+                    self.assertIn("usage:", r.stdout)
+        finally:
+            shutil.rmtree(FIX.root / "scripts", ignore_errors=True)
+
+    def test_fetch_note_covers_shallow_clones(self) -> None:
+        text = (STD / "commands.md").read_text(encoding="utf-8")
+        self.assertIn("fetch-depth: 0", text)
+        self.assertIn("git fetch --unshallow origin", text)
 
 
 if __name__ == "__main__":

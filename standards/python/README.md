@@ -25,7 +25,8 @@ Versions were checked against PyPI on 19 December 2026.
 | `pyproject.repo.toml` | the repo-owned tables (paths, package names, the mutmut block): a seed a repo copies once and then owns |
 | `ruff.toml` | the Ruff tables of both files merged, for a repo with no `pyproject.toml` |
 | `commands.md` | the six commands every repo exposes, and when each runs |
-| `hypothesis_example_test.py` | a property test with the CI, dev and mutation profiles |
+| `hypothesis_conftest.py` | the Hypothesis profiles (dev, ci, mutation), loaded before any test is collected |
+| `hypothesis_example_test.py` | a property test, run under those profiles |
 | `mutmut-diff.py` | puts the files a branch changed into mutmut's `only_mutate` |
 | `test/test_python_standards.py` | proves all of the above on a fixture project |
 
@@ -46,9 +47,11 @@ Versions were checked against PyPI on 19 December 2026.
    from then on the repo owns them. Every table is in exactly one of the two
    files. Keep the `# >>> mutmut-diff` / `# <<< mutmut-diff` markers, which sit
    inside the `[tool.mutmut]` table of the repo file.
-3. **Copy two files.** `mutmut-diff.py` to `scripts/mutmut-diff.py`, and
-   `hypothesis_example_test.py` to `tests/test_properties.py` (then replace the
-   example function with your own code). Add `mutants/` to `.gitignore`.
+3. **Copy three files.** `mutmut-diff.py` to `scripts/mutmut-diff.py`,
+   `hypothesis_conftest.py` to `tests/conftest.py`, and `hypothesis_example_test.py`
+   to `tests/test_properties.py` (then replace the example function with your own
+   code). Add `mutants/`, `*.mutmut-diff.lock` and `*.mutmut-diff.tmp` to
+   `.gitignore`.
 4. **Run the baseline once and fix what it finds**, in this order: `format-check`,
    `lint`, `typecheck`, `test`, `coverage`. See `commands.md`.
 5. **Set the coverage floor to today's number**, not the 80 in the fragment, if the
@@ -94,18 +97,33 @@ python scripts/mutmut-diff.py --base origin/main --run      # write, mutate, rep
   `do_not_mutate` matches.
 - It never writes an empty list. An empty `only_mutate` means "mutate everything",
   so "nothing changed" is exit code 3 and nothing is written.
-- File names are escaped, so a file called `a[1].py` matches only itself.
+- File names are escaped, so a file called `a[1].py` matches only itself. The
+  rendered line is a valid TOML string for any name, including emoji and
+  control characters.
+- Test files are never selected: anything under a `tests/` or `test/` directory,
+  `test_*.py`, `*_test.py` and `conftest.py`. A source root of `.` selects the
+  whole tree.
+- `--run` works only on `./pyproject.toml`, the file mutmut reads. Given another
+  `--config`, it refuses with exit 2 and writes nothing.
 - `--run` puts the managed block back as it was, and only the block, even if mutmut
   or the write fails; edits made to the rest of `pyproject.toml` meanwhile are kept.
   If the run is killed outright the block stays filled: run `--restore` (see
   `commands.md`).
 - Paths are relative to the directory it runs in (`git diff --relative`), so it also
   works when `pyproject.toml` is in a subdirectory of the repository.
+- One run at a time: every write takes `pyproject.toml.mutmut-diff.lock` beside
+  the config, and a second run refuses with exit 2 while it exists. This is a
+  guard, not isolation: an owner editing the same file in the moment between the
+  script's read and its replace can still lose that edit. Keep the config idle
+  while a run goes. The replace itself is atomic: a failed write leaves the old
+  file whole.
+- A failing `mutmut results` is an error (exit 2) with its stderr printed, and
+  the managed block is still put back.
 - It reports survivors and exits 0. `--max-survivors N` turns the report into a
   gate; start with report only, as the standards research recommends, and set a
   limit only after a repo's real run times are known.
-- Hypothesis tests run under the `mutation` profile (`HYPOTHESIS_PROFILE=mutation`):
-  20 examples, `derandomize=True`.
+- Hypothesis tests run under the `mutation` profile (`HYPOTHESIS_PROFILE=mutation`),
+  which `tests/conftest.py` registers before any test module is collected.
 - Code outside functions is not mutated by mutmut 3. That is a mutmut limit, not a
   gap in this setup.
 

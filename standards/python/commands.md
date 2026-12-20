@@ -10,6 +10,9 @@ same meaning. CI, the local hooks and agents all call these and nothing else, so
 - **pip repos:** `python -m`, inside the virtual environment that
   `pip install -r requirements-dev.txt` filled.
 
+`mutation` runs a script, not a module, so its runner is `uv run --frozen python`
+in a uv repo and plain `python` in a pip repo.
+
 Both forms are tested against a fixture project
 (`test/test_python_standards.py`).
 
@@ -20,7 +23,7 @@ Both forms are tested against a fixture project
 | `typecheck` | `{run} mypy` | any mypy `--strict` error (config: `[tool.mypy]`, `files`) |
 | `test` | `{run} pytest` | a test fails, or pytest strict mode finds an unknown option or marker |
 | `coverage` | `{run} pytest --cov --cov-report=term-missing` | line or branch coverage below `fail_under` |
-| `mutation` | `{run} python scripts/mutmut-diff.py --base origin/main --run` | survivors above `--max-survivors` (report only until a repo sets one) |
+| `mutation` | `{run} scripts/mutmut-diff.py --base origin/main --run` | survivors above `--max-survivors` (report only until a repo sets one) |
 
 ## Which command runs where
 
@@ -31,8 +34,10 @@ Both forms are tested against a fixture project
 | full check | everything above plus `coverage` and `mutation` | `mutation` is the slow tier |
 | pull request, scheduled | `mutation` on the diff | exit 3 means no changed source file: treat as a pass |
 
-`mutation` needs a full git history to diff against: fetch with `fetch-depth: 0`
-or run `git fetch origin main` first. mutmut 3.10.0 uses coverage.py to pick the
+`mutation` needs the full git history to diff against. Check out with
+`fetch-depth: 0`. In a clone that is already shallow, run
+`git fetch --unshallow origin`; `git fetch origin main` alone does not give the
+merge base. mutmut 3.10.0 uses coverage.py to pick the
 tests that reach each mutant on every Python version it supports. Below 3.12 it
 also turns on a reentrancy guard. So 3.12 or newer is recommended for the
 mutation step, not required; the repo can run it on 3.11.
@@ -40,7 +45,9 @@ mutation step, not required; the repo can run it on 3.11.
 If a `--run` is killed outright (SIGKILL, power loss), the `finally` that puts the
 block back never runs and the managed block stays filled in the working
 tree. Run `python scripts/mutmut-diff.py --restore` to empty it, and check
-`git diff pyproject.toml` before committing.
+`git diff pyproject.toml` before committing. The killed run also leaves its lock
+file, `pyproject.toml.mutmut-diff.lock`: check that no run is active, then delete
+it. Until then every write (`--write`, `--run`, `--restore`) refuses with exit 2.
 
 Run the `mutation` command with the Hypothesis profile set, so property tests are
 small and repeatable under mutmut:
@@ -73,5 +80,5 @@ Versions were checked against PyPI on 19 December 2026.
 | --- | --- |
 | 0 | done (with `--run`: mutmut finished and survivors are within `--max-survivors`, or no limit was set) |
 | 1 | survivors above `--max-survivors` |
-| 2 | usage or config error (for example the managed block is missing) |
+| 2 | usage, config or mutmut error: the managed block is missing, `--run` with a `--config` other than `./pyproject.toml`, a lock held by another run, or a failing `mutmut results` |
 | 3 | nothing to mutate: no changed Python file under `source_paths` |

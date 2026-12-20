@@ -9,7 +9,7 @@ from git and puts it into a managed block of the config:
     only_mutate = []
     # <<< mutmut-diff
 
-Usage (run from the repository root):
+Usage (run from the directory that holds pyproject.toml):
 
     mutmut-diff.py --base origin/main              print the TOML line, change nothing
     mutmut-diff.py --base origin/main --write      fill the block in pyproject.toml
@@ -17,40 +17,56 @@ Usage (run from the repository root):
     mutmut-diff.py --base origin/main --run        write, `mutmut run`, report, restore
     mutmut-diff.py --files src/a.py src/b.py       use these names instead of git
 
-Exit codes: 0 done, 1 survivors above --max-survivors (with --run), 2 usage or
-config error, 3 nothing to mutate (no changed source file). Exit 3 prints and
-writes nothing, because an empty `only_mutate` would mutate everything.
+Exit codes: 0 done; 1 survivors above --max-survivors (with --run); 2 usage,
+config or mutmut error (among them: --run with a --config other than
+./pyproject.toml, a lock held by another run, a failing `mutmut results`);
+3 nothing to mutate (no changed source file that still exists). Exit 3 prints
+and writes nothing, because an empty `only_mutate` would mutate everything.
 
 Only Python files under `source_paths` (read from `[tool.mutmut]`, default
-`src`) are kept; deleted files, tests and `do_not_mutate` matches are dropped.
-Paths are taken relative to the directory the script runs in (`git diff
---relative`), so they match `source_paths` even when `pyproject.toml` is in a
-subdirectory of the repository; changes outside that directory are ignored.
+`src`) are kept. Deleted files, tests (anything under a `tests/` or `test/`
+directory, `test_*.py`, `*_test.py`, `conftest.py`) and `do_not_mutate` matches
+are dropped. A source root of "." selects the whole tree. Paths are taken
+relative to the directory the script runs in (`git diff --relative`).
+
+One run at a time. Every write takes a lock file beside the config
+(`pyproject.toml.mutmut-diff.lock`) and removes it when done. A run killed
+outright leaves the lock behind: check that no run is active, then delete it.
+An edit made to the config by its owner in the moment between the script's read
+and its replace is not protected, so keep the config idle while a run goes.
+
 `--run` puts back only the managed block, never the rest of the file, so edits
-made to the config while mutmut runs are kept.
+made to other tables while mutmut runs are kept.
 Needs Python 3.11 or newer (tomllib) and git. Standard library only.
 """
 
 from __future__ import annotations
 
 import argparse
+import contextlib
 import fnmatch
-import json
+import os
 import re
+import shutil
 import subprocess
 import sys
 import tomllib
+from collections.abc import Iterator
 from pathlib import Path
 
 BEGIN = "# >>> mutmut-diff"
 END = "# <<< mutmut-diff"
 EXIT_USAGE = 2
 EXIT_NOTHING = 3
+LOCK_SUFFIX = ".mutmut-diff.lock"
+TMP_SUFFIX = ".mutmut-diff.tmp"
 _BLOCK = re.compile(
     rf"(?P<begin>^{re.escape(BEGIN)}[^\n]*\n)(?P<body>.*?)(?P<end>^{re.escape(END)}[^\n]*$)",
     re.S | re.M,
 )
 _SURVIVORS = re.compile(r"^\s*\S+: survived\s*$", re.M)
+_TEST_DIRS = frozenset({"test", "tests"})
+_TOML_ESCAPE = {'"': '\\"', "\\": "\\\\"}
 
 
 def glob_escape(path: str) -> str:
@@ -59,23 +75,49 @@ def glob_escape(path: str) -> str:
 
 
 def _norm(path: str) -> str:
-    path = path.replace("\\", "/")
+    """A name with '/' separators. Git always writes '/', so a backslash in a POSIX name is
+    part of the name; only the platform's own separator is converted."""
+    if os.sep != "/":
+        path = path.replace(os.sep, "/")
     while path.startswith("./"):
         path = path[2:]
     return path.rstrip("/")
+
+
+def _root(path: str) -> str:
+    """A source root as a prefix: '.' and './' mean the whole tree (the empty prefix)."""
+    norm = _norm(path)
+    return "" if norm in ("", ".") else norm
+
+
+def _under(name: str, root: str) -> bool:
+    return root == "" or name == root or name.startswith(root + "/")
+
+
+def _is_test(name: str) -> bool:
+    parts = name.split("/")
+    base = parts[-1]
+    return (
+        any(part in _TEST_DIRS for part in parts[:-1])
+        or base.startswith("test_")
+        or base.endswith("_test.py")
+        or base == "conftest.py"
+    )
 
 
 def select_files(
     changed: list[str], source_paths: list[str], do_not_mutate: list[str]
 ) -> list[str]:
     """Changed names -> the Python source files mutmut should mutate, sorted, unique."""
-    roots = [_norm(p) for p in source_paths]
+    roots = [_root(p) for p in source_paths]
     out: set[str] = set()
     for raw in changed:
         name = _norm(raw)
         if not name.endswith(".py") or name.endswith("/__init__.py") or name == "__init__.py":
             continue
-        if not any(name == r or name.startswith(r + "/") for r in roots):
+        if not any(_under(name, r) for r in roots):
+            continue
+        if _is_test(name):
             continue
         if any(fnmatch.fnmatch(name, pat) for pat in do_not_mutate):
             continue
@@ -83,22 +125,39 @@ def select_files(
     return sorted(out)
 
 
+def toml_string(value: str) -> str:
+    """A TOML basic string. Only what TOML forbids is escaped; other characters stay as they are."""
+    try:
+        value.encode("utf-8")
+    except UnicodeEncodeError:
+        print(f"mutmut-diff: a file name is not valid text: {value!r}", file=sys.stderr)
+        raise SystemExit(EXIT_USAGE) from None
+    out: list[str] = []
+    for ch in value:
+        if ch in _TOML_ESCAPE:
+            out.append(_TOML_ESCAPE[ch])
+        elif ord(ch) < 0x20 or ord(ch) == 0x7F:
+            out.append(f"\\u{ord(ch):04X}")
+        else:
+            out.append(ch)
+    return '"' + "".join(out) + '"'
+
+
 def render_only_mutate(files: list[str]) -> str:
-    """The TOML line for the block. Strings are JSON-style quoted, which TOML accepts."""
-    items = ", ".join(json.dumps(glob_escape(f)) for f in files)
+    """The TOML line for the block."""
+    items = ", ".join(toml_string(glob_escape(f)) for f in files)
     return f"only_mutate = [{items}]\n"
 
 
-def git(*args: str) -> str:
+def git(*args: str) -> bytes:
     r = subprocess.run(  # noqa: S603
         ["git", *args],  # noqa: S607
         capture_output=True,
-        text=True,
-        encoding="utf-8",
         check=False,
     )
     if r.returncode != 0:
-        print(f"mutmut-diff: git {' '.join(args)} failed: {r.stderr.strip()}", file=sys.stderr)
+        err = r.stderr.decode("utf-8", errors="replace").strip()
+        print(f"mutmut-diff: git {' '.join(args)} failed: {err}", file=sys.stderr)
         raise SystemExit(EXIT_USAGE)
     return r.stdout
 
@@ -111,8 +170,33 @@ def check_base(base: str) -> str:
     return base
 
 
-def _nul_split(output: str) -> list[str]:
-    return [n for n in output.split("\0") if n]
+def _nul_split(output: bytes) -> list[str]:
+    """NUL-separated names, decoded from bytes: no newline translation, so a name keeps its CR."""
+    names: list[str] = []
+    for raw in output.split(b"\0"):
+        if not raw:
+            continue
+        try:
+            names.append(raw.decode("utf-8"))
+        except UnicodeDecodeError:
+            print("mutmut-diff: a changed file name is not valid utf-8", file=sys.stderr)
+            raise SystemExit(EXIT_USAGE) from None
+    return names
+
+
+def _exists(name: str) -> bool:
+    """Whether a changed file is still in the worktree. Path.is_file() answers False for a name
+    the filesystem encoding cannot hold, which would drop the file without a word: refuse."""
+    try:
+        os.fsencode(name)
+    except UnicodeEncodeError:
+        print(
+            f"mutmut-diff: cannot open {name!r} with this filesystem encoding; "
+            "run with PYTHONUTF8=1 or a utf8 locale",
+            file=sys.stderr,
+        )
+        raise SystemExit(EXIT_USAGE) from None
+    return Path(name).is_file()
 
 
 def changed_files(base: str, worktree: bool) -> list[str]:
@@ -130,7 +214,11 @@ def changed_files(base: str, worktree: bool) -> list[str]:
 def read_config(path: Path) -> tuple[list[str], list[str]]:
     if not path.is_file():
         return ["src"], []
-    table = tomllib.loads(path.read_text(encoding="utf-8")).get("tool", {}).get("mutmut", {})
+    try:
+        table = tomllib.loads(path.read_text(encoding="utf-8")).get("tool", {}).get("mutmut", {})
+    except (tomllib.TOMLDecodeError, UnicodeDecodeError) as exc:
+        print(f"mutmut-diff: cannot read {path}: {exc}", file=sys.stderr)
+        raise SystemExit(EXIT_USAGE) from None
     return list(table.get("source_paths", ["src"])), list(table.get("do_not_mutate", []))
 
 
@@ -141,6 +229,27 @@ def _missing_block(path: Path) -> SystemExit:
         file=sys.stderr,
     )
     return SystemExit(EXIT_USAGE)
+
+
+@contextlib.contextmanager
+def exclusive(config: Path) -> Iterator[None]:
+    """One run at a time per config: a lock file made with O_EXCL, removed by its owner."""
+    lock = config.with_name(config.name + LOCK_SUFFIX)
+    try:
+        fd = os.open(lock, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+    except FileExistsError:
+        print(
+            f"mutmut-diff: {lock} exists: another run is active, or a killed run left it. "
+            "Check that no run is active, then delete it.",
+            file=sys.stderr,
+        )
+        raise SystemExit(EXIT_USAGE) from None
+    os.close(fd)
+    try:
+        yield
+    finally:
+        with contextlib.suppress(FileNotFoundError):
+            lock.unlink()
 
 
 def read_block(path: Path) -> str:
@@ -157,7 +266,15 @@ def write_block(path: Path, body: str) -> None:
     if not _BLOCK.search(text):
         raise _missing_block(path)
     new = _BLOCK.sub(lambda m: m["begin"] + body + m["end"], text, count=1)
-    path.write_text(new, encoding="utf-8")
+    # Written beside the config, then renamed over it: a failed write leaves the old file whole.
+    tmp = path.with_name(path.name + TMP_SUFFIX)
+    try:
+        tmp.write_text(new, encoding="utf-8")
+        shutil.copymode(path, tmp)
+        os.replace(tmp, path)
+    finally:
+        with contextlib.suppress(FileNotFoundError):
+            tmp.unlink()
 
 
 def count_survivors(results_output: str) -> int:
@@ -178,8 +295,14 @@ def run_mutmut(config: Path, body: str, max_survivors: int | None) -> int:
             [sys.executable, "-m", "mutmut", "results"],
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             check=False,
         )
+        if res.returncode != 0:
+            print(f"mutmut-diff: mutmut results exited {res.returncode}", file=sys.stderr)
+            print(res.stderr, end="", file=sys.stderr)
+            return EXIT_USAGE
         print(res.stdout, end="")
         survivors = count_survivors(res.stdout)
         print(f"mutmut-diff: survivors: {survivors}")
@@ -188,9 +311,12 @@ def run_mutmut(config: Path, body: str, max_survivors: int | None) -> int:
             return 1
         return 0
     finally:
+        # The run's own result (exit code, survivor gate) must survive a failed restore: an
+        # exception raised here would replace it. A missing block, an OS error or bytes that
+        # do not decode (the user edited the file meanwhile) all leave the block to restore.
         try:
             write_block(config, original)
-        except SystemExit:
+        except (SystemExit, OSError, UnicodeDecodeError):
             print(
                 f"mutmut-diff: could not put the managed block back in {config}",
                 file=sys.stderr,
@@ -209,22 +335,38 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--max-survivors", type=int, default=None, help="with --run: fail above N")
     args = p.parse_args(argv)
 
+    # mutmut reads only ./pyproject.toml, so a block written anywhere else would be ignored.
+    if args.run and Path(args.config).resolve() != (Path.cwd() / "pyproject.toml").resolve():
+        print(
+            "mutmut-diff: --run needs --config to be ./pyproject.toml: mutmut reads only that file",
+            file=sys.stderr,
+        )
+        return EXIT_USAGE
+
     if args.restore:
-        write_block(args.config, "only_mutate = []\n")
+        with exclusive(args.config):
+            write_block(args.config, "only_mutate = []\n")
         return 0
 
     source_paths, do_not_mutate = read_config(args.config)
-    names = args.files if args.files else changed_files(args.base, args.worktree)
-    files = select_files(names, source_paths, do_not_mutate)
+    if args.files:
+        files = select_files(args.files, source_paths, do_not_mutate)
+    else:
+        changed = changed_files(args.base, args.worktree)
+        # Checked against the final worktree: a file deleted since its commit is not mutated.
+        selected = select_files(changed, source_paths, do_not_mutate)
+        files = [f for f in selected if _exists(f)]
     if not files:
         print("mutmut-diff: no changed source files to mutate", file=sys.stderr)
         return EXIT_NOTHING
     body = render_only_mutate(files)
 
     if args.run:
-        return run_mutmut(args.config, body, args.max_survivors)
+        with exclusive(args.config):
+            return run_mutmut(args.config, body, args.max_survivors)
     if args.write:
-        write_block(args.config, body)
+        with exclusive(args.config):
+            write_block(args.config, body)
         print(body, end="")
         return 0
     print(body, end="")
