@@ -277,3 +277,216 @@ class RatchetedRules(unittest.TestCase):
         self.assertIn("RISE funlen", result.stderr)
 
 
+def scan(sample_dir: Path) -> list[dict[str, object]]:
+    """ast-grep's findings over sample_dir with the Go rules."""
+    assert AST_GREP is not None
+    d = TMP / f"ast-{sample_dir.name}"
+    shutil.rmtree(d, ignore_errors=True)
+    shutil.copytree(LINT / "ast-grep" / "go", d / "cfg")
+    shutil.copytree(sample_dir, d / "src")
+    result = run([AST_GREP, "scan", "--config", str(d / "cfg" / "sgconfig.yml"), "--json=compact", "src"], d)
+    return json.loads(result.stdout or "[]")  # type: ignore[no-any-return]
+
+
+class AstGrepRules(unittest.TestCase):
+    """Comment and test-hygiene rules the linters cannot express."""
+
+    findings: dict[str, set[str]]
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        need("ast-grep (uv or AST_GREP)", AST_GREP is not None)
+        cls.findings = {}
+        for item in scan(CASES / "ast-grep"):
+            cls.findings.setdefault(Path(str(item["file"])).name, set()).add(str(item["ruleId"]))
+
+    @staticmethod
+    def rule_of(path: Path) -> str:
+        return re.sub(r"_test$", "", path.stem.split("_", 1)[1]).split("--", 1)[0]
+
+    def samples(self, prefix: str) -> list[Path]:
+        return sorted(p for p in (CASES / "ast-grep").glob("*.go") if p.name.startswith(prefix))
+
+    def test_every_rule_has_a_bad_and_a_good_sample(self) -> None:
+        ids = {p.stem for p in (LINT / "ast-grep" / "go" / "rules").glob("*.yml")}
+        self.assertEqual(ids - {self.rule_of(p) for p in self.samples("bad_")}, set())
+        self.assertEqual(ids - {self.rule_of(p) for p in self.samples("good_")}, set())
+
+    def test_every_bad_sample_fires_its_rule(self) -> None:
+        for path in self.samples("bad_"):
+            with self.subTest(path.name):
+                self.assertIn(self.rule_of(path), self.findings.get(path.name, set()))
+
+    def test_every_good_sample_is_silent(self) -> None:
+        for path in self.samples("good_"):
+            with self.subTest(path.name):
+                self.assertEqual(self.findings.get(path.name, set()), set())
+
+    def test_comment_rules_match_the_other_languages(self) -> None:
+        def regex(language: str, rule: str) -> str | None:
+            file = LINT / "ast-grep" / language / "rules" / f"{rule}.yml"
+            if not file.exists():
+                return None
+            match = re.search(r"^\s*regex: (.+)$", file.read_text(encoding="utf-8"), re.MULTILINE)
+            return match.group(1) if match else None
+
+        for rule in ("comment-ticket-id", "comment-banner"):
+            ours = regex("go", rule)
+            self.assertIsNotNone(ours, rule)
+            for other in ("python", "rust"):
+                theirs = regex(other, rule)
+                if theirs is not None:
+                    self.assertEqual(ours, theirs, f"{rule} differs from {other}")
+
+
+FIXTURE_MOD = 'module example.com/fixture\n\ngo 1.24\n\nrequire pgregory.net/rapid v{rapid}\n'
+
+
+def fixture(name: str) -> Path:
+    """A module with one package, a table test, and the shipped rapid example."""
+    d = TMP / name
+    shutil.rmtree(d, ignore_errors=True)
+    (d / "clamp").mkdir(parents=True)
+    rapid = VERSIONS["dev-dependencies"]["pgregory.net/rapid"]  # type: ignore[index]
+    (d / "go.mod").write_text(FIXTURE_MOD.format(rapid=rapid), encoding="utf-8")
+    (d / "clamp" / "clamp.go").write_text(
+        "// Package clamp is the fixture the standards tests run the Go tooling on.\n"
+        "package clamp\n\n// Bounds is an inclusive range.\ntype Bounds struct{ Low, High int }\n\n"
+        "// Clamp limits value to bounds.\nfunc Clamp(value int, bounds Bounds) int {\n"
+        "\tif value < bounds.Low {\n\t\treturn bounds.Low\n\t}\n\tif value > bounds.High {\n\t\treturn bounds.High\n\t}\n\treturn value\n}\n",
+        encoding="utf-8",
+    )
+    (d / "clamp" / "clamp_test.go").write_text(
+        'package clamp_test\n\nimport (\n\t"testing"\n\n\t"example.com/fixture/clamp"\n)\n\n'
+        "func TestClampEachSide(t *testing.T) {\n\tt.Parallel()\n\n"
+        "\tbounds := clamp.Bounds{Low: 0, High: 10}\n"
+        "\tcases := map[string]struct{ in, want int }{\n"
+        '\t\t"below":  {in: -5, want: 0},\n\t\t"above":  {in: 50, want: 10},\n\t\t"inside": {in: 5, want: 5},\n\t\t"low edge": {in: 0, want: 0},\n\t\t"high edge": {in: 10, want: 10},\n\t}\n'
+        "\tfor name, tc := range cases {\n\t\tt.Run(name, func(t *testing.T) {\n\t\t\tt.Parallel()\n\n"
+        '\t\t\tif got := clamp.Clamp(tc.in, bounds); got != tc.want {\n\t\t\t\tt.Fatalf("Clamp(%d) = %d, want %d", tc.in, got, tc.want)\n\t\t\t}\n\t\t})\n\t}\n}\n',
+        encoding="utf-8",
+    )
+    shutil.copy(NEW_STD / "rapid_example_test.go", d / "clamp" / "rapid_example_test.go")
+    for config in (".golangci.yml", ".gremlins.yaml"):
+        shutil.copy(STD / config if config == ".golangci.yml" else NEW_STD / config, d / config)
+    run(["gofmt", "-w", "."], d)
+    tidy = run(["go", "mod", "tidy"], d)
+    if tidy.returncode != 0:
+        raise RuntimeError(tidy.stderr)
+    return d
+
+
+class StandardsFixture(unittest.TestCase):
+    """The shipped commands, example and configuration pass on a small module."""
+
+    dir: Path
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        need("go and golangci-lint", shutil.which("go") is not None and have("golangci-lint"))
+        cls.dir = fixture("fixture")
+
+    def test_the_format_command_passes(self) -> None:
+        result = sh(command("fmt"), self.dir)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_the_lint_command_passes_including_the_shipped_example(self) -> None:
+        result = sh(command("lint"), self.dir)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_the_vet_command_passes(self) -> None:
+        result = sh(command("vet"), self.dir)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_the_test_command_runs_the_property_test(self) -> None:
+        result = sh(command("test").replace("./...", "-v ./..."), self.dir)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("TestClampIsIdempotent", result.stdout)
+
+    def test_the_coverage_command_writes_a_profile(self) -> None:
+        result = sh(command("coverage"), self.dir)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertTrue((self.dir / "coverage.out").stat().st_size > 0)
+
+    def test_the_lint_command_rejects_a_swallowed_error_in_the_module(self) -> None:
+        d = fixture("fixture-bad")
+        (d / "clamp" / "bad.go").write_text(
+            'package clamp\n\nimport "os"\n\n// Drop swallows an error.\nfunc Drop(path string) {\n\t_ = os.Remove(path)\n}\n',
+            encoding="utf-8",
+        )
+        result = sh(command("lint"), d)
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertIn("errcheck", result.stdout)
+
+    def test_the_property_test_finds_a_real_bug(self) -> None:
+        d = fixture("fixture-bug")
+        source = d / "clamp" / "clamp.go"
+        source.write_text(source.read_text(encoding="utf-8").replace("return bounds.High", "return value - 1"), encoding="utf-8")
+        result = sh(command("test").replace("./...", "-run TestClampIsIdempotent ./..."), d)
+        self.assertNotEqual(result.returncode, 0, "a clamp that is not idempotent must fail the property test")
+        self.assertIn("not idempotent", result.stdout)
+
+
+class Mutation(unittest.TestCase):
+    """gremlins reads .gremlins.yaml and its gate fails a run that kills too little."""
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        need("gremlins", have("gremlins"))
+
+    def test_the_mutation_command_runs_and_reports(self) -> None:
+        d = fixture("mutation")
+        result = sh(command("mutation"), d)
+        self.assertIn("Test efficacy", result.stdout + result.stderr)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_the_efficacy_threshold_in_the_config_is_a_gate(self) -> None:
+        d = fixture("mutation-gate")
+        config = d / ".gremlins.yaml"
+        config.write_text(config.read_text(encoding="utf-8").replace("efficacy: 0", "efficacy: 100"), encoding="utf-8")
+        result = sh(command("mutation"), d)
+        self.assertEqual(result.returncode, 10, result.stdout + result.stderr)
+
+    def test_excluded_paths_are_not_mutated(self) -> None:
+        d = fixture("mutation-exclude")
+        (d / "clamp" / "mocks").mkdir()
+        (d / "clamp" / "mocks" / "a.go").write_text("package mocks\n\n// A is a.\nfunc A() int { return 1 + 2 }\n", encoding="utf-8")
+        result = sh(command("mutation").replace("unleash", "unleash --dry-run"), d)
+        self.assertNotIn("mocks", result.stdout)
+
+
+class LayerBoundaries(unittest.TestCase):
+    """depguard bans packages; go-arch-lint bans one of your components using another."""
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        need("go-arch-lint", have("go-arch-lint"))
+
+    def module(self, name: str, core_uses_infra: bool) -> Path:
+        d = TMP / name
+        shutil.rmtree(d, ignore_errors=True)
+        for part in ("core", "infra"):
+            (d / "internal" / part).mkdir(parents=True)
+        (d / "go.mod").write_text("module example.com/al\n\ngo 1.24\n", encoding="utf-8")
+        (d / "internal" / "infra" / "i.go").write_text("package infra\n\n// Name is infra.\nfunc Name() string { return \"infra\" }\n", encoding="utf-8")
+        body = (
+            'package core\n\nimport "example.com/al/internal/infra"\n\n// Name uses infra.\nfunc Name() string { return infra.Name() }\n'
+            if core_uses_infra
+            else 'package core\n\n// Name is core.\nfunc Name() string { return "core" }\n'
+        )
+        (d / "internal" / "core" / "c.go").write_text(body, encoding="utf-8")
+        shutil.copy(NEW_STD / "go-arch-lint.example.yml", d / ".go-arch-lint.yml")
+        return d
+
+    def test_a_forbidden_dependency_between_components_fails(self) -> None:
+        result = sh(command("arch"), self.module("arch-bad", core_uses_infra=True))
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("core", result.stdout + result.stderr)
+
+    def test_an_allowed_dependency_passes(self) -> None:
+        result = sh(command("arch"), self.module("arch-good", core_uses_infra=False))
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+
+if __name__ == "__main__":
+    sys.exit(0 if unittest.main(exit=False).result.wasSuccessful() else 1)
