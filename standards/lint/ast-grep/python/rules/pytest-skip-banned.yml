@@ -1,0 +1,25 @@
+id: pytest-skip-banned
+language: python
+severity: error
+message: "A skip, xfail or importorskip in a test. A test that does not run is a gap nothing reports: fix it, or delete it in its own change."
+files:
+  - '**/tests/**'
+  - '**/test_*.py'
+  - '**/*_test.py'
+  - '**/conftest.py'
+rule:
+  any:
+    - pattern: pytest.skip($$$)
+    - pattern: pytest.xfail($$$)
+    - pattern: pytest.importorskip($$$)
+    - pattern: $M.skip($$$)
+    - pattern: $M.skip
+    - pattern: $M.skipif($$$)
+    - pattern: $M.skipUnless($$$)
+    - pattern: $M.skipTest($$$)
+    - pattern: $M.xfail($$$)
+    - pattern: $M.xfail
+    - pattern: skip($$$)
+    - pattern: skipif($$$)
+    - pattern: xfail($$$)
+    - pattern: importorskip($$$)

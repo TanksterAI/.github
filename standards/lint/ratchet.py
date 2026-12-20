@@ -155,7 +155,12 @@ def write_baseline(path: Path, counts: dict[str, int]) -> None:
 
 
 def update(
-    path: Path, baseline: dict[str, int], current: Counter[str], rises: list[str], falls: list[str]
+    path: Path,
+    *,
+    baseline: dict[str, int],
+    current: Counter[str],
+    rises: list[str],
+    falls: list[str],
 ) -> int:
     """Lower the baseline, all or nothing: any rise writes nothing."""
     if rises:
@@ -210,7 +215,9 @@ def main(argv: list[str] | None = None) -> int:
 
     rises, falls = compare(current, baseline)
     if args.update:
-        return update(args.baseline, baseline, current, rises, falls)
+        return update(
+            args.baseline, baseline=baseline, current=current, rises=rises, falls=falls
+        )
     for line in rises:
         err(f"ratchet: RISE {line}")
     for line in falls:

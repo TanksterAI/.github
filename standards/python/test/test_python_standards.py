@@ -552,12 +552,12 @@ class MutmutDiffUnit(unittest.TestCase):
             "other/x.py",
             "src/pkg/sub/c.py",
         ]
-        got = self.m.select_files(changed, ["src"], do_not_mutate=[])
+        got = self.m.select_files(changed, source_paths=["src"], do_not_mutate=[])
         self.assertEqual(got, ["src/pkg/a.py", "src/pkg/sub/c.py"])
 
     def test_select_honours_do_not_mutate_and_dot_slash(self) -> None:
         got = self.m.select_files(
-            ["./src/a.py", "src/gen/b.py"], ["./src"], do_not_mutate=["src/gen/*"]
+            ["./src/a.py", "src/gen/b.py"], source_paths=["./src"], do_not_mutate=["src/gen/*"]
         )
         self.assertEqual(got, ["src/a.py"])
 
@@ -580,7 +580,7 @@ class MutmutDiffUnit(unittest.TestCase):
                 return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
 
             with mock.patch.object(self.m.subprocess, "run", fake_run):
-                code = self.m.run_mutmut(cfg, 'only_mutate = ["src/a.py"]\n', None)
+                code = self.m.run_mutmut(cfg, 'only_mutate = ["src/a.py"]\n', max_survivors=None)
             self.assertEqual(code, 0)
             self.assertEqual(cfg.read_text(encoding="utf-8"), before.replace("a = 1", "a = 2"))
 
@@ -602,7 +602,7 @@ class MutmutDiffUnit(unittest.TestCase):
                 mock.patch.object(self.m, "write_block", flaky),
                 self.assertRaises(OSError),
             ):
-                self.m.run_mutmut(cfg, 'only_mutate = ["src/a.py"]\n', None)
+                self.m.run_mutmut(cfg, 'only_mutate = ["src/a.py"]\n', max_survivors=None)
             self.assertEqual(cfg.read_text(encoding="utf-8"), before)
 
     def test_run_puts_back_the_block_as_it_was_not_an_empty_one(self) -> None:
@@ -612,7 +612,7 @@ class MutmutDiffUnit(unittest.TestCase):
             before = cfg.read_text(encoding="utf-8")
             done = subprocess.CompletedProcess([], 0, stdout="", stderr="")
             with mock.patch.object(self.m.subprocess, "run", return_value=done):
-                self.m.run_mutmut(cfg, 'only_mutate = ["src/a.py"]\n', None)
+                self.m.run_mutmut(cfg, 'only_mutate = ["src/a.py"]\n', max_survivors=None)
             self.assertEqual(cfg.read_text(encoding="utf-8"), before)
 
     def test_render_block_is_valid_toml(self) -> None:

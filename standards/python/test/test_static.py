@@ -111,7 +111,9 @@ def findings(root: Path, lint_root: Path) -> list[str]:
             for v in sorted(pins):
                 if re.search(rf"(?<![\d.]){re.escape(v)}(?![\d])", text):
                     out.append(f"{rel}: repeats the version {v}")
-            if re.search(r"\b(?:py|python ?)3\.?1\d\b", text):
+            floor = str(versions["python"]["floor"])  # type: ignore[index]  # reason: shape checked below
+            compact = floor.replace(".", "")
+            if re.search(rf"\b(?:py|python ?)(?:{re.escape(floor)}|{compact})\b", text):
                 out.append(f"{rel}: repeats the Python floor")
         if path.suffix == ".md":
             for code in sorted(set(RULE_CODE.findall(text))):
@@ -213,6 +215,12 @@ class StatedOnce(unittest.TestCase):
         version = load(REAL, "versions.toml")["tools"]["mypy"]  # type: ignore[index]  # reason: shape
         got = self.plant("ruff.toml", f"\n# mypy {version}\n")
         self.assertIn(f"ruff.toml: repeats the version {version}", got)
+
+    def test_the_python_floor_is_caught_in_every_spelling(self) -> None:
+        floor = str(load(REAL, "versions.toml")["python"]["floor"])  # type: ignore[index]  # reason: shape checked here
+        compact = floor.replace(".", "")
+        self.assertIn("README.md: repeats the Python floor", self.plant("README.md", f"\nRuns on py{compact}.\n"))
+        self.assertIn("README.md: repeats the Python floor", self.plant("README.md", f"\nRuns on python {floor}.\n"))
 
     def test_markdown_naming_a_rule_code_is_caught(self) -> None:
         self.assertIn("README.md: names the rule code PLR2004", self.plant("README.md", "\nBan PLR2004.\n"))

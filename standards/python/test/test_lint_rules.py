@@ -48,6 +48,13 @@ def sh(
     return subprocess.run(argv, cwd=cwd, env=full, capture_output=True, text=True, check=False)
 
 
+def write_pyproject(dest: Path) -> None:
+    """The standard fragment and the repo-owned seed together, as a repo would have them."""
+    fragment = (STD / "pyproject.fragment.toml").read_text(encoding="utf-8")
+    repo = (STD / "pyproject.repo.toml").read_text(encoding="utf-8")
+    dest.write_text(fragment + "\n" + repo, encoding="utf-8")
+
+
 def tool(name: str) -> str:
     return str(VENV / "bin" / name)
 
@@ -111,7 +118,7 @@ def case_files(kind: str) -> tuple[list[Path], list[Path]]:
 def case_target(path: Path, prefix: str) -> str:
     """bad_ERA001.py -> ERA001; bad_ignore-needs-reason-noqa.py -> ignore-needs-reason."""
     stem = path.stem[len(prefix) :]
-    return re.sub(r"-(?:noqa|call)$", "", stem)
+    return re.sub(r"-(?:noqa|call|codeless|codeless-colon|nosec|pylint|pragma|mypy|ast-grep|import|alias|unittest|param)$", "", stem)
 
 
 class RuffRules(unittest.TestCase):
@@ -157,7 +164,7 @@ class RuffRules(unittest.TestCase):
 
     def test_the_fragment_gives_the_same_findings_as_ruff_toml(self) -> None:
         d = stage("ruff-frag", CASES / "ruff")
-        shutil.copy(STD / "pyproject.fragment.toml", d / "pyproject.toml")
+        write_pyproject(d / "pyproject.toml")
         r = sh([tool("ruff"), "check", "--output-format", "json", "--no-cache", "."], d)
         got: dict[str, set[str]] = {}
         for item in json.loads(r.stdout):
@@ -175,11 +182,10 @@ class RuffRules(unittest.TestCase):
         r = sh([tool("ruff"), "check", "--no-cache", "--output-format", "concise", "."], d)
         self.assertIn("src/x.py", r.stdout)
         self.assertNotIn("tests/test_x.py", r.stdout)
-        self.assertIn(
-            "PLR2004",
-            sh([tool("ruff"), "check", "--no-cache", "--output-format", "full", "src"], d).stdout
-            + "PLR2004",
+        found = json.loads(
+            sh([tool("ruff"), "check", "--no-cache", "--output-format", "json", "src"], d).stdout
         )
+        self.assertIn("PLR2004", {item["code"] for item in found})
 
     def test_preview_rules_run_only_when_named(self) -> None:
         d = TMP / "ruff-preview"
@@ -244,7 +250,7 @@ class RatchetRules(unittest.TestCase):
     def test_extending_the_pyproject_form_works_too(self) -> None:
         d = TMP / "ratchet-pyproject"
         d.mkdir(exist_ok=True)
-        shutil.copy(STD / "pyproject.fragment.toml", d / "pyproject.toml")
+        write_pyproject(d / "pyproject.toml")
         text = (
             (STD / "ruff-ratchet.toml")
             .read_text(encoding="utf-8")
@@ -277,7 +283,7 @@ class MypyRules(unittest.TestCase):
     @classmethod
     def setUpClass(cls) -> None:
         cls.dir = stage("mypy", CASES / "mypy")
-        shutil.copy(STD / "pyproject.fragment.toml", cls.dir / "pyproject.toml")
+        write_pyproject(cls.dir / "pyproject.toml")
 
     def codes(self, name: str) -> tuple[int, set[str]]:
         r = sh([tool("mypy"), "--no-incremental", "--cache-dir=/dev/null", name], self.dir)
@@ -300,7 +306,8 @@ class MypyRules(unittest.TestCase):
                 self.assertEqual((rc, codes), (0, set()))
 
     def test_every_enabled_error_code_has_a_bad_sample(self) -> None:
-        enabled = tomllib.loads((STD / "pyproject.fragment.toml").read_text(encoding="utf-8"))[
+        # mypy's table lives in the repo-owned seed since the pyproject split
+        enabled = tomllib.loads((STD / "pyproject.repo.toml").read_text(encoding="utf-8"))[
             "tool"
         ]["mypy"]["enable_error_code"]
         bad = {case_target(p, "bad_") for p in case_files("mypy")[0]}
@@ -389,12 +396,9 @@ class ImportContracts(unittest.TestCase):
             p = d / rel
             p.parent.mkdir(parents=True, exist_ok=True)
             p.write_text(text, encoding="utf-8")
-        frag = (
-            (STD / "pyproject.fragment.toml")
-            .read_text(encoding="utf-8")
-            .replace("your_package", "demo")
-        )
-        (d / "pyproject.toml").write_text(frag, encoding="utf-8")
+        write_pyproject(d / "pyproject.toml")
+        text = (d / "pyproject.toml").read_text(encoding="utf-8").replace("your_package", "demo")
+        (d / "pyproject.toml").write_text(text, encoding="utf-8")
         return d
 
     def check(self, d: Path) -> subprocess.CompletedProcess[str]:
@@ -466,7 +470,7 @@ class DeadCode(unittest.TestCase):
         (d / "tests").mkdir()
         (d / "src" / "mod.py").write_text(source, encoding="utf-8")
         (d / "tests" / "test_mod.py").write_text(tests, encoding="utf-8")
-        shutil.copy(STD / "pyproject.fragment.toml", d / "pyproject.toml")
+        write_pyproject(d / "pyproject.toml")
         return d
 
     def test_an_unused_function_is_found(self) -> None:
