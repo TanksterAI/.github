@@ -63,11 +63,9 @@ def command(name: str) -> str:
 
 
 def need(tool: str, present: bool) -> None:
-    if present:
-        return
-    if REQUIRE_ALL:
-        raise RuntimeError(f"{tool} is missing and REQUIRE_ALL=1")
-    raise unittest.SkipTest(f"{tool} is missing")
+    """A missing tool is a failure: this suite never skips (house rule: no skips)."""
+    if not present:
+        raise RuntimeError(f"{tool} is missing: install it, the lint suite does not skip")
 
 
 def setUpModule() -> None:  # noqa: N802  # reason: the name unittest looks for
@@ -104,6 +102,13 @@ def install_ast_grep() -> str | None:
 def cases(group: str) -> tuple[list[Path], list[Path]]:
     files = sorted((CASES / group).glob("*.rs"))
     return [p for p in files if p.name.startswith("bad_")], [p for p in files if p.name.startswith("good_")]
+
+
+def expected_level(lint: str) -> str:
+    """deny and forbid both fail the build; anything else in the table is a warning."""
+    if lint not in LEVELS:
+        raise AssertionError(f"{lint} is not in lints.fragment.toml, so no level is configured")
+    return "error" if LEVELS[lint] in {"deny", "forbid"} else "warning"
 
 
 def table_levels() -> dict[str, str]:
@@ -205,9 +210,7 @@ class ClippyRules(unittest.TestCase):
             if level == "deny" or (isinstance(level, dict) and level.get("level") == "deny")
         }
         covered = {lint_of(p) for p in cases("clippy")[0]}
-        # Pre-existing panic lints are proven by run.sh against the fixture crate.
-        base = {"unwrap_used", "expect_used", "panic", "todo", "unimplemented", "dbg_macro"}
-        self.assertEqual(sorted(denied - covered - base - {"unwrap_used"}), [], "a denied lint has no bad sample")
+        self.assertEqual(sorted(denied - covered), [], "a denied lint has no bad sample")
 
     def test_every_bad_sample_fires_its_lint(self) -> None:
         for path in cases("clippy")[0]:
@@ -221,7 +224,7 @@ class ClippyRules(unittest.TestCase):
                 lint = lint_of(path)
                 configured = LEVELS[lint]
                 levels = {lvl for code, lvl in self.found.get(path.stem, set()) if code == code_of(lint)}
-                self.assertEqual(levels, {"error" if configured == "deny" else "warning"})
+                self.assertEqual(levels, {expected_level(lint)})
 
     def test_every_good_sample_is_silent(self) -> None:
         for path in cases("clippy")[1]:
@@ -243,6 +246,7 @@ class RatchetedRules(unittest.TestCase):
     """Complexity, nesting and length are measured, not denied: the ratchet counts them."""
 
     ws: Path
+    measured: dict[str, int] | None = None
 
     @classmethod
     def setUpClass(cls) -> None:
@@ -280,8 +284,18 @@ class RatchetedRules(unittest.TestCase):
             self.assertIn(f"clippy::{lint}", text)
 
     def counts(self) -> dict[str, int]:
-        rises = re.findall(r"RISE (\S+): 0 -> (\d+)", self.ratchet({}).stderr)
-        return {code: int(n) for code, n in rises}
+        """The measured counts, read once: a run against an empty baseline prints one RISE line per rule."""
+        if RatchetedRules.measured is None:
+            result = self.ratchet({})
+            rises = re.findall(r"RISE (\S+): 0 -> (\d+)", result.stderr)
+            if result.returncode != 1 or not rises:
+                raise AssertionError(
+                    "the ratchet printed no RISE lines for an empty baseline "
+                    f"(exit {result.returncode}): the tool failed or its output format changed\n"
+                    + result.stdout + result.stderr
+                )
+            RatchetedRules.measured = {code: int(n) for code, n in rises}
+        return dict(RatchetedRules.measured)
 
     def test_the_ratchet_command_passes_at_the_measured_counts(self) -> None:
         counts = self.counts()
@@ -350,8 +364,10 @@ class AstGrepRules(unittest.TestCase):
             assert match is not None, f"{language}/{rule} has no regex"
             return match.group(1)
 
-        if not (LINT / "ast-grep" / "python" / "rules").is_dir():
-            return  # the Python rules are in another branch of this stack: nothing to compare with
+        self.assertTrue(
+            (LINT / "ast-grep" / "python" / "rules").is_dir(),
+            "the Python ast-grep rules are not in this tree: the cross-language comparison cannot run",
+        )
         for rule in ("comment-ticket-id", "comment-banner"):
             self.assertEqual(regex("rust", rule), regex("python", rule), rule)
 

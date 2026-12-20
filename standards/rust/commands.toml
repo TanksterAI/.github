@@ -33,4 +33,4 @@ ast = "ast-grep scan --config ${AST_GREP_CONFIG:-.ast-grep/rust/sgconfig.yml} ."
 unsafe-allowlist = "ast-grep scan --config ${AST_GREP_CONFIG:-.ast-grep/rust/sgconfig.yml} --filter '^unsafe-code$' --json=compact . | python3 scripts/unsafe-allowlist.py unsafe-allowlist.txt"
 # WARN-level lints, counted per lint and never allowed to rise (see
 # ../lint/ratchet.py). Warnings are not denied here: the report is the point.
-ratchet = "cargo clippy ${CARGO_SCOPE---workspace --all-features} --all-targets --message-format json -- -W clippy::cognitive_complexity -W clippy::excessive_nesting -W clippy::too_many_lines | python3 scripts/ratchet.py --format clippy --level warning --baseline ratchet-baseline.json"
+ratchet = "cargo clippy ${CARGO_SCOPE---workspace --all-features} --all-targets --message-format json -- -W clippy::cognitive_complexity -W clippy::excessive_nesting -W clippy::too_many_lines > \"${TMPDIR:-/tmp}/ratchet-report.json\" && python3 scripts/ratchet.py --format clippy --level warning --baseline ratchet-baseline.json < \"${TMPDIR:-/tmp}/ratchet-report.json\""
