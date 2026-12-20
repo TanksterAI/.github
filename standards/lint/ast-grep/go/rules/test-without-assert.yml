@@ -1,0 +1,43 @@
+id: test-without-assert
+language: go
+severity: error
+message: A test that asserts nothing. Add the check that fails when the code is wrong.
+files:
+  - '**/*_test.go'
+rule:
+  kind: function_declaration
+  regex: '^func Test'
+  not:
+    has:
+      stopBy: end
+      any:
+        - pattern:
+            context: 'func f() { t.Error($$$) }'
+            selector: call_expression
+        - pattern:
+            context: 'func f() { t.Errorf($$$) }'
+            selector: call_expression
+        - pattern:
+            context: 'func f() { t.Fatal($$$) }'
+            selector: call_expression
+        - pattern:
+            context: 'func f() { t.Fatalf($$$) }'
+            selector: call_expression
+        - pattern:
+            context: 'func f() { t.Fail() }'
+            selector: call_expression
+        - pattern:
+            context: 'func f() { t.FailNow() }'
+            selector: call_expression
+        - pattern:
+            context: 'func f() { assert.$F($$$) }'
+            selector: call_expression
+        - pattern:
+            context: 'func f() { require.$F($$$) }'
+            selector: call_expression
+        - pattern:
+            context: 'func f() { $F(t, $$$) }'
+            selector: call_expression
+        - pattern:
+            context: 'func f() { b.Error($$$) }'
+            selector: call_expression

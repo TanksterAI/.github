@@ -1,0 +1,26 @@
+id: test-unseeded-random
+language: go
+severity: error
+message: Unseeded randomness in a test. Seed a generator you own, or use a rapid generator.
+files:
+  - '**/*_test.go'
+rule:
+  any:
+    - pattern:
+        context: 'func f() { rand.Int() }'
+        selector: call_expression
+    - pattern:
+        context: 'func f() { rand.Intn($$$) }'
+        selector: call_expression
+    - pattern:
+        context: 'func f() { rand.Int63() }'
+        selector: call_expression
+    - pattern:
+        context: 'func f() { rand.Int63n($$$) }'
+        selector: call_expression
+    - pattern:
+        context: 'func f() { rand.Float64() }'
+        selector: call_expression
+    - pattern:
+        context: 'func f() { rand.Perm($$$) }'
+        selector: call_expression

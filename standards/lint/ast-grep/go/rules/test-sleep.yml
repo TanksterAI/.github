@@ -1,0 +1,11 @@
+id: test-sleep
+language: go
+severity: error
+message: A sleep in a test. Wait on the condition, or inject a fake clock.
+files:
+  - '**/*_test.go'
+rule:
+  any:
+    - pattern:
+        context: 'func f() { time.Sleep($$$) }'
+        selector: call_expression
