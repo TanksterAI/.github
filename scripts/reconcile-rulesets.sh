@@ -3,7 +3,10 @@
 # line with rulesets.review_gate in settings.yml.
 #
 # Usage:
-#   reconcile-rulesets.sh --org NAME [--mode dry-run|apply] [--policy FILE]
+#   reconcile-rulesets.sh --org NAME [--repo NAME] [--mode dry-run|apply] [--policy FILE]
+#
+# --repo limits the run to one repository of the org (a new repository, from
+# the repository-event trigger). It must exist and not be archived.
 #
 # WHY. Every repository carries its own review-gate ruleset (there is no
 # org-level one), so changing the policy by hand means editing every repo.
@@ -42,10 +45,12 @@ fail_usage() { echo "::error title=reconcile-rulesets::$*"; exit 2; }
 
 mode=dry-run
 org=""
+one=""
 policy=settings.yml
 while [ $# -gt 0 ]; do
   case "$1" in
     --org) org="${2:-}"; shift 2 || fail_usage "--org needs a value" ;;
+    --repo) [ -n "${2:-}" ] || fail_usage "--repo needs a repository name"; one="$2"; shift 2 ;;
     --mode) mode="${2:-}"; shift 2 || fail_usage "--mode needs a value" ;;
     --policy) policy="${2:-}"; shift 2 || fail_usage "--policy needs a value" ;;
     -h|--help) sed -n '2,38p' "$0"; exit 0 ;;
@@ -54,6 +59,12 @@ while [ $# -gt 0 ]; do
 done
 case "${mode}" in dry-run|apply) ;; *) fail_usage "--mode must be dry-run or apply, not '${mode}'" ;; esac
 [ -n "${org}" ] || fail_usage "--org is required"
+if [ -n "${one}" ]; then
+  # A repository name only (the org is --org): GitHub's own characters, no path.
+  case "${one}" in
+    */*|.|..|*[!A-Za-z0-9._-]*) fail_usage "--repo must be a repository name in ${org}, not '${one}'" ;;
+  esac
+fi
 [ -f "${policy}" ] || fail_usage "${policy} not found"
 for dep in gh jq yq; do
   command -v "${dep}" >/dev/null 2>&1 || fail_usage "'${dep}' is required but is not on PATH"
@@ -94,7 +105,15 @@ read_stale() {
   jq -r '[.rules[] | select(.type == "pull_request") | .parameters.dismiss_stale_reviews_on_push] | first | if . == null then "none" else tostring end' "$1"
 }
 
-if ! gh api --paginate "orgs/${org}/repos?type=all&per_page=100" \
+if [ -n "${one}" ]; then
+  # The owner is checked: GitHub follows a renamed or transferred repository's
+  # redirect, so a stale name could otherwise land outside the org.
+  # A same-org rename redirects too, so the full name is compared, without regard to case.
+  if ! WANT="${org}/${one}" gh api "repos/${org}/${one}" --jq 'select(.archived == false and ((.full_name | ascii_downcase) == (env.WANT | ascii_downcase))) | .full_name' > "${work}/repos"; then
+    echo "::error title=reconcile-rulesets::could not read ${org}/${one}"
+    exit 1
+  fi
+elif ! gh api --paginate "orgs/${org}/repos?type=all&per_page=100" \
   --jq '.[] | select(.archived == false) | .full_name' > "${work}/repos"; then
   echo "::error title=reconcile-rulesets::could not list repositories for ${org}"
   exit 1
