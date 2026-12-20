@@ -1346,9 +1346,10 @@ class CommandsContract(unittest.TestCase):
                 ("python", {"PATH": venv_path}),
             ):
                 with self.subTest(runner=runner):
-                    argv = cmd.replace("{run}", runner).replace(
+                    argv = cmd.replace("{script}", runner).replace(
                         "--base origin/main --run", "--help"
                     )
+                    self.assertNotIn("python -m", argv)
                     r = run(argv.split(), FIX.root, env)
                     self.assertEqual(r.returncode, 0, f"{argv}\n{r.stdout}{r.stderr}")
                     self.assertIn("usage:", r.stdout)

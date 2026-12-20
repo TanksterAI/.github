@@ -10,8 +10,8 @@ same meaning. CI, the local hooks and agents all call these and nothing else, so
 - **pip repos:** `python -m`, inside the virtual environment that
   `pip install -r requirements-dev.txt` filled.
 
-`mutation` runs a script, not a module, so its runner is `uv run --frozen python`
-in a uv repo and plain `python` in a pip repo.
+`mutation` runs a script, not a module, so it uses `{script}` instead of `{run}`:
+`uv run --frozen python` in a uv repo and plain `python` in a pip repo. Never `python -m python`.
 
 Both forms are tested against a fixture project
 (`test/test_python_standards.py`).
@@ -23,7 +23,7 @@ Both forms are tested against a fixture project
 | `typecheck` | `{run} mypy` | any mypy `--strict` error (config: `[tool.mypy]`, `files`) |
 | `test` | `{run} pytest` | a test fails, or pytest strict mode finds an unknown option or marker |
 | `coverage` | `{run} pytest --cov --cov-report=term-missing` | line or branch coverage below `fail_under` |
-| `mutation` | `{run} scripts/mutmut-diff.py --base origin/main --run` | unkilled mutants above `--max-survivors`: every result but `killed` and `caught by type check` (`survived`, `no tests`, `timeout`, `suspicious`, `not checked`, ...); report only until a repo sets one |
+| `mutation` | `{script} scripts/mutmut-diff.py --base origin/main --run` | unkilled mutants above `--max-survivors`: every result but `killed` and `caught by type check` (`survived`, `no tests`, `timeout`, `suspicious`, `not checked`, ...); report only until a repo sets one |
 
 ## Which command runs where
 
