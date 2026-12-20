@@ -1,16 +1,14 @@
-# Tankster AI Python baseline: the tool tables every Python repo merges into
-# its pyproject.toml. Copy the tables, keep the comments, change only the paths
-# marked "repo-specific". README.md has the adoption steps.
+# Tankster AI Python baseline: the standard tool tables every Python repo carries
+# in its pyproject.toml, identical everywhere. Repos do not edit them.
+# Tables whose keys differ per repo are in pyproject.repo.toml, which a repo
+# owns once it has been seeded. README.md has the adoption steps.
 #
 # Tool pins live in the repo's own dev dependency group (see README.md); this
-# file configures the tools, it does not install them. Versions: versions.toml.
+# file configures the tools, it does not install them. The Python floor is in versions.toml.
 
 # --- Ruff: lint and format (replaces black, flake8, isort, pyupgrade) --------
-# Keep [tool.ruff] identical to ruff.toml in this directory (a test checks it).
-[tool.ruff]
-target-version = "py311"
-line-length = 100
-src = ["src", "tests"]                    # repo-specific: your import roots
+# The standard [tool.ruff.lint] and [tool.ruff.format] tables. The repo-owned
+# [tool.ruff] keys (target, line length, import roots) live in pyproject.repo.toml.
 
 [tool.ruff.lint]
 # Only the preview rules named in `select` run: preview alone adds nothing.
@@ -65,88 +63,8 @@ check-typed-exception = true            # except ValueError: pass is swallowed t
 [tool.ruff.lint.flake8-tidy-imports]
 ban-relative-imports = "parents"
 
-[tool.ruff.lint.isort]
-known-first-party = []                    # repo-specific: your package names
-
 [tool.ruff.format]
 docstring-code-format = true
-
-# --- mypy: the one typecheck gate (strict by default) -------------------------
-# ty (versions.toml) may run next to it as advisory only. Never gate on two checkers.
-[tool.mypy]
-python_version = "3.11"
-files = ["src", "tests"]                  # repo-specific: what to check
-strict = true                             # includes warn_unused_ignores: a stale ignore is an error
-warn_unreachable = true
-show_error_codes = true
-enable_error_code = [
-  "ignore-without-code",                  # a bare "type: ignore" must name the error
-  "redundant-expr",
-  "truthy-bool",
-  "truthy-iterable",
-  "possibly-undefined",
-  "explicit-override",                    # an override says so with @override
-  "unused-awaitable",
-  "deprecated",
-]
-# Any is banned in signatures by Ruff (ANN401); a "type: ignore[code]" also needs
-# a written reason, enforced by lint/ast-grep/python (ignore-needs-reason).
-
-# --- import-linter: architecture contracts ------------------------------------
-# Replace your_package, the layer names and the forbidden packages (repo-specific).
-# List the tests package in root_packages too when tests/ is a package, so test
-# modules obey the same contracts.
-[tool.importlinter]
-root_packages = ["your_package"]          # repo-specific
-include_external_packages = true          # lets a contract name a third-party package
-
-[[tool.importlinter.contracts]]
-name = "Layers: a layer imports the ones below it, never above"
-type = "layers"
-layers = [                                # repo-specific, highest layer first
-  "your_package.api",
-  "your_package.service",
-  "your_package.domain",
-]
-
-[[tool.importlinter.contracts]]
-name = "The domain core imports no framework, client or database package"
-type = "forbidden"
-source_modules = ["your_package.domain"]
-forbidden_modules = ["requests", "httpx", "sqlalchemy"]   # repo-specific
-
-[[tool.importlinter.contracts]]
-name = "No deep imports: a _private module is imported only from inside its own package"
-type = "private_modules"
-packages_with_private_modules = ["your_package"]
-
-[[tool.importlinter.contracts]]
-name = "Sibling packages do not import each other in a cycle"
-type = "acyclic_siblings"
-ancestors = ["your_package"]
-
-# --- vulture: code nothing uses (Ruff covers unused imports, variables, arguments)
-[tool.vulture]
-paths = ["src", "tests"]                  # repo-specific; tests count as users of the code
-min_confidence = 60                       # 60 reaches unused functions and classes
-ignore_decorators = ["@pytest.fixture", "@overload", "@override"]
-# Public API that only callers outside the repo use goes in a whitelist file
-# (vulture --make-whitelist) added to `paths`, so each entry is a reviewed line.
-
-# --- pytest 9 (native [tool.pytest] table) ------------------------------------
-[tool.pytest]
-minversion = "9.0"
-testpaths = ["tests"]
-pythonpath = ["src"]                      # repo-specific: drop if the package is installed
-addopts = ["-ra"]
-# strict = strict_config + strict_markers + strict_xfail + strict_parametrization_ids:
-# an unknown option or unregistered marker is an error, an unexpected xpass fails.
-strict = true
-
-# --- coverage.py (driven by pytest-cov: `pytest --cov`) -----------------------
-[tool.coverage.run]
-source = ["src"]                          # repo-specific
-branch = true
 
 [tool.coverage.report]
 # Starting floor for a new repo. An existing repo sets its current number here
@@ -160,14 +78,3 @@ exclude_also = [
   "@overload",
   "\\.\\.\\.$",
 ]
-
-# --- mutmut 3: mutation testing on the diff -----------------------------------
-# `mutmut run` alone mutates every file under source_paths (the full run).
-# mutmut-diff.py fills the managed block below with the files a branch changed,
-# so a pull request mutates only its own code. Leave the block empty in git.
-[tool.mutmut]
-source_paths = ["src"]                    # repo-specific
-do_not_mutate = []
-# >>> mutmut-diff (managed by mutmut-diff.py; keep empty in git)
-only_mutate = []
-# <<< mutmut-diff

@@ -62,13 +62,28 @@ def prose_files(root: Path) -> list[Path]:
     return out
 
 
+def pyproject_tool(root: Path) -> dict[str, object]:
+    """The [tool] tables of both pyproject files, deep-merged (they never share a table)."""
+
+    def merge(a: dict[str, object], b: dict[str, object]) -> dict[str, object]:
+        out = dict(a)
+        for key, value in b.items():
+            if isinstance(value, dict) and isinstance(out.get(key), dict):
+                out[key] = merge(out[key], value)  # type: ignore[arg-type]  # reason: checked by the isinstance above
+            else:
+                out[key] = value
+        return out
+
+    return merge(load(root, "pyproject.fragment.toml")["tool"], load(root, "pyproject.repo.toml")["tool"])  # type: ignore[arg-type,index]  # reason: TOML shape
+
+
 def findings(root: Path, lint_root: Path) -> list[str]:
     """Every way a file repeats config, as 'file: what'."""
     versions = load(root, "versions.toml")
     commands = load(root, "commands.toml")["commands"]
     ruff = load(root, "ruff.toml")
     ratchet = load(root, "ruff-ratchet.toml")
-    fragment = load(root, "pyproject.fragment.toml")["tool"]
+    fragment = pyproject_tool(root)
     assert isinstance(commands, dict)
 
     pins = {str(v) for v in versions["tools"].values()}  # type: ignore[attr-defined]  # reason: shape checked below
@@ -158,12 +173,12 @@ class Shapes(unittest.TestCase):
         for code in ("C901", "PLR1702"):
             self.assertIn(code, ratchet["lint"]["select"])  # type: ignore[index]  # reason: shape
         self.assertFalse({"C901", "PLR1702"} & set(lint["select"]), "complexity is ratcheted, not blocked")
-        mypy = load(REAL, "pyproject.fragment.toml")["tool"]["mypy"]
+        mypy = pyproject_tool(REAL)["mypy"]
         self.assertTrue(mypy["strict"])
         self.assertIn("ignore-without-code", mypy["enable_error_code"])
 
     def test_ruff_toml_matches_the_fragment(self) -> None:
-        fragment = load(REAL, "pyproject.fragment.toml")["tool"]["ruff"]
+        fragment = pyproject_tool(REAL)["ruff"]
         self.assertEqual(fragment, load(REAL, "ruff.toml"))
 
     def test_ast_grep_rules_are_error_severity_in_python(self) -> None:
