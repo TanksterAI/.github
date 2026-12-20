@@ -1,0 +1,28 @@
+id: no-internal-path-in-calls
+language: Tsx
+severity: error
+message: Do not mock, require or dynamically import a folder's internals from outside the folder.
+note: >-
+  A folder's entry point is its index file; anything under an internal folder belongs to that folder.
+  Mock or import the entry point. Static imports are checked by the dependency graph rules; this rule
+  covers the strings the graph cannot see.
+rule:
+  any:
+    - pattern: vi.mock($PATH)
+    - pattern: vi.mock($PATH, $$$)
+    - pattern: vi.doMock($PATH)
+    - pattern: vi.doMock($PATH, $$$)
+    - pattern: vi.importActual($PATH)
+    - pattern: jest.mock($PATH)
+    - pattern: jest.mock($PATH, $$$)
+    - pattern: jest.doMock($PATH)
+    - pattern: jest.doMock($PATH, $$$)
+    - pattern: jest.requireActual($PATH)
+    - pattern: import($PATH)
+    - pattern: require($PATH)
+constraints:
+  PATH:
+    kind: string
+    all:
+      - regex: '^[''"`](?:\.\./|[^./''"`])'
+      - regex: '(?:^[''"`]|/)internal(?:/|[''"`]$)'

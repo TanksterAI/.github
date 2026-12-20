@@ -1,0 +1,16 @@
+id: no-default-export-with-others
+language: Tsx
+severity: error
+message: A module with a default export must export nothing else.
+note: >-
+  A default export is allowed only when it is the one thing the module exports. Otherwise use named
+  exports. Barrel files re-exporting a default under a name are fine.
+rule:
+  kind: export_statement
+  regex: '^export\s+default\b'
+  inside:
+    kind: program
+    has:
+      kind: export_statement
+      not:
+        regex: '^export\s+default\b'

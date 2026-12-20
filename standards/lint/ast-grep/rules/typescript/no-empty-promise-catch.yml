@@ -1,0 +1,11 @@
+id: no-empty-promise-catch
+language: Tsx
+severity: error
+message: A promise rejection handler must handle the error, not swallow it.
+note: A .catch callback that is empty or only returns undefined hides failures.
+rule:
+  any:
+    - pattern: $PROMISE.catch(() => {})
+    - pattern: $PROMISE.catch(() => undefined)
+    - pattern: $PROMISE.catch(() => void 0)
+    - pattern: $PROMISE.catch(function () {})

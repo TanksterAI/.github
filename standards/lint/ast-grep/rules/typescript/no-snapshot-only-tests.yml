@@ -1,0 +1,24 @@
+id: no-snapshot-only-tests
+language: Tsx
+severity: error
+message: A test must assert something besides a snapshot.
+note: >-
+  A snapshot records whatever the code does today. Add an explicit assertion about the behaviour
+  that matters.
+rule:
+  any:
+    - pattern: it($NAME, $BODY)
+    - pattern: it($NAME, $BODY, $$$)
+    - pattern: test($NAME, $BODY)
+    - pattern: test($NAME, $BODY, $$$)
+  has:
+    stopBy: end
+    kind: property_identifier
+    regex: '^to(?:Match|ThrowErrorMatching)(?:Inline)?Snapshot$'
+  not:
+    has:
+      stopBy: end
+      kind: property_identifier
+      regex: '^to[A-Z]'
+      not:
+        regex: '^to(?:Match|ThrowErrorMatching)(?:Inline)?Snapshot$'

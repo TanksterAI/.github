@@ -12,7 +12,13 @@
   "profiles": {
     "node": {
       "scripts": {
-        "lint": "biome lint .",
+        "lint": "npm run lint:fast && npm run lint:typed && npm run knip",
+        "lint:fast": "biome lint . && eslint --pass-on-unpruned-suppressions . && npm run lint:ratchet",
+        "lint:typed": "eslint --config eslint.typed.config.mjs .",
+        "lint:baseline": "eslint --config eslint.typed.config.mjs --suppress-all .",
+        "lint:prune": "eslint --config eslint.typed.config.mjs --prune-suppressions .",
+        "lint:ratchet": "node standards/lint/counts.mjs | python3 standards/lint/ratchet.py --format counts --baseline $([ -f lint-ratchet.json ] && echo lint-ratchet.json || echo standards/lint/no-baseline.json)",
+        "lint:ratchet:update": "node standards/lint/counts.mjs | python3 standards/lint/ratchet.py --format counts --baseline lint-ratchet.json --update",
         "format": "biome check --write --linter-enabled=false .",
         "format:check": "biome check --linter-enabled=false .",
         "typecheck": "tsc --noEmit",
@@ -22,24 +28,42 @@
         "test:mutation:diff": "node standards/typescript/mutate-diff.mjs --base origin/main",
         "knip": "knip",
         "check": "npm run lint && npm run format:check && npm run typecheck && npm run test",
-        "check:full": "npm run lint && npm run format:check && npm run typecheck && npm run knip && npm run test:coverage && npm run test:mutation:diff"
+        "check:full": "npm run lint && npm run format:check && npm run typecheck && npm run test:coverage && npm run test:mutation:diff"
       },
       "devDependencies": [
+        "@ast-grep/cli",
         "@biomejs/biome",
+        "@eslint-community/eslint-plugin-eslint-comments",
         "@fast-check/vitest",
         "@stryker-mutator/core",
         "@stryker-mutator/vitest-runner",
         "@types/node",
+        "@typescript/native",
         "@vitest/coverage-v8",
+        "dependency-cruiser",
+        "eslint",
+        "eslint-plugin-functional",
+        "eslint-plugin-sonarjs",
         "fast-check",
         "knip",
         "typescript",
+        "typescript-eslint",
         "vitest"
-      ]
+      ],
+      "aliases": {
+        "typescript": "@typescript/typescript6",
+        "@typescript/native": "typescript"
+      }
     },
     "workers": {
       "scripts": {
-        "lint": "biome lint .",
+        "lint": "npm run lint:fast && npm run lint:typed && npm run knip",
+        "lint:fast": "biome lint . && eslint --pass-on-unpruned-suppressions . && npm run lint:ratchet",
+        "lint:typed": "eslint --config eslint.typed.config.mjs .",
+        "lint:baseline": "eslint --config eslint.typed.config.mjs --suppress-all .",
+        "lint:prune": "eslint --config eslint.typed.config.mjs --prune-suppressions .",
+        "lint:ratchet": "node standards/lint/counts.mjs | python3 standards/lint/ratchet.py --format counts --baseline $([ -f lint-ratchet.json ] && echo lint-ratchet.json || echo standards/lint/no-baseline.json)",
+        "lint:ratchet:update": "node standards/lint/counts.mjs | python3 standards/lint/ratchet.py --format counts --baseline lint-ratchet.json --update",
         "format": "biome check --write --linter-enabled=false .",
         "format:check": "biome check --linter-enabled=false .",
         "typecheck": "wrangler types && tsc --noEmit",
@@ -49,26 +73,44 @@
         "test:mutation:diff": "node standards/typescript/mutate-diff.mjs --base origin/main",
         "knip": "knip",
         "check": "npm run lint && npm run format:check && npm run typecheck && npm run test",
-        "check:full": "npm run lint && npm run format:check && npm run typecheck && npm run knip && npm run test:coverage && npm run test:mutation:diff"
+        "check:full": "npm run lint && npm run format:check && npm run typecheck && npm run test:coverage && npm run test:mutation:diff"
       },
       "devDependencies": [
+        "@ast-grep/cli",
         "@biomejs/biome",
         "@cloudflare/vitest-plugin",
+        "@eslint-community/eslint-plugin-eslint-comments",
         "@fast-check/vitest",
         "@stryker-mutator/core",
         "@stryker-mutator/vitest-runner",
         "@types/node",
+        "@typescript/native",
         "@vitest/coverage-v8",
+        "dependency-cruiser",
+        "eslint",
+        "eslint-plugin-functional",
+        "eslint-plugin-sonarjs",
         "fast-check",
         "knip",
         "typescript",
+        "typescript-eslint",
         "vitest",
         "wrangler"
-      ]
+      ],
+      "aliases": {
+        "typescript": "@typescript/typescript6",
+        "@typescript/native": "typescript"
+      }
     },
     "astro": {
       "scripts": {
-        "lint": "biome lint .",
+        "lint": "npm run lint:fast && npm run lint:typed && npm run knip",
+        "lint:fast": "biome lint . && eslint --pass-on-unpruned-suppressions . && npm run lint:ratchet",
+        "lint:typed": "eslint --config eslint.typed.config.mjs .",
+        "lint:baseline": "eslint --config eslint.typed.config.mjs --suppress-all .",
+        "lint:prune": "eslint --config eslint.typed.config.mjs --prune-suppressions .",
+        "lint:ratchet": "node standards/lint/counts.mjs | python3 standards/lint/ratchet.py --format counts --baseline $([ -f lint-ratchet.json ] && echo lint-ratchet.json || echo standards/lint/no-baseline.json)",
+        "lint:ratchet:update": "node standards/lint/counts.mjs | python3 standards/lint/ratchet.py --format counts --baseline lint-ratchet.json --update",
         "format": "biome check --write --linter-enabled=false .",
         "format:check": "biome check --linter-enabled=false .",
         "typecheck": "astro check",
@@ -78,19 +120,26 @@
         "test:mutation:diff": "node standards/typescript/mutate-diff.mjs --base origin/main",
         "knip": "knip",
         "check": "npm run lint && npm run format:check && npm run typecheck && npm run test",
-        "check:full": "npm run lint && npm run format:check && npm run typecheck && npm run knip && npm run test:coverage && npm run test:mutation:diff"
+        "check:full": "npm run lint && npm run format:check && npm run typecheck && npm run test:coverage && npm run test:mutation:diff"
       },
       "devDependencies": [
+        "@ast-grep/cli",
         "@biomejs/biome",
+        "@eslint-community/eslint-plugin-eslint-comments",
         "@fast-check/vitest",
         "@stryker-mutator/core",
         "@stryker-mutator/vitest-runner",
         "@types/node",
         "@typescript/native",
         "@vitest/coverage-v8",
+        "dependency-cruiser",
+        "eslint",
+        "eslint-plugin-functional",
+        "eslint-plugin-sonarjs",
         "fast-check",
         "knip",
         "typescript",
+        "typescript-eslint",
         "vitest"
       ],
       "aliases": {

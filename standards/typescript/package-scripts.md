@@ -12,16 +12,22 @@ Print the fragment to merge into `package.json`:
 node standards/typescript/package-fragment.mjs node     # or workers, astro
 ```
 
-| Script          | Purpose                                                                              | Fails when                             |
-| --------------- | ------------------------------------------------------------------------------------ | -------------------------------------- |
-| `lint`          | lint rules only, including the type-aware promise rules                              | a rule at `error` fires                |
-| `format`        | writes formatting and import order                                                   | never (it fixes)                       |
-| `format:check`  | checks formatting and import order, changes nothing                                  | a file would change                    |
-| `typecheck`     | the type gate (Astro: Astro's own checker; Workers: generates runtime types first)   | any type error                         |
-| `test`          | the unit tests, once                                                                 | a test fails                           |
-| `test:coverage` | the tests with coverage and the thresholds in the Vitest config                      | a threshold is missed                  |
-| `test:mutation` | Stryker over everything the config mutates                                           | the score is under its break threshold |
-| `check`         | `lint`, `format:check`, `typecheck`, `test`: the fast gate, run by the pre-push hook | any step fails                         |
+| Script                | Purpose                                                                              | Fails when                               |
+| --------------------- | ------------------------------------------------------------------------------------ | ---------------------------------------- |
+| `lint`                | the fast tier, then the typed tier, then unused-code checks                          | any step fails                           |
+| `lint:fast`           | Biome lint, untyped ESLint and the count ratchet; run at commit                      | a rule at `error` fires or a count rises |
+| `lint:typed`          | typed ESLint only; run at push and in CI                                             | a typed rule fires                       |
+| `lint:ratchet`        | counts ast-grep, dependency-graph and warn-level findings against the baseline       | a count rises above the baseline         |
+| `lint:ratchet:update` | lowers the baseline to today's counts; never raises one                              | a count would rise                       |
+| `lint:baseline`       | records today's ESLint findings as suppressions (documented in the lint README)      | never (it records)                       |
+| `lint:prune`          | removes suppressions that no longer match a finding                                  | never (it prunes)                        |
+| `format`              | writes formatting and import order                                                   | never (it fixes)                         |
+| `format:check`        | checks formatting and import order, changes nothing                                  | a file would change                      |
+| `typecheck`           | the type gate (Astro: Astro's own checker; Workers: generates runtime types first)   | any type error                           |
+| `test`                | the unit tests, once                                                                 | a test fails                             |
+| `test:coverage`       | the tests with coverage and the thresholds in the Vitest config                      | a threshold is missed                    |
+| `test:mutation`       | Stryker over everything the config mutates                                           | the score is under its break threshold   |
+| `check`               | `lint`, `format:check`, `typecheck`, `test`: the fast gate, run by the pre-push hook | any step fails                           |
 
 Also defined for every repo type: `knip` (unused files, exports and dependencies),
 `test:mutation:diff` (Stryker on what changed against the base branch) and `check:full` (`check` without

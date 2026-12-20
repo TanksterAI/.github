@@ -1,0 +1,9 @@
+id: no-double-assertion
+language: Tsx
+severity: error
+message: Do not cast through unknown to reach an unrelated type.
+note: >-
+  A double assertion defeats the type checker. Narrow with a type guard or parse the value. If it is
+  truly unavoidable, suppress this rule on the line with a written reason.
+rule:
+  pattern: $VALUE as unknown as $TARGET

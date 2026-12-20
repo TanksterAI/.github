@@ -1,0 +1,24 @@
+id: no-real-clock-or-random-in-tests
+language: Tsx
+severity: error
+message: A test must not depend on the real clock or on randomness.
+note: >-
+  Inject the time, or use fake timers. For random inputs use a seeded generator (property tests do
+  this for you).
+files:
+  - '**/*.test.ts'
+  - '**/*.test.tsx'
+  - '**/*.test.mts'
+  - '**/*.test.js'
+  - '**/*.test.mjs'
+  - '**/*.spec.ts'
+  - '**/test/**'
+  - '**/tests/**'
+rule:
+  any:
+    - pattern: Date.now()
+    - pattern: new Date()
+    - pattern: Math.random()
+    - pattern: performance.now()
+    - pattern: crypto.randomUUID()
+    - pattern: crypto.getRandomValues($$$)
