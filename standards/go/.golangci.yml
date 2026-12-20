@@ -1,0 +1,108 @@
+# Tankster AI house lint rules for Go (golangci-lint v2). Copy to the repo root.
+# A rule that is not here is not enforced; the tests in test/ run every rule on a
+# failing and a passing sample. Complexity, nesting and length are WARN-level and
+# live in .golangci-ratchet.yml, counted by the ratchet command and never allowed
+# to rise.
+version: "2"
+
+run:
+  tests: true
+
+linters:
+  default: none
+  enable:
+    # Correctness the compiler does not check.
+    - govet
+    - staticcheck
+    - ineffassign
+    - unused
+    - unparam
+    - bodyclose
+    - errorlint
+    - nilerr
+    # Swallowed errors: errcheck also flags `_ = f()` and unchecked type assertions.
+    - errcheck
+    - revive
+    # Debug output left in, TODO markers, commented-out code, magic numbers.
+    - forbidigo
+    - godox
+    - gocritic
+    - mnd
+    # Escapes need a named linter and a reason; unsafe is an import ban.
+    - nolintlint
+    - depguard
+    # Tests.
+    - thelper
+    - tparallel
+    - paralleltest
+    - usetesting
+  settings:
+    govet:
+      enable-all: true
+      disable:
+        - fieldalignment
+        - shadow
+    errcheck:
+      check-blank: true
+      check-type-assertions: true
+    revive:
+      enable-all-rules: false
+      rules:
+        - name: empty-block
+        - name: flag-parameter
+        - name: argument-limit
+          arguments: [3]
+        - name: bare-return
+        - name: unused-parameter
+        - name: unused-receiver
+        - name: unreachable-code
+    forbidigo:
+      forbid:
+        - pattern: ^(fmt\.Print(f|ln)?|print|println|spew\.Dump|pp\.Print(f|ln)?)$
+          msg: Debug output left in. Use the project logger, or return the value.
+    godox:
+      keywords:
+        - TODO
+        - FIXME
+        - HACK
+        - XXX
+    gocritic:
+      enabled-checks:
+        - commentedOutCode
+    mnd:
+      ignored-numbers: ["0", "1", "2"]
+    nolintlint:
+      require-explanation: true
+      require-specific: true
+      allow-unused: false
+    depguard:
+      rules:
+        no-unsafe:
+          list-mode: lax
+          files: ["$all"]
+          deny:
+            - pkg: unsafe
+              desc: Unsafe is banned. Raise it as a design change, not a line of code.
+        domain-core:
+          list-mode: lax
+          files: ["**/domain/**"]
+          deny:
+            - pkg: net/http
+              desc: The domain layer imports no transport.
+            - pkg: database/sql
+              desc: The domain layer imports no storage.
+
+formatters:
+  enable:
+    - gofumpt
+  settings:
+    gofumpt:
+      extra:
+        group-params: true
+        clothe-returns: true
+
+issues:
+  max-issues-per-linter: 0
+  max-same-issues: 0
+  # One finding per line would hide a second rule on the same line.
+  uniq-by-line: false
