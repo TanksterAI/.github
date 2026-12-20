@@ -15,11 +15,16 @@ loosen the bar it is judged by, and the proposed file is held to the same rules)
                      whitespace-only changes and comment-only lines are not source
                      (a line of code with a trailing comment is); the per-language
                      comment table is comment_syntax in limits.json. Files under
-                     `exclude` count for neither; files in a non_source group (tests,
-                     snapshots, generated, lockfiles for any file; fixtures and docs
-                     for files that are not code) count for the ceiling only; anything
-                     unrecognised is source. A pure rename moves no lines and costs
-                     nothing; a deletion costs the lines it removes
+                     `exclude` count for neither; files in a non_source group (snapshots,
+                     generated, lockfiles for any file; tests, fixtures and docs for
+                     files that are not code) count for the ceiling only; anything
+                     unrecognised is source. A test is a test-named file or a file in a
+                     root test directory; a generated file is one named *.generated.* or
+                     *.gen.* whose first lines carry a generator marker. A file that
+                     git calls binary costs nothing only if it is not a source file and
+                     is not text; a NUL byte alone does not make a text file binary. A
+                     pure rename moves no lines and costs nothing; a deletion costs the
+                     lines it removes
   branch-age         oldest commit on the branch at most max_branch_age_days
                      old (limit in limits.json), by author date, so a rebase does not
                      reset it
@@ -66,13 +71,18 @@ MAX_TDD_COMMITS = 200
 # Copied from .github/actions/verification/verify.py (not imported: that file is
 # high-risk and this one must run alone). Keep the two in step by eye.
 DOC_EXT = re.compile(r"\.(md|mdx|rst|txt|adoc)$", re.IGNORECASE)
-TEST_PATH = re.compile(
-    r"(^|/)(tests?|__tests__|spec|specs|e2e|cypress|test[-_]?utils?|test[-_]?helpers?|testing)/"
-    r"|(^|/)[^/]*\.(test|spec|e2e-spec|cy)\.[^/]+$"
+# A test is a test-named file, or a file in a test directory at the repository root. A directory name
+# alone does not make code a test anywhere else: src/tests/prod.ts and src/testing/helpers.ts are source.
+TEST_DIR = re.compile(r"(tests?|__tests__|spec|specs|e2e|cypress)/", re.IGNORECASE)
+TEST_NAME = re.compile(
+    r"(^|/)[^/]*\.(test|spec|e2e-spec|cy)\.[^/]+$"
     r"|(^|/)test_[^/]*\.py$|(^|/)[^/]*_test\.(py|go|rs)$|(^|/)tests\.py$"
     r"|(^|/)conftest\.py$",
     re.IGNORECASE,
 )
+# A file is generated when its name says so AND its first lines carry a generator's marker. The name alone
+# (api.generated.ts) is not enough: a hand-written file can be called that.
+GENERATED_MARKER = re.compile(r"code generated|@generated|auto-?generated|do not edit", re.IGNORECASE)
 RUST_TEST_LINE = re.compile(r"^\+\s*#\[\s*(?:cfg\s*\(\s*test\s*\)|(?:\w+::)*test\b)")
 SAFE_REV = re.compile(r"^(?!-)[A-Za-z0-9][A-Za-z0-9._/@^~{}-]{0,199}$")
 
@@ -98,7 +108,7 @@ class PolicyError(Exception):
 
 
 def is_test(path: str) -> bool:
-    return bool(TEST_PATH.search(path)) and not DOC_EXT.search(path)
+    return bool((TEST_DIR.match(path) or TEST_NAME.search(path)) and not DOC_EXT.search(path))
 
 
 def clean(text: object, limit: int = 80) -> str:
@@ -398,7 +408,7 @@ REGEX_PRECEDERS = set("(,=:[!&|?{};+-*%<>~^")
 REGEX_KEYWORDS = ("return", "typeof", "case", "do", "else", "in", "of", "void", "yield", "await", "throw", "new",
                   "delete", "instanceof")
 CHAR_LITERAL = re.compile(r"'(?:\\[^']+|[^'\\])'")
-RAW_OPEN = re.compile(r'r(#*)"')
+RAW_OPEN = re.compile(r'b?r(#*)"')  # r"..", r#".."#, and the byte forms br"..", br#".."#
 HEREDOC = re.compile(r"<<(-?)[ \t]*(['\"]?)([A-Za-z_][A-Za-z0-9_]*)\2")
 
 
@@ -524,7 +534,7 @@ def classify_text(text: str, spec: dict | None) -> list[str]:
                     tail += '"'
                     i = end
                     continue
-            if spec["raw_strings"] and ch == "r" and not (i and (line[i - 1].isalnum() or line[i - 1] == "_")):
+            if spec["raw_strings"] and ch in "rb" and not (i and (line[i - 1].isalnum() or line[i - 1] == "_")):
                 m = RAW_OPEN.match(line, i)
                 if m:
                     has_code = True
@@ -609,13 +619,24 @@ def count_changes(base: str, head: str, mb: str, files: list[tuple[str, str]], t
     return counts["source"], counts["comment"], counts["blank"]
 
 
-def text_lines_changed(base: str, head: str, mb: str, path: str, old: str) -> tuple[int, bool]:
-    """For a file git printed `-` for: (changed lines, is it genuinely binary). Genuinely binary means a NUL
-    byte near the start, git's own test; anything else is text that a `-diff` attribute hid."""
-    for rev, name in ((head, path), (mb, old)):
-        data = blob_bytes(rev, name)
-        if data is not None and b"\0" in data[:BINARY_SNIFF_BYTES]:
-            return 0, True
+def is_utf8(data: bytes) -> bool:
+    try:
+        data.decode("utf-8")
+    except UnicodeDecodeError:
+        return False
+    return True
+
+
+def text_lines_changed(base: str, head: str, mb: str, path: str, old: str, code: bool) -> tuple[int, bool]:
+    """For a file git printed `-` for: (changed lines, is it genuinely binary). git's own test is a NUL byte near the
+    start, and it also fires on a text file that contains one, so that alone is not enough: a file of a source
+    extension is always text, and so is any file that decodes as UTF-8. Only a non-code file with a NUL that is
+    not text costs nothing. Anything else that git hid (a `-diff` attribute) is counted line by line."""
+    if not code:
+        for rev, name in ((head, path), (mb, old)):
+            data = blob_bytes(rev, name)
+            if data is not None and b"\0" in data[:BINARY_SNIFF_BYTES] and not is_utf8(data):
+                return 0, True
     found = hunks(base, head, old, path, False)
     return sum(b + d for _, b, _, d in found), False
 
@@ -786,6 +807,8 @@ def run_checks(ctx: dict) -> Findings:
     exts = tuple(e.lower() for e in cfg.get("source_extensions", []))
     code_groups = set(cfg.get("non_source_code_groups", []))
     groups = {name: [glob_re(g) for g in globs] for name, globs in cfg["non_source_groups"].items()}
+    marker_globs = [glob_re(g) for g in cfg.get("generated_by_marker", [])]
+    generated_marked: set[str] = set()  # files whose name and first lines say they are generated
     tests_exempt = [glob_re(g) for g in cfg.get("tests_exempt", [])]
     table = build_comment_table(cfg)
     max_bytes = cfg.get("max_classify_bytes", 0)
@@ -797,12 +820,14 @@ def run_checks(ctx: dict) -> Findings:
         return p.lower().endswith(exts)
 
     def excluded(p: str) -> bool:
-        return any_match(p, org_excludes)
+        return any_match(p, org_excludes) or p in generated_marked
 
     def non_source(p: str) -> bool:
         # Tests, snapshots, generated and lock files are non-source whatever they hold; the other groups
         # (docs, fixtures) only for files that are not code, so src/docs/handler.ts is still source.
         code = is_code(p)
+        if p in generated_marked:
+            return True
         return any(any_match(p, pats) for name, pats in groups.items() if name in code_groups or not code)
 
     def no_test_needed(p: str) -> bool:
@@ -855,12 +880,19 @@ def run_checks(ctx: dict) -> Findings:
 
     mb = (git("merge-base", base, head) or "").strip()
     stat_rows = numstat(base, head)
+    for p, _, _, _ in stat_rows:
+        if any_match(p, marker_globs):
+            data = blob_bytes(head, p)
+            if data is None:
+                data = blob_bytes(mb, p)
+            if data is not None and GENERATED_MARKER.search(data[:BINARY_SNIFF_BYTES].decode("utf-8", "replace")):
+                generated_marked.add(p)
     kept, binary = [], set()
     for p, n, old, dash in stat_rows:
         if excluded(p):
             continue
         if dash:  # a `-diff` attribute must not hide text; only genuinely binary files cost nothing
-            n, is_binary = text_lines_changed(base, head, mb, p, old)
+            n, is_binary = text_lines_changed(base, head, mb, p, old, is_code(p))
             if is_binary:
                 binary.add(p)
         kept.append((p, n, old))
