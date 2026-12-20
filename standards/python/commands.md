@@ -23,7 +23,7 @@ Both forms are tested against a fixture project
 | `typecheck` | `{run} mypy` | any mypy `--strict` error (config: `[tool.mypy]`, `files`) |
 | `test` | `{run} pytest` | a test fails, or pytest strict mode finds an unknown option or marker |
 | `coverage` | `{run} pytest --cov --cov-report=term-missing` | line or branch coverage below `fail_under` |
-| `mutation` | `{run} scripts/mutmut-diff.py --base origin/main --run` | unkilled mutants above `--max-survivors`: survivors plus `no tests` (report only until a repo sets one) |
+| `mutation` | `{run} scripts/mutmut-diff.py --base origin/main --run` | unkilled mutants above `--max-survivors`: every result but `killed` (`survived`, `no tests`, `timeout`, `suspicious`, `not checked`, ...); report only until a repo sets one |
 
 ## Which command runs where
 
@@ -79,6 +79,6 @@ Versions were checked against PyPI on 19 December 2026.
 | Code | Meaning |
 | --- | --- |
 | 0 | done (with `--run`: mutmut finished and unkilled mutants are within `--max-survivors`, or no limit was set) |
-| 1 | unkilled mutants above `--max-survivors`: the survivors plus the mutants no test reaches (`no tests`) |
-| 2 | usage, config or mutmut error: the managed block is missing, `--run` with a `--config` other than `./pyproject.toml`, a lock held by another run, a failing `mutmut run` or `mutmut results`, or a managed block that could not be put back (the config is left filled; run `--restore`) |
+| 1 | unkilled mutants above `--max-survivors`: every mutant `mutmut results` lists that is not `killed` (`survived`, `no tests`, `timeout`, `suspicious`, `not checked`, ...) |
+| 2 | usage, config or mutmut error: the managed block is missing, `--run` with a `--config` other than `./pyproject.toml`, a lock held by another run, a failing `mutmut run` or `mutmut results`, or a managed block that could not be written or put back (a failed write leaves the config as it was; a failed put-back leaves it filled, and you run `--restore`) |
 | 3 | nothing to mutate: no changed Python file under `source_paths` |

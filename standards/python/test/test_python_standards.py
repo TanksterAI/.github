@@ -614,7 +614,7 @@ class MutmutDiffUnit(unittest.TestCase):
             self.assertEqual(cfg.read_text(encoding="utf-8"), before.replace("a = 1", "a = 2"))
 
     def test_run_restores_the_block_when_the_write_fails_midway(self) -> None:
-        """The first write is inside the try: a failure after it still restores the block."""
+        """The first write replaces the file, then raises: the block is still restored, exit 2."""
         with tempfile.TemporaryDirectory() as tmp:
             cfg = self._config(tmp)
             before = cfg.read_text(encoding="utf-8")
@@ -627,12 +627,56 @@ class MutmutDiffUnit(unittest.TestCase):
                 if len(calls) == 1:
                     raise OSError("disk went away")
 
+            err = io.StringIO()
             with (
                 mock.patch.object(self.m, "write_block", flaky),
-                self.assertRaises(OSError),
+                mock.patch.object(self.m.subprocess, "run", side_effect=AssertionError("ran")),
+                contextlib.redirect_stderr(err),
             ):
-                self.m.run_mutmut(cfg, 'only_mutate = ["src/a.py"]\n', None)
+                code = self.m.run_mutmut(cfg, 'only_mutate = ["src/a.py"]\n', None)
+            self.assertEqual(code, 2)
+            self.assertIn("could not write the managed block", err.getvalue())
             self.assertEqual(cfg.read_text(encoding="utf-8"), before)
+
+    def test_a_first_write_that_fails_is_exit_2_with_no_traceback(self) -> None:
+        """The first write fails before it touches the file: a message and exit 2, not a
+        traceback with exit 1 (the gate's code). mutmut must not run."""
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg = self._config(tmp)
+            before = cfg.read_text(encoding="utf-8")
+            real = self.m.write_block
+            calls: list[int] = []
+
+            def first_fails(path: Path, body: str) -> None:
+                calls.append(1)
+                if len(calls) == 1:
+                    raise OSError("read-only file system")
+                real(path, body)
+
+            err = io.StringIO()
+            with (
+                mock.patch.object(self.m, "write_block", first_fails),
+                mock.patch.object(self.m.subprocess, "run", side_effect=AssertionError("ran")),
+                contextlib.redirect_stderr(err),
+            ):
+                code = self.m.run_mutmut(cfg, 'only_mutate = ["src/a.py"]\n', 0)
+            self.assertEqual(code, 2)
+            self.assertIn("read-only file system", err.getvalue())
+            self.assertNotIn("Traceback", err.getvalue())
+            self.assertEqual(cfg.read_text(encoding="utf-8"), before)
+
+    def test_restore_flag_that_fails_is_exit_2_with_no_traceback(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg = self._config(tmp)
+            err = io.StringIO()
+            with (
+                mock.patch.object(self.m, "write_block", side_effect=OSError("permission denied")),
+                contextlib.redirect_stderr(err),
+            ):
+                code = self.m.main(["--restore", "--config", str(cfg)])
+            self.assertEqual(code, 2)
+            self.assertIn("could not empty the managed block", err.getvalue())
+            self.assertNotIn("Traceback", err.getvalue())
 
     def test_run_puts_back_the_block_as_it_was_not_an_empty_one(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -745,6 +789,52 @@ class MutmutDiffUnit(unittest.TestCase):
             ):
                 self.assertEqual(self.m.run_mutmut(cfg, 'only_mutate = ["src/a.py"]\n', 2), 0)
                 self.assertEqual(self.m.run_mutmut(cfg, 'only_mutate = ["src/a.py"]\n', 1), 1)
+
+    def _gate(self, out: str, max_survivors: int) -> tuple[int, str]:
+        """Run the gate over a fixture `mutmut results` output, as the CLI would see it."""
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg = self._config(tmp)
+            done = subprocess.CompletedProcess([], 0, stdout=out, stderr="")
+            stdout = io.StringIO()
+            with (
+                mock.patch.object(self.m.subprocess, "run", return_value=done),
+                contextlib.redirect_stdout(stdout),
+                contextlib.redirect_stderr(io.StringIO()),
+            ):
+                code = self.m.run_mutmut(cfg, 'only_mutate = ["src/a.py"]\n', max_survivors)
+            return code, stdout.getvalue()
+
+    def test_timeout_fails_the_gate_fail_closed(self) -> None:
+        """A mutant that hit its time limit has no verdict: it is not killed, so it fails."""
+        out = "    pkg.a.f__mutmut_1: killed\n    pkg.a.f__mutmut_2: timeout\n"
+        self.assertEqual(self.m.count_unkilled(out), {"timeout": 1})
+        code, stdout = self._gate(out, 0)
+        self.assertEqual(code, 1)
+        self.assertIn("timeout: 1", stdout)
+        self.assertEqual(self._gate(out, 1)[0], 0)  # one unkilled mutant, one allowed
+
+    def test_suspicious_fails_the_gate_fail_closed(self) -> None:
+        """mutmut's 'suspicious' is a run that crashed in a way that is not a kill: it fails."""
+        out = "    pkg.a.f__mutmut_1: killed\n    pkg.a.f__mutmut_2: suspicious\n"
+        self.assertEqual(self.m.count_unkilled(out), {"suspicious": 1})
+        code, stdout = self._gate(out, 0)
+        self.assertEqual(code, 1)
+        self.assertIn("suspicious: 1", stdout)
+        self.assertEqual(self._gate(out, 1)[0], 0)
+
+    def test_not_checked_fails_the_gate_fail_closed(self) -> None:
+        """A mutant mutmut never checked is unproven, so it fails like a survivor."""
+        out = "    pkg.a.f__mutmut_1: killed\n    pkg.a.f__mutmut_2: not checked\n"
+        self.assertEqual(self.m.count_unkilled(out), {"not checked": 1})
+        code, stdout = self._gate(out, 0)
+        self.assertEqual(code, 1)
+        self.assertIn("not checked: 1", stdout)
+        self.assertEqual(self._gate(out, 1)[0], 0)
+
+    def test_only_killed_mutants_pass_the_gate(self) -> None:
+        out = "    pkg.a.f__mutmut_1: killed\n    pkg.a.f__mutmut_2: killed\n"
+        self.assertEqual(self.m.count_unkilled(out), {})
+        self.assertEqual(self._gate(out, 0)[0], 0)
 
     def test_source_root_dot_selects_the_whole_tree(self) -> None:
         for root in (".", "./"):
