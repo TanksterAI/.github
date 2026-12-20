@@ -36,11 +36,21 @@ The size rule counts **hand-written source lines**:
 - A pure rename moves no lines and costs nothing, which is deliberate; a
   rename with edits costs the edited lines. Deleting code costs the lines it
   removes, because a large deletion is as hard to review as a large addition.
+- The classifier fails conservative. A block comment still open at the end of
+  the file, or one opened after code on its line, makes the rest of that file
+  source: the script cannot be sure what follows, so it does not guess
+  "comment". The same goes for a file it cannot read, decode or size-check.
+- Regex literals (JavaScript and TypeScript), raw strings (`r#"..."#` in Rust),
+  triple-quoted strings (Kotlin, Java text blocks, Python) and shell heredocs are
+  tracked, so a line-comment marker or block-comment opener inside them is code.
 - A separate ceiling bounds the total of everything else that is not excluded,
   comments, blanks and docs included, so a huge comment or docs change is still
   caught. A `-diff` or `binary` attribute in `.gitattributes` does not hide
-  text: only a file with a NUL byte near its start is treated as binary and
-  costs nothing.
+  text. Git's own binary test is used: a file with a NUL byte in its first 8000
+  bytes is binary and costs nothing; a NUL later in the file is not checked for,
+  and the file is counted as text, which errs towards more lines.
+- Deleting a whole file costs the lines it removes, as a large deletion is as
+  hard to review as a large addition.
 
 The plan's smaller target is recorded as `target_` keys in `limits.json` and is
 never enforced.
@@ -56,8 +66,9 @@ CI minutes are unavailable for now, so every check ships dark.
 | `enforce` | Exits non-zero on a violation, with a different code if the checks could not run (the script's docstring lists them). Test-first findings never fail, in any lane |
 
 The lane is the stricter of the workflow's `lane` input and the org variable
-`CI_QUALITY_LANE`. Anything else, including an empty or unreadable value, means
-`off`. To switch the whole org on when minutes return, set the variable; no
+`CI_QUALITY_LANE`. An empty or unset value means `off`. Any other value that is
+not `off`, `advisory` or `enforce` (a typo such as `enforec`) is an error: the
+checks stop with the error code and say why, so a misspelt lane cannot quietly switch a check off. To switch the whole org on when minutes return, set the variable; no
 repository changes. To enforce one repository, pass `lane: enforce` from its
 caller. Until minutes return, run the same script locally:
 
@@ -69,11 +80,19 @@ A repository tunes the numbers in `.github/pr-policy.json`. That file is read
 from the **base** commit, so a pull request cannot loosen the bar it is judged
 by. A repository may **only tighten**: a numeric limit above the org's is
 ignored with a note, and a limit must be a finite number greater than 0 (an
-error in the enforce lane, ignored with a note in advisory). A key that could
-switch a check off, or exempt an author, is read and ignored with a note; it
-never changes what is checked. Where the org sets no limit (the file-count
-limit), a repository may set one. `extra_exclude` only ever excludes files that
-are not code. A repository's `coverage_floor` can only raise the org's.
+error in the enforce lane, ignored with a note in advisory). A huge integer
+that does not fit a float counts as not finite. `max_changed_files` is null in
+the org (no limit), so a repository may set a positive whole number, but it may
+not set `null`: null is rejected as malformed, and omitting the key keeps the
+org value. A repository's `coverage_floor` can only raise the org's; if the base
+repository file sets a floor, a pull request may not lower or remove it. An org
+floor applies without any repository file.
+
+A key that could exclude files, switch a check off or exempt an author
+(`trunk`, `require_test_change`, `tdd_evidence`, `exempt_authors`,
+`extra_exclude`) is read and ignored with a note; it never changes what is
+checked. `extra_exclude` was removed on the owner's decision of 19 December: a
+repository may not hide code from the size rule.
 
 The accepted keys are the `CONFIG_TYPES` table in
 `standards/pr-policy/pr_policy.py` (the script rejects unknown ones), not the

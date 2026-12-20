@@ -10,6 +10,7 @@ change it must allow.
 Standard library only; nothing is installed and no network is used.
 """
 
+import itertools
 import json
 import os
 import re
@@ -114,7 +115,17 @@ def notes(data):
     return sorted({f["rule"] for f in data["findings"] if f["severity"] == "note"})
 
 
+_BRANCHES = itertools.count(1)
+
+
 class Base(unittest.TestCase):
+    def repo_with(self, config):
+        """A base commit that sets the repository file, on a branch of its own (unique for the whole run)."""
+        self.r.git("checkout", "-q", "main")
+        b2 = self.r.commit({".github/pr-policy.json": json.dumps(config)}, "cfg")
+        self.r.branch(f"cfg-{next(_BRANCHES)}")
+        return b2
+
     def limits_file(self, limits):
         """A copy of the org limits, edited, kept outside the repository under test."""
         tmp = tempfile.TemporaryDirectory()
@@ -377,11 +388,6 @@ class SourceSizeRule(Base):
         rc, d, _ = self.r.check(self.base, h, "--labels", json.dumps(["size/override"]))
         self.assertEqual(rc, 1)
 
-    def repo_with(self, config):
-        self.r.git("checkout", "-q", "main")
-        b2 = self.r.commit({".github/pr-policy.json": json.dumps(config)}, "cfg")
-        self.r.branch("cfg-" + str(abs(hash(json.dumps(config)))))
-        return b2
 
     def test_repo_config_cannot_raise_the_source_limit(self):
         b2 = self.repo_with({"max_source_lines": 900})
@@ -420,14 +426,15 @@ class SourceSizeRule(Base):
         self.assertEqual(p.returncode, 2, (p.stdout, p.stderr))
         self.assertIn("max_source_lines", p.stderr)
 
-    def test_extra_exclude_covers_non_code_files_only(self):
-        b2 = self.repo_with({"extra_exclude": ["generated-by-us/"]})
-        h = self.r.commit({"generated-by-us/data.json": lines(900), "generated-by-us/x.ts": lines(5),
+    def test_extra_exclude_is_ignored_so_a_repository_cannot_hide_code(self):
+        b2 = self.repo_with({"extra_exclude": ["generated-by-us/", "*.sh"]})
+        h = self.r.commit({"generated-by-us/x.ts": lines(900), "scripts/run.sh": lines(500),
                            "src/app.ts": lines(5), "src/app.test.ts": "t\n"})
         rc, d, _ = self.r.check(b2, h)
-        self.assertEqual(rc, 0, d)
-        self.assertEqual(d["stats"]["source_lines"], 11)  # x.ts and app.ts count (app.ts also loses its base line)
+        self.assertEqual(rc, 1, d)
+        self.assertIn("size", rules(d))
         self.assertIn("config", notes(d))
+
 
 
 def stats(d):
@@ -479,8 +486,8 @@ class CommentAwareSourceCount(Base):
 
     def test_a_block_opened_on_a_code_line_counts_that_line_only(self):
         d = self.add("src/a.ts", "run() /* open\nstill comment\nmore */ done()\nexport const a = 1\n")[1]
-        # line 1 has code, line 2 is comment, line 3 has code after the close, line 4 is code
-        self.assertEqual(stats(d), (3, 1, 0))
+        # a block opened after code: the classifier is not sure what follows, so the rest of the file is source
+        self.assertEqual(stats(d), (4, 0, 0))
 
     def test_a_removed_comment_is_not_source(self):
         self.r.git("checkout", "-q", "main")
@@ -635,11 +642,6 @@ class CommentAwareSourceCount(Base):
         p = self.r.check(b2, h, raw=True)
         self.assertEqual(p.returncode, 2, (p.stdout, p.stderr))
 
-    def repo_with(self, config):
-        self.r.git("checkout", "-q", "main")
-        b2 = self.r.commit({".github/pr-policy.json": json.dumps(config)}, "cfg")
-        self.r.branch("cfg-" + str(abs(hash(json.dumps(config)))))
-        return b2
 
 
 class CommentLanguages(Base):
@@ -680,11 +682,6 @@ class CommentLanguages(Base):
 class RepoConfigOnlyTightens(Base):
     """Owner decision, 19 Dec: the repository file may only tighten. It cannot switch a check off."""
 
-    def repo_with(self, config):
-        self.r.git("checkout", "-q", "main")
-        b2 = self.r.commit({".github/pr-policy.json": json.dumps(config)}, "cfg")
-        self.r.branch("cfg-" + str(abs(hash(json.dumps(config, default=str)))))
-        return b2
 
     def test_exempt_authors_in_the_repo_file_are_ignored_with_a_note(self):
         b2 = self.repo_with({"exempt_authors": ["some-agent"]})
@@ -777,9 +774,9 @@ class RepoConfigOnlyTightens(Base):
         h = self.r.commit({"src/app.ts": "a\n", "src/app.test.ts": "t\n"})
         self.assertEqual(self.r.check(b2, h, raw=True).returncode, 2)
 
-    def test_the_coverage_floor_and_extra_exclude_still_work(self):
-        b2 = self.repo_with({"coverage_floor": 80, "extra_exclude": ["gen/"]})
-        h = self.r.commit({"gen/x.json": lines(900), "src/app.ts": "a\n", "src/app.test.ts": "t\n"})
+    def test_the_coverage_floor_still_works_from_the_repository_file(self):
+        b2 = self.repo_with({"coverage_floor": 80})
+        h = self.r.commit({"gen/x.json": "{}\n", "src/app.ts": "a\n", "src/app.test.ts": "t\n"})
         rc, d, _ = self.r.check(b2, h, "--coverage", "70")
         self.assertIn("coverage", rules(d))
         self.assertNotIn("size", rules(d))
@@ -797,11 +794,6 @@ def load_module():
 class ReviewRound4(Base):
     """Findings of the independent delta review and CodeRabbit on head 4a0a1a6, each verified against the code."""
 
-    def repo_with(self, config, name="cfg"):
-        self.r.git("checkout", "-q", "main")
-        b2 = self.r.commit({".github/pr-policy.json": json.dumps(config)}, name)
-        self.r.branch("r4-" + str(abs(hash(json.dumps(config, default=str)))))
-        return b2
 
     # 1. non_source groups that name a directory or a pattern apply to non-code files only
     def test_code_in_a_fixtures_or_docs_directory_still_counts(self):
@@ -831,7 +823,7 @@ class ReviewRound4(Base):
         limits["coverage_floor"] = 50
         path = self.limits_file(limits)
         for value in (None, 10):
-            b2 = self.repo_with({"coverage_floor": value}, f"cfg{value}")
+            b2 = self.repo_with({"coverage_floor": value})
             h = self.r.commit({"src/app.ts": "a\n", "src/app.test.ts": "t\n"})
             rc, d, _ = self.r.check(b2, h, "--limits", path, "--coverage", "40")
             self.assertIn("coverage", rules(d), value)
@@ -1014,6 +1006,138 @@ class RatchetFailures(Base):
         p = self.r.check("deadbeef" * 5, "cafebabe" * 5, lane="advisory", raw=True)
         self.assertEqual(p.returncode, 0)
 
+
+
+class ReviewRound5(Base):
+    """Round 5 on head c8cfbe7: each item verified first, tests written before the fix."""
+
+    @staticmethod
+    def kinds(text, ext):
+        m = load_module()
+        table = m.build_comment_table(load_json(os.path.join(ROOT, "limits.json")))
+        return m.classify_text(text, table[ext])
+
+    # M1: a regex literal, an unterminated block, and a block after code never make source into comment
+    def test_a_regex_literal_containing_block_comment_opener_is_code(self):
+        self.assertEqual(self.kinds("const r = /[/*]/;\nconst a = 1;\nconst b = 2;\n", ".ts"),
+                         ["source", "source", "source"])
+
+    def test_a_regex_with_escaped_slash_then_star_is_code(self):
+        self.assertEqual(self.kinds("const r = /\\/*/;\nconst a = 1;\n", ".ts"), ["source", "source"])
+
+    def test_division_is_not_a_regex(self):
+        self.assertEqual(self.kinds("x = (a) / 2 /* c */ + 1;\n// note\n", ".ts")[1], "source")
+
+    def test_an_unterminated_block_comment_at_eof_leaves_the_rest_of_the_file_as_source(self):
+        text = "/*\n" + "".join(f"code{i}();\n" for i in range(5000))
+        kinds = self.kinds(text, ".ts")
+        self.assertEqual(kinds.count("source"), 5001, "every line from the open block to the end is source")
+
+    def test_a_block_opened_after_code_makes_the_rest_of_the_file_source(self):
+        kinds = self.kinds("x = 1 /* c */\n// comment\ny = 2\n", ".ts")
+        self.assertEqual(kinds, ["source", "source", "source"])
+
+    def test_rust_raw_string_lines_are_code(self):
+        self.assertEqual(self.kinds('let s = r#"\n// inside\n"#;\n// real\n', ".rs"),
+                         ["source", "source", "source", "comment"])
+
+    def test_rust_raw_string_with_two_hashes_is_code(self):
+        self.assertEqual(self.kinds('let s = r##"\n/* inside */\n"##;\n// real\n', ".rs"),
+                         ["source", "source", "source", "comment"])
+
+    def test_kotlin_triple_quoted_string_lines_are_code(self):
+        self.assertEqual(self.kinds('val s = """\n// inside\n"""\n// real\n', ".kt"),
+                         ["source", "source", "source", "comment"])
+
+    def test_java_text_block_lines_are_code(self):
+        self.assertEqual(self.kinds('String s = """\n// inside\n""";\n// real\n', ".java"),
+                         ["source", "source", "source", "comment"])
+
+    def test_shell_heredoc_lines_are_code(self):
+        self.assertEqual(self.kinds("cat <<EOF\n# not a comment\nEOF\n# real\n", ".sh"),
+                         ["source", "source", "source", "comment"])
+
+    def test_shell_heredoc_with_dash_and_quoted_word_is_code(self):
+        self.assertEqual(self.kinds('cat <<-"END"\n\t# x\n\tEND\n# real\n', ".sh"),
+                         ["source", "source", "source", "comment"])
+
+    def test_text_after_a_heredoc_terminator_is_back_to_normal(self):
+        self.assertEqual(self.kinds("cat <<EOF\nbody\nEOF\necho x\n# c\n", ".sh"),
+                         ["source", "source", "source", "source", "comment"])
+
+    # minors
+    def test_a_coverage_floor_with_no_repository_file_does_not_fail_every_pull_request(self):
+        limits = load_json(os.path.join(ROOT, "limits.json"))
+        limits["coverage_floor"] = 50
+        path = self.limits_file(limits)
+        h = self.r.commit({"src/app.ts": "a\n", "src/app.test.ts": "t\n"})
+        rc, d, _ = self.r.check(self.base, h, "--limits", path, "--coverage", "60")
+        self.assertNotIn("coverage", rules(d), d)
+        self.assertEqual(rc, 0, d)
+
+    def test_a_huge_integer_in_repo_config_is_a_clean_config_error_not_a_traceback(self):
+        text = '{"max_source_lines": %s}' % ("9" * 400)
+        self.r.git("checkout", "-q", "main")
+        b2 = self.r.commit({".github/pr-policy.json": text}, "huge")
+        self.r.branch("huge-br")
+        h = self.r.commit({"src/app.ts": "a\n", "src/app.test.ts": "t\n"})
+        p = self.r.check(b2, h, raw=True)
+        self.assertNotIn("Traceback", p.stderr)
+        self.assertEqual(p.returncode, 2, (p.stdout, p.stderr))
+        self.assertIn("max_source_lines", p.stderr)
+        p = self.r.check(b2, h, lane="advisory", raw=True)
+        self.assertEqual(p.returncode, 0, (p.stdout, p.stderr))
+        self.assertNotIn("Traceback", p.stderr)
+
+    def test_a_glob_does_not_stop_at_a_newline_in_the_path(self):
+        m = load_module()
+        self.assertTrue(m.glob_re("dist/").search("dist/a\nb.js"))
+        self.assertTrue(m.glob_re("dist/*.js").search("dist/x.js"))
+        self.assertFalse(m.glob_re("dist/*.js").search("dist/x.js\nmore"))
+
+    def test_ratchet_rejects_a_non_numeric_or_nan_or_bool_existing_floor(self):
+        for text in ('{"coverage_floor": "high"}', '{"coverage_floor": true}', '{"coverage_floor": NaN}',
+                     '{"coverage_floor": 150}'):
+            with self.subTest(text=text):
+                with open(os.path.join(self.r.dir, "pr-policy.json"), "w") as fh:
+                    fh.write(text)
+                p = self.r.run("ratchet", "--coverage", "80", "--config", os.path.join(self.r.dir, "pr-policy.json"))
+                self.assertEqual(p.returncode, 2, (p.stdout, p.stderr))
+                with open(os.path.join(self.r.dir, "pr-policy.json")) as fh:
+                    self.assertEqual(fh.read(), text, "the file must not be overwritten")
+
+    def test_an_unknown_lane_name_fails_instead_of_meaning_off(self):
+        h = self.r.commit({"src/app.ts": lines(900)})
+        for lane in ("enforec", "ENFORCED", "yes", "advisory; rm -rf /"):
+            with self.subTest(lane=lane):
+                p = self.r.check(self.base, h, lane=lane, raw=True)
+                self.assertEqual(p.returncode, 2, (p.stdout, p.stderr))
+                self.assertIn("lane", p.stderr)
+
+    def test_an_empty_lane_is_still_off(self):
+        h = self.r.commit({"src/app.ts": lines(900)})
+        self.assertEqual(self.r.check(self.base, h, lane="", raw=True).returncode, 0)
+
+    def test_a_non_finite_now_is_rejected(self):
+        h = self.r.commit({"src/app.ts": "a\n", "src/app.test.ts": "t\n"})
+        for now in ("nan", "inf", "-inf"):
+            with self.subTest(now=now):
+                p = self.r.run("check", "--base", self.base, "--head", h, "--lane", "enforce", "--now", now)
+                self.assertEqual(p.returncode, 2, (p.stdout, p.stderr))
+
+    def test_a_waiver_hidden_after_a_vertical_tab_is_not_counted(self):
+        h = self.r.commit({"src/app.ts": lines(5)})
+        rc, d, _ = self.r.check(self.base, h, "--labels", "no-test-needed",
+                                env={"PR_BODY": "    code\x0bwaiver-reason: pure type rename, no behaviour"})
+        self.assertEqual(rc, 1, d)
+        self.assertEqual(d["waived"], [])
+
+    def test_a_repository_cannot_set_max_changed_files_to_null(self):
+        self.r.git("checkout", "-q", "main")
+        b2 = self.r.commit({".github/pr-policy.json": json.dumps({"max_changed_files": None})}, "nul")
+        self.r.branch("nul-br")
+        h = self.r.commit({"src/app.ts": "a\n", "src/app.test.ts": "t\n"})
+        self.assertEqual(self.r.check(b2, h, raw=True).returncode, 2)
 
 
 class ConfigErrors(Base):
@@ -1398,12 +1522,14 @@ class Lanes(Base):
         h = self.r.commit({"src/app.ts": "a\n", "src/app.test.ts": "t\n"})
         self.assertEqual(self.r.check(self.base, h, lane="enforce")[0], 0)
 
-    def test_unknown_lane_means_off(self):
+    def test_an_unknown_lane_name_is_an_error_and_an_empty_one_is_off(self):
         h = self.over()
-        for value in ("", "ENFORCED", "yes", "1", "advisory; rm -rf /"):
+        p = self.r.check(self.base, h, lane="", raw=True)
+        self.assertEqual(p.returncode, 0)
+        self.assertEqual(json.loads(p.stdout.strip().splitlines()[-1])["effective_lane"], "off")
+        for value in ("ENFORCED", "yes", "1", "advisory; rm -rf /"):
             p = self.r.check(self.base, h, lane=value, raw=True)
-            self.assertEqual(p.returncode, 0, value)
-            self.assertEqual(json.loads(p.stdout.strip().splitlines()[-1])["effective_lane"], "off", value)
+            self.assertEqual(p.returncode, 2, value)
 
     def test_lane_is_case_insensitive(self):
         h = self.over()

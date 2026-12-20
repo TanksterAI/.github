@@ -197,7 +197,8 @@
       ],
       "multiline_quotes": [
         "`"
-      ]
+      ],
+      "regex_literals": true
     },
     "python": {
       "extensions": [
@@ -237,7 +238,8 @@
       ],
       "char_literal": [
         "'"
-      ]
+      ],
+      "raw_strings": true
     },
     "go": {
       "extensions": [
@@ -278,6 +280,9 @@
       "quotes": [
         "\"",
         "'"
+      ],
+      "multiline_quotes": [
+        "\"\"\""
       ]
     },
     "kotlin": {
@@ -298,6 +303,9 @@
       "quotes": [
         "\"",
         "'"
+      ],
+      "multiline_quotes": [
+        "\"\"\""
       ]
     },
     "php": {
@@ -348,7 +356,8 @@
       ],
       "source_first_line": [
         "#!"
-      ]
+      ],
+      "heredoc": true
     },
     "yaml": {
       "extensions": [

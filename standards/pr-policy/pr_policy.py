@@ -79,7 +79,7 @@ SAFE_REV = re.compile(r"^(?!-)[A-Za-z0-9][A-Za-z0-9._/@^~{}-]{0,199}$")
 # Keys a repository's .github/pr-policy.json may set, with their types.
 CONFIG_TYPES = {
     "max_changed_lines": (int,), "max_source_lines": (int,), "max_changed_files": (int,),
-    "max_branch_age_days": (int, float), "coverage_floor": (int, float, type(None)), "extra_exclude": (list,),
+    "max_branch_age_days": (int, float), "coverage_floor": (int, float, type(None)),
 }
 
 # Limits a repository may only tighten: a value above the org's is ignored, with a note. Each must be a
@@ -87,7 +87,7 @@ CONFIG_TYPES = {
 TIGHTEN_ONLY = ("max_changed_lines", "max_source_lines", "max_changed_files", "max_branch_age_days")
 
 # Keys that used to switch a check off. A repository may only tighten, so they are read and ignored, with a note.
-IGNORED_KEYS = ("trunk", "require_test_change", "tdd_evidence", "exempt_authors")
+IGNORED_KEYS = ("trunk", "require_test_change", "tdd_evidence", "exempt_authors", "extra_exclude")
 
 HUNK = re.compile(r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
 BINARY_SNIFF_BYTES = 8000
@@ -115,6 +115,12 @@ def meaningful(text: str) -> str:
     return "".join(c for c in text if unicodedata.category(c) not in INVISIBLE_CATEGORIES and not c.isspace())
 
 
+def text_lines(text: str) -> list[str]:
+    """The lines a reviewer sees: \\n, \\r\\n or \\r. Not str.splitlines(), which also splits on vertical tab,
+    form feed and the Unicode separators, which a markdown reader does not treat as line breaks."""
+    return text.replace("\r\n", "\n").replace("\r", "\n").split("\n")
+
+
 def strip_hidden(body: str) -> str:
     """The pull request body without what a reviewer does not read as prose: fenced code blocks
     (an unterminated one runs to the end), HTML comments (an unterminated one too) and
@@ -124,7 +130,7 @@ def strip_hidden(body: str) -> str:
     kept: list[str] = []
     fence: tuple[str, int] | None = None
     in_comment = False
-    for line in body.splitlines():
+    for line in text_lines(body):
         if fence is not None:
             m = re.match(r" {0,3}(`{3,}|~{3,})[ \t]*$", line)
             if m and m.group(1)[0] == fence[0] and len(m.group(1)) >= fence[1]:
@@ -163,7 +169,7 @@ def waiver_reason(body: str, prefix: str, min_chars: int, placeholders: set[str]
     word, and not a template placeholder (`<reason>`, `TODO`, ...). Lines inside code fences, HTML
     comments and indented blocks are ignored. The text is data; callers print it only through clean()."""
     problem = "no waiver-reason line"
-    for line in strip_hidden(body).splitlines():
+    for line in text_lines(strip_hidden(body)):
         s = line.strip()
         if not s.lower().startswith(prefix.lower()):
             continue
@@ -225,9 +231,9 @@ def glob_re(pattern: str) -> re.Pattern:
             out.append(re.escape(c))
             i += 1
     core = "".join(out)
-    head = "^" if anchored else "(?:^|.*/)"
-    tail = "/.+$" if is_dir else "$"  # a directory pattern needs something below it
-    return re.compile(head + core + tail)
+    head = r"\A" if anchored else r"(?:\A|.*/)"
+    tail = r"/.+\Z" if is_dir else r"\Z"  # a directory pattern needs something below it
+    return re.compile(head + core + tail, re.DOTALL)
 
 
 def any_match(path: str, patterns: list[re.Pattern]) -> bool:
@@ -358,7 +364,7 @@ def build_comment_table(limits: dict) -> dict[str, dict]:
         if not isinstance(spec, dict):
             raise PolicyError(f"{where} is not an object")
         for key in spec:
-            if key not in SPEC_LISTS + ("block", "nested_block"):
+            if key not in SPEC_LISTS + ("block", "nested_block", "regex_literals", "raw_strings", "heredoc"):
                 raise PolicyError(f"{where} has an unknown key {clean(key, 40)}")
         norm: dict = {}
         for key in SPEC_LISTS:
@@ -377,100 +383,197 @@ def build_comment_table(limits: dict) -> dict[str, dict]:
         if not isinstance(nested, bool):
             raise PolicyError(f"{where}.nested_block must be true or false")
         norm["nested_block"] = nested
+        for flag in ("regex_literals", "raw_strings", "heredoc"):
+            value = spec.get(flag, False)
+            if not isinstance(value, bool):
+                raise PolicyError(f"{where}.{flag} must be true or false")
+            norm[flag] = value
         norm["multiline_quotes"] = sorted(norm["multiline_quotes"], key=len, reverse=True)
         for ext in norm["extensions"]:
             by_ext[ext.lower()] = norm
     return by_ext
 
 
+REGEX_PRECEDERS = set("(,=:[!&|?{};+-*%<>~^")
+REGEX_KEYWORDS = ("return", "typeof", "case", "do", "else", "in", "of", "void", "yield", "await", "throw", "new",
+                  "delete", "instanceof")
+CHAR_LITERAL = re.compile(r"'(?:\\[^']+|[^'\\])'")
+RAW_OPEN = re.compile(r'r(#*)"')
+HEREDOC = re.compile(r"<<(-?)[ \t]*(['\"]?)([A-Za-z_][A-Za-z0-9_]*)\2")
+
+
+def regex_allowed(tail: str) -> bool:
+    """Whether a slash here starts a regex literal: after an operator or keyword, not after a value."""
+    if not tail:
+        return True
+    if tail[-1] in REGEX_PRECEDERS:
+        return True
+    word = re.search(r"([A-Za-z_]+)$", tail)
+    return bool(word and word.group(1) in REGEX_KEYWORDS)
+
+
+def regex_end(line: str, i: int) -> int | None:
+    """Index just past the regex literal that starts at line[i], or None if it does not close on this line."""
+    j, n, in_class = i + 1, len(line), False
+    while j < n:
+        c = line[j]
+        if c == "\\":
+            j += 2
+            continue
+        if in_class:
+            if c == "]":
+                in_class = False
+        elif c == "[":
+            in_class = True
+        elif c == "/":
+            return j + 1
+        j += 1
+    return None
+
+
 def classify_text(text: str, spec: dict | None) -> list[str]:
     """One of 'blank', 'comment' or 'source' for every line of a file.
 
     Blank is whitespace only. Comment is a line with a comment and no code. Everything else is source: a line
-    with code and a trailing comment, a line inside a string (a Python docstring is a string, so it counts),
-    and any line of a language the table does not know. State is carried across lines (block comments, strings
-    that span lines), so a changed line inside an unchanged block comment is a comment."""
-    lines = text.split("\n")
+    with code and a trailing comment, a line inside a string, a regex literal, a heredoc or a raw string, and any
+    line of a language the table does not know. State is carried across lines (block comments, multi-line
+    strings, heredocs), so a changed line inside an unchanged block comment is a comment.
+
+    The classifier fails conservative. If it cannot be sure what a line is, the line and everything after it are
+    source: a block comment still open at the end of the file, or one opened after code on its line, makes the
+    rest of the file source."""
+    lines = [ln.rstrip("\r") for ln in text.split("\n")]
     if lines and lines[-1] == "":
         lines.pop()
     kinds: list[str] = []
-    state: tuple | None = None  # ("block", open, close, depth) or ("str", delimiter)
-    for no, raw in enumerate(lines):
-        line = raw.rstrip("\r")
+    state = None  # ("block", opener, closer, depth, start) | ("str", closer, start, escapes) | ("heredoc", word, dash, start)
+    tail = ""  # recent code characters, across lines, for the regex decision
+    uncertain_from: int | None = None
+    for no, line in enumerate(lines):
         if not line.strip():
             kinds.append("blank")
             continue
         if spec is None:
             kinds.append("source")
             continue
-        has_code = has_comment = False
         if no == 0 and any(line.startswith(p) for p in spec["source_first_line"]):
             kinds.append("source")
             continue
+        has_code = has_comment = False
         i, n = 0, len(line)
         while i < n:
-            if state is not None and state[0] == "block":
-                _, opener, closer, depth = state
-                has_comment = True
-                j = line.find(closer, i)
-                k = line.find(opener, i) if spec["nested_block"] else -1
-                if k != -1 and (j == -1 or k < j):
-                    state, i = ("block", opener, closer, depth + 1), k + len(opener)
-                elif j != -1:
-                    i = j + len(closer)
-                    state = None if depth <= 1 else ("block", opener, closer, depth - 1)
-                else:
-                    i = n
-                continue
-            if state is not None:  # inside a string that spans lines
-                has_code = True
-                delim = state[1]
-                while i < n:
-                    if line[i] == "\\":
-                        i += 2
-                    elif line.startswith(delim, i):
-                        i += len(delim)
-                        state = None
-                        break
+            if state is not None:
+                kind = state[0]
+                if kind == "block":
+                    _, opener, closer, depth, start = state
+                    has_comment = True
+                    j = line.find(closer, i)
+                    k = line.find(opener, i) if spec["nested_block"] else -1
+                    if k != -1 and (j == -1 or k < j):
+                        state, i = ("block", opener, closer, depth + 1, start), k + len(opener)
+                    elif j != -1:
+                        i = j + len(closer)
+                        state = None if depth <= 1 else ("block", opener, closer, depth - 1, start)
                     else:
-                        i += 1
+                        i = n
+                    continue
+                if kind == "str":
+                    _, closer, start, escapes = state
+                    has_code = True
+                    while i < n:
+                        if escapes and line[i] == "\\":
+                            i += 2
+                        elif line.startswith(closer, i):
+                            i += len(closer)
+                            state = None
+                            break
+                        else:
+                            i += 1
+                    if state is not None:
+                        i = n
+                    elif not tail.endswith('"'):
+                        tail += '"'
+                    continue
+                # heredoc: every body line is data, and the terminator line is code
+                _, word, dash, start = state
+                has_code = True
+                body = line.lstrip("\t") if dash else line
+                if body == word:
+                    state = None
+                i = n
                 continue
-            if line[i].isspace():
+            ch = line[i]
+            if ch.isspace():
                 i += 1
                 continue
-            hit = next((p for p in spec["line"] if line.startswith(p, i)), None)
-            if hit is not None:
+            if any(line.startswith(p, i) for p in spec["line"]):
                 has_comment = True
                 break
             pair = next((b for b in spec["block"] if line.startswith(b[0], i)), None)
             if pair is not None:
                 has_comment = True
-                state = ("block", pair[0], pair[1], 1)
+                if has_code and uncertain_from is None:
+                    uncertain_from = no  # a block opened after code: not sure what follows is code
+                state = ("block", pair[0], pair[1], 1, no)
                 i += len(pair[0])
                 continue
+            if spec["regex_literals"] and ch == "/" and regex_allowed(tail):
+                end = regex_end(line, i)
+                if end is not None:
+                    has_code = True
+                    tail += '"'
+                    i = end
+                    continue
+            if spec["raw_strings"] and ch == "r" and not (i and (line[i - 1].isalnum() or line[i - 1] == "_")):
+                m = RAW_OPEN.match(line, i)
+                if m:
+                    has_code = True
+                    tail += '"'
+                    state = ("str", '"' + m.group(1), no, False)
+                    i = m.end()
+                    continue
+            if spec["heredoc"] and line.startswith("<<", i):
+                m = HEREDOC.match(line, i)
+                if m:
+                    has_code = True
+                    tail += "x"
+                    state = ("heredoc", m.group(3), m.group(1) == "-", no)
+                    i = m.end()
+                    continue
             delim = next((d for d in spec["multiline_quotes"] if line.startswith(d, i)), None)
             if delim is not None:
                 has_code = True
-                state = ("str", delim)
+                state = ("str", delim, no, True)
                 i += len(delim)
                 continue
-            ch = line[i]
             has_code = True
             if ch in spec["quotes"]:
                 i += 1
                 while i < n and line[i] != ch:
                     i += 2 if line[i] == "\\" else 1
                 i += 1
+                tail += '"'
             elif ch in spec["char_literal"]:
                 m = CHAR_LITERAL.match(line, i)
-                i = m.end() if m else i + 1
+                if m:
+                    i = m.end()
+                    tail += "x"
+                else:
+                    i += 1
+                    tail += ch
             else:
                 i += 1
+                tail += ch
+            tail = tail[-40:]
         kinds.append("source" if has_code else "comment" if has_comment else "source")
+    if state is not None:
+        start = state[-1]
+        uncertain_from = start if uncertain_from is None else min(uncertain_from, start)
+    if uncertain_from is not None:
+        for k in range(uncertain_from, len(kinds)):
+            if kinds[k] != "blank":
+                kinds[k] = "source"
     return kinds
-
-
-CHAR_LITERAL = re.compile(r"'(?:\\[^']+|[^'\\])'")
 
 
 def kinds_at(rev: str, path: str, spec: dict | None, max_bytes: int) -> list[str] | None:
@@ -530,9 +633,25 @@ def load_limits(path: str) -> dict:
     return data
 
 
+def repo_floor(text: str | None) -> object:
+    """The coverage_floor a repository file sets, or None (no file, not JSON, or not set)."""
+    if not text:
+        return None
+    try:
+        data = json.loads(text)
+    except ValueError:
+        return None
+    return data.get("coverage_floor") if isinstance(data, dict) else None
+
+
 def finite_positive(value: object) -> bool:
-    return (isinstance(value, (int, float)) and not isinstance(value, bool)
-            and math.isfinite(value) and value > 0)
+    """A limit: a finite number greater than 0. An integer too large for a float is not finite either."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return False
+    try:
+        return math.isfinite(float(value)) and value > 0
+    except OverflowError:
+        return False
 
 
 def proper_floor(value: object) -> bool:
@@ -558,15 +677,12 @@ def repo_config_problems(repo: dict) -> tuple[list[str], list[str]]:
             bad_numbers.append(key)
         elif key == "coverage_floor" and value is not None and not proper_floor(value):
             malformed.append(f"has a malformed value for {clean(key, 40)}")
-        elif key == "extra_exclude" and not all(isinstance(g, str) and g for g in value):
-            malformed.append(f"has a malformed value for {clean(key, 40)}")
     return malformed, bad_numbers
 
 
 def merge_repo_config(limits: dict, text: str | None, findings: "Findings", lane: str = "enforce") -> dict:
     cfg = dict(limits)
     cfg["exclude_globs"] = [g for group in limits.get("exclude", {}).values() for g in group]
-    cfg["extra_exclude_globs"] = []
     cfg["non_source_groups"] = dict(limits.get("non_source", {}))
     if text is None:
         return cfg
@@ -587,10 +703,8 @@ def merge_repo_config(limits: dict, text: str | None, findings: "Findings", lane
         if key.startswith("_"):
             continue
         if key in IGNORED_KEYS:
-            findings.note("config", f"{REPO_CONFIG} sets {key}, which could switch a check off; a repository may "
-                                    f"only tighten, so it is ignored")
-        elif key == "extra_exclude":
-            cfg["extra_exclude_globs"] = [g for g in value if isinstance(g, str)]
+            findings.note("config", f"{REPO_CONFIG} sets {key}; a repository may only tighten limits and cannot "
+                                    f"exclude files or switch a check off, so it is ignored")
         elif key in TIGHTEN_ONLY:
             org = limits.get(key)
             if not finite_positive(value):
@@ -669,7 +783,6 @@ def run_checks(ctx: dict) -> Findings:
     base_text = file_at(base, REPO_CONFIG)
     cfg = merge_repo_config(ctx["limits"], base_text, f, ctx.get("lane", "enforce"))
     org_excludes = [glob_re(g) for g in cfg["exclude_globs"]]
-    extra_excludes = [glob_re(g) for g in cfg["extra_exclude_globs"]]
     exts = tuple(e.lower() for e in cfg.get("source_extensions", []))
     code_groups = set(cfg.get("non_source_code_groups", []))
     groups = {name: [glob_re(g) for g in globs] for name, globs in cfg["non_source_groups"].items()}
@@ -684,8 +797,7 @@ def run_checks(ctx: dict) -> Findings:
         return p.lower().endswith(exts)
 
     def excluded(p: str) -> bool:
-        # A repository's extra_exclude never hides code: only the org lists exclude a source file.
-        return any_match(p, org_excludes) or (not is_code(p) and any_match(p, extra_excludes))
+        return any_match(p, org_excludes)
 
     def non_source(p: str) -> bool:
         # Tests, snapshots, generated and lock files are non-source whatever they hold; the other groups
@@ -730,7 +842,7 @@ def run_checks(ctx: dict) -> Findings:
             return True
         prefix = cfg.get("waive_body_prefix", "")
         if rule == "tests-with-change" and prefix:
-            for line in strip_hidden(ctx["body"]).splitlines():
+            for line in text_lines(strip_hidden(ctx["body"])):
                 s = line.strip()
                 if s.lower().startswith(prefix.lower()) and s[len(prefix):].strip():
                     if lane == "enforce":
@@ -753,8 +865,6 @@ def run_checks(ctx: dict) -> Findings:
                 binary.add(p)
         kept.append((p, n, old))
     changed_lines = sum(n for _, n, _ in kept)
-    if any(is_code(p) and any_match(p, extra_excludes) and not any_match(p, org_excludes) for p, _, _ in kept):
-        f.note("config", f"{REPO_CONFIG} extra_exclude never excludes code files; they are still counted")
     # Hand-written source: anything not explicitly recognised as a test, fixture, snapshot, doc, generated or
     # lock file; unknown extensions and unknown paths are source. Comment-only, blank and whitespace-only
     # lines are not counted (they still count toward the total above).
@@ -813,15 +923,12 @@ def run_checks(ctx: dict) -> Findings:
     if head_text != base_text:  # the proposed file is judged by the rules the base is judged by
         for problem in proposed_config_problems(head_text):
             f.violation("config", f"{problem}; the checker would reject it once merged")
-    head_floor = None
-    try:
-        head_floor = json.loads(head_text).get("coverage_floor") if head_text else None
-    except (ValueError, AttributeError):
-        head_floor = None
+    head_floor = repo_floor(head_text)
     head_floor_ok = proper_floor(head_floor)
-    if proper_floor(floor):
-        if not head_floor_ok or head_floor < floor:
-            f.violation("coverage", f"the coverage floor {floor} was lowered or removed; it only ever goes up")
+    base_repo = repo_floor(base_text)  # what the base repository file set; an org floor alone is not a repo floor
+    if proper_floor(base_repo):
+        if not head_floor_ok or head_floor < base_repo:
+            f.violation("coverage", f"the coverage floor {base_repo} was lowered or removed; it only ever goes up")
     measured = ctx["coverage"]
     base_measured = ctx["coverage_base"]
     if measured is None and ctx["coverage_raw"] is not None:
@@ -862,13 +969,20 @@ def run_checks(ctx: dict) -> Findings:
 
 # --- lane, input and output ---------------------------------------------------------
 
-def norm_lane(value: object) -> str:
+def lane_value(value: object) -> str | None:
+    """One lane setting: None when unset (empty), the lane when it is one of the three, and an error otherwise.
+    A typo must fail, never quietly mean off."""
     v = str(value or "").strip().lower()
-    return v if v in LANES else "off"
+    if v == "":
+        return None
+    if v not in LANES:
+        raise PolicyError(f"the lane {clean(value, 40)!r} is not off, advisory or enforce")
+    return v
 
 
 def effective_lane(*values: object) -> str:
-    return max((norm_lane(v) for v in values), key=LANES.index)
+    found = [v for v in (lane_value(x) for x in values) if v]
+    return max(found, key=LANES.index) if found else "off"
 
 
 def parse_labels(raw: str | None) -> set[str]:
@@ -973,8 +1087,13 @@ def cmd_ratchet(args) -> int:
     if os.path.exists(args.config):
         with open(args.config, encoding="utf-8") as fh:
             data = json.load(fh)
+    if not isinstance(data, dict):
+        raise PolicyError(f"{args.config} is not a JSON object; ratchet will not overwrite it")
+    if "coverage_floor" in data and not proper_floor(data["coverage_floor"]):
+        raise PolicyError(f"{args.config} has a coverage_floor that is not a number from 0 to 100; "
+                          f"ratchet will not overwrite it")
     old = data.get("coverage_floor")
-    if isinstance(old, (int, float)) and old >= new:
+    if proper_floor(old) and old >= new:
         print(f"pr-policy: coverage floor unchanged at {old:g}%")
         return 0
     data["coverage_floor"] = new
@@ -988,7 +1107,8 @@ def cmd_ratchet(args) -> int:
 
 def lenient_lane(argv: list[str], env) -> str:
     """The lane, found without the parser, for arguments that do not parse: any `--la...` option (abbreviations
-    and `=` forms included) and the environment. Only used to decide the exit code of a failed parse."""
+    and `=` forms included) and the environment. Returns "enforce" when an enforce lane or anything that is not
+    a lane name was given (a failed parse must not pass an enforced check), else "advisory" or "off"."""
     found = [env.get("PR_POLICY_LANE"), env.get("PR_POLICY_LANE_VAR")]
     for i, a in enumerate(argv):
         if a.startswith("--la"):
@@ -996,7 +1116,10 @@ def lenient_lane(argv: list[str], env) -> str:
                 found.append(a.split("=", 1)[1])
             elif i + 1 < len(argv):
                 found.append(argv[i + 1])
-    return effective_lane(*found)
+    values = [str(v or "").strip().lower() for v in found]
+    if any(v and v not in LANES for v in values):
+        return "enforce"
+    return max((v for v in values if v), key=LANES.index, default="off")
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -1022,8 +1145,12 @@ def main(argv: list[str] | None = None) -> int:
     if args.cmd != "check":
         print("pr-policy: could not run the checks: expected a command: check or ratchet", file=sys.stderr)
         return 2
-    effective = effective_lane(*(args.lane or [env.get("PR_POLICY_LANE")]),
-                               *(args.lane_var or [env.get("PR_POLICY_LANE_VAR")]))
+    try:
+        effective = effective_lane(*(args.lane or [env.get("PR_POLICY_LANE")]),
+                                   *(args.lane_var or [env.get("PR_POLICY_LANE_VAR")]))
+    except PolicyError as e:
+        print(f"pr-policy: could not run the checks: {clean(e, 200)}", file=sys.stderr)
+        return 2
     if effective == "off":
         print(json.dumps({"lane": "off", "effective_lane": "off", "findings": [], "waived": [],
                           "skipped": [], "stats": {}}) if args.json else "pr-policy: lane is off; nothing to do")
@@ -1037,6 +1164,9 @@ def main(argv: list[str] | None = None) -> int:
                 body = fh.read(70000)
         else:
             body = env.get("PR_BODY", "")[:70000]
+        now = float(args.now) if args.now else time.time()
+        if not math.isfinite(now):
+            raise PolicyError("--now must be a finite number of seconds")
         coverage_raw = args.coverage if args.coverage is not None else env.get("PR_COVERAGE")
         ctx = {
             "base": base, "head": head, "limits": load_limits(args.limits),
@@ -1044,7 +1174,7 @@ def main(argv: list[str] | None = None) -> int:
             "author": args.author if args.author is not None else env.get("PR_AUTHOR", ""),
             "lane": effective,
             "labels": parse_labels(args.labels if args.labels is not None else env.get("PR_LABELS")),
-            "body": body, "now": float(args.now) if args.now else time.time(),
+            "body": body, "now": now,
             "coverage_raw": coverage_raw, "coverage": parse_number(coverage_raw) if coverage_raw else None,
             "coverage_base": parse_number(args.coverage_base) if args.coverage_base else None,
         }
