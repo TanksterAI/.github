@@ -7,7 +7,7 @@ import { bin, copy, fixtures, makeAdoptedNodeProject, run, versions } from "./he
 
 const tsc = (dir, ...args) => run(bin("tsc"), ["--noEmit", ...args], { cwd: dir });
 
-test("typescript 7.1.2 is the compiler under test", () => {
+test("the pinned native TypeScript is the compiler under test", () => {
   const result = run(bin("tsc"), ["-v"]);
   assert.ok(result.out.includes(versions.typescript), result.out);
 });

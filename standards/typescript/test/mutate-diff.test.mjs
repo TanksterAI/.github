@@ -63,13 +63,41 @@ test("prints nothing and succeeds when no mutable file changed", () => {
   assert.equal(result.out.trim(), "");
 });
 
-test("--lines narrows each file to the changed line ranges", () => {
+test("--lines narrows each file to its changed line ranges", () => {
   const dir = branchedProject();
   const file = join(dir, "src", "clamp.ts");
-  writeFileSync(file, readFileSync(file, "utf8").replace("Math.min(Math.max", "Math.min(Math.max"));
+  const before = readFileSync(file, "utf8");
+  const line = "  return Math.min(Math.max(value, min), max);";
+  assert.ok(before.includes(line), "the fixture line this test changes is still there");
+  writeFileSync(file, before.replace(line, "  return Math.max(Math.min(value, max), min);"));
   appendFileSync(file, "export const extra = 1;\n");
+  const total = readFileSync(file, "utf8").trimEnd().split("\n").length;
+  const middle =
+    readFileSync(file, "utf8")
+      .split("\n")
+      .indexOf("  return Math.max(Math.min(value, max), min);") + 1;
   const result = print(dir, "--lines");
-  assert.match(result.out.trim(), /^src\/clamp\.ts:\d+-\d+$/, result.out);
+  assert.equal(result.status, 0, result.out);
+  assert.deepEqual(result.out.trim().split(","), [
+    `src/clamp.ts:${middle}-${middle}`,
+    `src/clamp.ts:${total}-${total}`,
+  ]);
+});
+
+test("stops with a clear message where path.matchesGlob is missing", () => {
+  const dir = branchedProject();
+  const preload = join(dir, "no-glob.mjs");
+  writeFileSync(
+    preload,
+    'import path from "node:path";\nimport { syncBuiltinESMExports } from "node:module";\ndelete path.matchesGlob;\nsyncBuiltinESMExports();\n',
+  );
+  const result = run(
+    process.execPath,
+    ["--import", preload, "standards/typescript/mutate-diff.mjs", "--print"],
+    { cwd: dir },
+  );
+  assert.equal(result.status, 2, result.out);
+  assert.match(result.out, /path\.matchesGlob/);
 });
 
 test("without --print it runs a diff-scoped, incremental Stryker run", () => {

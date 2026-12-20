@@ -1,17 +1,24 @@
 import assert from "node:assert/strict";
-import { statSync } from "node:fs";
-import { basename } from "node:path";
+import { lstatSync, realpathSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { basename, dirname } from "node:path";
 import { test } from "node:test";
 import { toolsDir } from "./helpers.mjs";
 
 test("the tools directory is private to this user and has an unpredictable name", () => {
   const dir = toolsDir();
-  const stat = statSync(dir);
-  assert.equal(stat.mode & 0o077, 0, "not readable or writable by group or others");
+  const stat = lstatSync(dir);
+  assert.ok(stat.isDirectory() && !stat.isSymbolicLink(), "a real directory, not a link");
+  assert.equal(stat.mode & 0o777, 0o700, "readable and writable by its owner only");
   assert.equal(stat.uid, process.getuid?.() ?? stat.uid, "owned by the current user");
-  assert.doesNotMatch(
+  assert.equal(
+    realpathSync(dirname(dir)),
+    realpathSync(tmpdir()),
+    "created in the temporary directory",
+  );
+  assert.match(
     basename(dir),
-    /^tankster-ts-standards-\w+-[0-9a-f]{12}$/,
-    "the name is not derived from public data",
+    /^tankster-ts-standards-[a-z]+-[A-Za-z0-9]{6}$/,
+    "the name ends in the random suffix mkdtemp adds",
   );
 });

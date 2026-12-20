@@ -17,9 +17,15 @@
 // incremental, and uses the Stryker installed in the repository: it never lets npx fetch one.
 // It works from any directory inside the repository, and refuses a changed file whose name has a
 // comma, because Stryker's --mutate list is comma-separated.
+//
+// It needs Node's path.matchesGlob (Node 22.5 and 20.17 or later, still marked experimental), and
+// stops with a clear message where that is missing. The `mutate` globs are matched with that
+// function, not with Stryker's own matcher, so keep them to plain `*`, `**` and a leading `!`
+// for exclusions; anything fancier may select different files here than in Stryker.
 import { spawnSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
-import { join, matchesGlob } from "node:path";
+import * as nodePath from "node:path";
+import { join } from "node:path";
 
 const argv = process.argv.slice(2);
 const split = argv.indexOf("--");
@@ -30,6 +36,11 @@ function fail(message) {
   process.stderr.write(`mutate-diff: ${message}\n`);
   process.exit(2);
 }
+
+if (typeof nodePath.matchesGlob !== "function") {
+  fail(`this Node (${process.version}) has no path.matchesGlob: use Node 22.5 or later (or 20.17)`);
+}
+const { matchesGlob } = nodePath;
 
 let base = "origin/main";
 let lines = false;
