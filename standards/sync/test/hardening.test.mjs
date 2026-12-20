@@ -3,13 +3,14 @@
 // profile priority and orphans, and file modes. Everything runs against temp trees.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { chmodSync, cpSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { chmodSync, cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { pathToFileURL } from "node:url";
 import { test } from "node:test";
 import { LOCK_PATH, scanToml, tomlPaths } from "../sync.mjs";
 import {
   CARGO, FRAGMENT, MARKER, REAL_STANDARDS, appendStd, assertHeadsWhenRequired, blockVersion, cargoRepo, cargoState, exists,
-  makeTarget, put, read, realStandards, rewriteManifest, run, snapshot, startMarker, sync, tmp,
+  headsTree, makeTarget, put, read, realStandards, rewriteManifest, run, snapshot, startMarker, sync, tmp,
 } from "./helpers.mjs";
 
 const STD = realStandards();
@@ -765,16 +766,184 @@ test("the Python template is green on a fresh repo: it declares a project and it
   const dev = /^dev = \[([^\]]*)\]/m.exec(toml)?.[1] ?? "";
   for (const pkg of ["hypothesis", "pytest"]) assert.ok(dev.includes(pkg), `${pkg} is in the dev group`);
   const ci = read(STD, "template/lang/python/.github/workflows/ci.yml");
-  assert.match(ci, /install:.*hypothesis/, "the shared pipeline's install step gets the test packages");
+  assert.match(ci, /extra-install:.*--group dev/, "the shared pipeline installs the dev group, not a second list");
   assert.equal(scanToml(toml).uncertain, false);
   assert.equal(run(["--standards", STD, "--target", out, "--check"]).code, 0);
-  if (spawnSync("python3", ["-c", "import hypothesis, pytest"]).status === 0) {
-    const t = spawnSync("python3", ["-m", "pytest", "-q", "-p", "no:cacheprovider"], { cwd: out, encoding: "utf8" });
-    assert.equal(t.status, 0, t.stdout + t.stderr);
-  }
 });
 
 test("the sync README tells consumers to put the pull-request limits file under CODEOWNERS", () => {
   const text = readFileSync(join(REAL_STANDARDS, "sync", "README.md"), "utf8");
   assert.match(text, /CODEOWNERS/);
+});
+
+// ---- round 6: the real Python entry uses the repo-owned part -----------------------------------------------------------------
+const HEADS = headsTree();
+const assemblePython = (std) => {
+  const out = join(tmp("std-asm-"), "repo");
+  const r = spawnSync(process.execPath, [join(std, "template", "assemble.mjs"), "--lang", "python", "--out", out], { encoding: "utf8" });
+  assert.equal(r.status, 0, r.stderr);
+  return out;
+};
+const pyStates = (std, t, ...flags) => Object.fromEntries(sync(std, t, ...flags).json.files.map((f) => [f.path, f.state]));
+
+test("the real Python entry names the standard part and the repo-owned part", () => {
+  const e = json(REAL_STANDARDS, "sync/manifest.json").files.find((f) => f.path === "pyproject.toml");
+  assert.equal(e.source, "python/pyproject.fragment.toml");
+  assert.equal(e.seed_source, "python/pyproject.repo.toml");
+});
+
+for (const [what, std] of [["the fixtures", () => STD], ["the branch heads (or the fixtures that mirror the split until it lands)", () => HEADS.dir]]) {
+  test(`a Python repo that edits its own settings stays in sync (${what})`, () => {
+    const t = assemblePython(std());
+    assert.equal(sync(std(), t, "--check").code, 0);
+    const text = read(t, "pyproject.toml");
+    assert.ok(text.includes('src = ["src", "tests"]'), "the repo-specific line is in the file");
+    const { block } = blockOf(text);
+    assert.doesNotMatch(block, /repo-specific/, "no repo-specific line is left inside the versioned block");
+    assert.ok(text.indexOf("# end tankster-standards: python tools\n") < text.indexOf("# tankster-standards: python tools repo-owned"), "the repo-owned region follows the block");
+    put(t, "pyproject.toml", text.replace('src = ["src", "tests"]', 'src = ["mypkg", "tests"]').replace("only_mutate = []", 'only_mutate = ["mypkg/a.py"]'));
+    const c = sync(std(), t, "--check");
+    assert.equal(c.code, 0, JSON.stringify(c.json.files.filter((f) => f.state !== "ok" && f.state !== "seed-present")));
+    assert.equal(c.json.files.find((f) => f.path === "pyproject.toml").state, "ok");
+    const w = sync(std(), t, "--write");
+    assert.deepEqual(w.json.changed, []);
+    assert.ok(read(t, "pyproject.toml").includes('src = ["mypkg", "tests"]'));
+  });
+}
+
+test("the branch-heads tree reads the repo-owned file from the head as soon as the head has it", () => {
+  const onHead = headsTree().pending.length === 0;
+  if (onHead) assert.ok(exists(HEADS.dir, "python/pyproject.repo.toml"));
+  else assert.deepEqual(HEADS.pending, ["python/pyproject.fragment.toml", "python/pyproject.repo.toml"]);
+});
+
+test("a block deleted next to a repo-owned region is restored before the region, in one piece", () => {
+  const { s, t } = seedWritten();
+  const text = read(t, "Cargo.toml");
+  const { before, after } = blockOf(text);
+  put(t, "Cargo.toml", before + after.replace(/^\n+/, "\n"));
+  assert.equal(cargoState(t, s, "--write").code, 0);
+  const now = read(t, "Cargo.toml");
+  assert.ok(now.indexOf(START()) < now.indexOf(SEED_START), "the block comes first");
+  assert.match(now, new RegExp(`${END.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\n\\n${SEED_START}\\n`), "and sits right before the region");
+  assert.equal(cargoState(t, s, "--check").state.state, "ok");
+  assertCargoParses(t);
+});
+
+test("a repo-owned source that starts with a bare key is refused: it would join the block's last table", () => {
+  for (const bad of ['paths = ["src"]\n', '# comment\nname = "x"\n[package.metadata.a]\nb = 1\n']) {
+    const s = seedStd();
+    put(s, "rust/repo-owned.toml", bad);
+    const r = run(["--standards", s, "--target", cargoRepo()]);
+    assert.equal(r.code, 2, bad);
+    assert.match(r.stderr, /seed_source.*table header|table header.*seed_source/, bad);
+  }
+});
+
+test("a repo-owned or standard source that is not TOML is named as such, and a byte-order mark in the seed is dropped", () => {
+  const broken = seedStd();
+  put(broken, "rust/repo-owned.toml", '[a]\nb = "unterminated\n');
+  const r = run(["--standards", broken, "--target", cargoRepo()]);
+  assert.equal(r.code, 2);
+  assert.match(r.stderr, /seed_source/);
+  const bad = appendStd({}, '[workspace.lints.rust]\nx = "unterminated\n');
+  const r2 = run(["--standards", bad, "--target", cargoRepo()]);
+  assert.equal(r2.code, 2);
+  assert.match(r2.stderr, /source/);
+  const bom = seedStd();
+  writeFileSync(join(bom, "rust/repo-owned.toml"), Buffer.concat([Buffer.from([0xef, 0xbb, 0xbf]), Buffer.from(SEED)]));
+  const t = cargoRepo();
+  assert.equal(sync(bom, t, "--write").code, 0);
+  assert.ok(!readFileSync(join(t, "Cargo.toml")).includes(Buffer.from([0xef, 0xbb, 0xbf])), "no BOM in the middle of the file");
+  assert.equal(cargoState(t, bom, "--check").state.state, "ok");
+  assertCargoParses(t);
+});
+
+test("a repo-owned region whose end marker is gone is reported as that, not as a conflict", () => {
+  const { s, t } = seedWritten({ conflict_tables: ["workspace.lints", "package.metadata.tankster"] });
+  const text = read(t, "Cargo.toml");
+  const { before } = blockOf(text);
+  put(t, "Cargo.toml", `${before}\n${SEED_START}\n${SEED}`);
+  const r = cargoState(t, s, "--write");
+  assert.equal(r.state.state, "blocked");
+  assert.match(r.state.detail, /repo-owned/);
+  assert.match(r.state.detail, /end marker/);
+  assert.doesNotMatch(r.state.detail, /already defines/);
+});
+
+test("the README says the repo-owned region is read for the whole-file check, and what that blocks", () => {
+  const text = readFileSync(join(REAL_STANDARDS, "sync", "README.md"), "utf8");
+  assert.doesNotMatch(text, /never read/i);
+  assert.match(text, /whole-file/i);
+  assert.match(text, /whole-file CRLF/, "line endings are not part of the version, in one line");
+  assert.doesNotMatch(readFileSync(join(REAL_STANDARDS, "sync", "sync.mjs"), "utf8"), /never read or changed/);
+});
+
+test("a block converted wholesale between LF and CRLF is not an edit (deliberate)", () => {
+  const { s, t } = written();
+  put(t, "Cargo.toml", read(t, "Cargo.toml").replace(/\n/g, "\r\n"));
+  assert.equal(cargoState(t, s, "--check").state.state, "ok");
+});
+
+test("the Python template has one list of its test packages, in pyproject, and the caller installs from it", () => {
+  const ci = read(STD, "template/lang/python/.github/workflows/ci.yml");
+  assert.match(ci, /extra-install:.*--group dev/);
+  assert.doesNotMatch(ci, /hypothesis|pytest hypothesis/, "the package names are not repeated in the caller");
+  const toml = read(STD, "template/lang/python/pyproject.toml");
+  assert.match(toml, /^\[build-system\]$/m);
+  assert.match(toml, /packages = \[\]/, "no package discovery on a repo that has none yet");
+  assert.match(toml, /^dev = \[.*hypothesis.*\]/m);
+});
+
+test("the assembled Python template's own test passes (the packages are installed for the run, or the test says why it cannot)", (t) => {
+  const out = assemblePython(STD);
+  const have = () => spawnSync("python3", ["-c", "import hypothesis, pytest"], { env: { ...process.env, PYTHONPATH: deps } }).status === 0;
+  const deps = join(tmp("std-deps-"), "site");
+  let ok = spawnSync("python3", ["-c", "import hypothesis, pytest"]).status === 0;
+  const env = { ...process.env };
+  if (!ok) {
+    const i = spawnSync("python3", ["-m", "pip", "install", "--quiet", "--target", deps, "hypothesis", "pytest"], { encoding: "utf8", timeout: 180000 });
+    env.PYTHONPATH = deps;
+    ok = i.status === 0 && have();
+  }
+  if (!ok) {
+    if (process.env.REQUIRE_HEADS) assert.fail("hypothesis and pytest could not be installed, so the template's own test did not run");
+    t.skip("hypothesis and pytest are not installed and could not be (no network); the template test did not run");
+    return;
+  }
+  const r = spawnSync("python3", ["-m", "pytest", "-q", "-p", "no:cacheprovider"], { cwd: out, encoding: "utf8", env });
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+});
+
+// ---- round 6: the assembler's failures are plain messages and leave nothing behind ------------------------------------
+test("assemble: a node fragment that throws is a plain error, and the output directory is left empty so a retry works", () => {
+  const std = cloneStd();
+  const fragment = join(std, "typescript", "package-fragment.mjs");
+  mkdirSync(dirname(fragment), { recursive: true });
+  writeFileSync(fragment, 'export const fragment = () => { throw new Error("boom: bad profile"); };\n');
+  const assemble = (out) => spawnSync(process.execPath, [join(std, "template", "assemble.mjs"), "--lang", "node", "--out", out], { encoding: "utf8" });
+  const fresh = join(tmp("std-asm-"), "out");
+  const r = assemble(fresh);
+  assert.equal(r.status, 2, r.stderr);
+  assert.match(r.stderr, /^assemble: .*boom: bad profile/m);
+  assert.doesNotMatch(r.stderr, /\n\s+at /, "no raw stack trace");
+  assert.ok(!existsSync(fresh), "a directory the assembler made is removed");
+  const empty = tmp("std-asm-empty-");
+  assert.equal(assemble(empty).status, 2);
+  assert.deepEqual(readdirSync(empty), [], "a directory that was empty is empty again");
+  writeFileSync(fragment, 'export const fragment = () => ({ scripts: {} });\n');
+  assert.equal(assemble(empty).status, 0, "the retry is not refused as non-empty");
+});
+
+test("test helpers: the standards copy leaves out only this checkout's own sync/test, not any path that contains it", () => {
+  const base = join(tmp("std-path-"), "work", "sync", "test-repo");
+  mkdirSync(base, { recursive: true });
+  cpSync(REAL_STANDARDS, join(base, "standards"), { recursive: true });
+  const out = spawnSync(process.execPath, ["--input-type=module", "-e",
+    `import { headsTree } from ${JSON.stringify(pathToFileURL(join(base, "standards", "sync", "test", "helpers.mjs")).href)};
+     import { existsSync } from "node:fs"; import { join } from "node:path";
+     const h = headsTree().dir;
+     console.log(existsSync(join(h, "sync", "manifest.json")), existsSync(join(h, "sync", "sync.mjs")), existsSync(join(h, "sync", "test")));`],
+  { encoding: "utf8", env: { ...process.env, REQUIRE_HEADS: "" } });
+  assert.equal(out.stdout.trim(), "true true false", out.stderr);
 });

@@ -1,0 +1,33 @@
+# Repo-owned settings: written once, then yours. The sync never updates this region.
+# Every table here has at least one line that depends on your repository.
+
+[tool.ruff]
+target-version = "py311"
+line-length = 100
+src = ["src", "tests"]                    # repo-specific: your import roots
+
+[tool.ruff.lint.isort]
+known-first-party = []                    # repo-specific: your package names
+
+[tool.mypy]
+python_version = "3.11"
+files = ["src", "tests"]                  # repo-specific: what to check
+strict = true
+
+[tool.pytest]
+minversion = "9.0"
+testpaths = ["tests"]
+pythonpath = ["src"]                      # repo-specific: drop if the package is installed
+addopts = ["-ra"]
+strict = true
+
+[tool.coverage.run]
+source = ["src"]                          # repo-specific
+branch = true
+
+[tool.mutmut]
+source_paths = ["src"]                    # repo-specific
+do_not_mutate = []
+# >>> mutmut-diff (managed by mutmut-diff.py; keep empty in git)
+only_mutate = []
+# <<< mutmut-diff

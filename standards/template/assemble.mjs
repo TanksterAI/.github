@@ -8,7 +8,7 @@
 // default), then runs the standards sync into the same directory, so the result already
 // carries .github/standards.lock and starts in sync. The owner turns the result into the GitHub template repository (see README).
 // Zero dependencies; refuses a directory that already has files in it.
-import { copyFileSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { apply, loadStandards, plan, profileNames, standardsSource } from "../sync/sync.mjs";
@@ -21,7 +21,17 @@ function arg(name) {
   return i === -1 ? null : process.argv[i + 1] ?? null;
 }
 
+// Once the output directory is being filled, any failure empties it again: it was empty (or absent) when
+// we started, and a half-built tree would make the retry refuse with "is not empty".
+let cleanup = null;
 const fail = (msg) => {
+  if (cleanup) {
+    try {
+      cleanup();
+    } catch {
+      // the message below still says what went wrong
+    }
+  }
   process.stderr.write(`assemble: ${msg}\n`);
   process.exit(2);
 };
@@ -44,8 +54,13 @@ const fragmentScript = join(standards, "typescript", "package-fragment.mjs");
 if (lang === "node" && !existsSync(fragmentScript)) fail("standards/typescript/package-fragment.mjs is missing from the standards checkout; it ships with the TypeScript baseline. Nothing was written.");
 const outDir = resolve(out);
 if (existsSync(outDir) && readdirSync(outDir).length > 0) fail(`${outDir} is not empty`);
+const outExisted = existsSync(outDir);
 mkdirSync(outDir, { recursive: true });
 const outReal = realpathSync(outDir);
+cleanup = () => {
+  if (outExisted) for (const name of readdirSync(outReal)) rmSync(join(outReal, name), { recursive: true, force: true });
+  else rmSync(outReal, { recursive: true, force: true });
+};
 
 const layout = JSON.parse(readFileSync(join(here, "layout.json"), "utf8"));
 for (const f of layout.files) {
@@ -69,8 +84,12 @@ for (const f of layout.files) {
 // A Node repo's package.json is the baseline's own fragment for the repo type: its scripts and exact-pinned
 // dev dependencies are written in the TypeScript standards and only read here.
 if (lang === "node") {
-  const { fragment } = await import(pathToFileURL(fragmentScript).href);
-  writeFileSync(join(outReal, "package.json"), `${JSON.stringify({ private: true, type: "module", ...fragment(profile) }, null, 2)}\n`);
+  try {
+    const { fragment } = await import(pathToFileURL(fragmentScript).href);
+    writeFileSync(join(outReal, "package.json"), `${JSON.stringify({ private: true, type: "module", ...fragment(profile) }, null, 2)}\n`);
+  } catch (e) {
+    fail(`standards/typescript/package-fragment.mjs could not build the package.json for profile ${JSON.stringify(profile)}: ${e.message}`);
+  }
 }
 
 let changed;

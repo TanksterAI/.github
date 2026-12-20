@@ -6,7 +6,7 @@ import {
   lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, statSync, writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, join, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 
 export const HERE = dirname(fileURLToPath(import.meta.url));
@@ -77,7 +77,7 @@ export function makeStandards() {
     "template/lang/node/biome.json": '{\n  "extends": ["./biome.shared.json"]\n}\n',
     "template/lang/node/lefthook.yml": "pre-commit:\n  jobs: []\n",
     "template/lang/python/mutmut-diff.py": "print('diff')\n",
-    "template/lang/python/test_properties.py": "def test_x():\n    pass\n",
+    "template/lang/python/pyproject.toml": '[project]\nname = "app"\nversion = "0.1.0"\n',
     "template/lang/python/lefthook.yml": "pre-push:\n  jobs: []\n",
   };
   for (const [rel, content] of Object.entries(files)) put(root, rel, content);
@@ -95,7 +95,7 @@ export function makeStandards() {
       m("biome.json", "lang/node/biome.json", "seed", ["node"]),
       m("lefthook.yml", "lang/node/lefthook.yml", "managed", ["node"]),
       m("scripts/mutmut-diff.py", "lang/python/mutmut-diff.py", "managed", ["python"]),
-      m("knip.json", "lang/python/test_properties.py", "seed", ["python"]),
+      m("pyproject.toml", "lang/python/pyproject.toml", "seed", ["python"]),
       m("lefthook.yml", "lang/python/lefthook.yml", "managed", ["python"]),
     ],
   };
@@ -158,8 +158,11 @@ export const HEAD_BRANCHES = {
   python: "standards/python",
 };
 
+/** [standard part, repo-owned part] of each fragment that is split in two. */
+export const SPLIT_PAIRS = [["python/pyproject.fragment.toml", "python/pyproject.repo.toml"]];
+
 /** Every source file a manifest entry names (an entry may name one per profile). */
-export const sourcesOf = (e) => (e.profile_sources ? Object.values(e.profile_sources) : [e.source]);
+export const sourcesOf = (e) => [...(e.profile_sources ? Object.values(e.profile_sources) : [e.source]), ...(e.seed_source ? [e.seed_source] : [])];
 
 /** The real manifest entries whose source is read from the standards root, not template/. */
 export const upstreamEntries = () =>
@@ -177,13 +180,17 @@ const fixtureFor = (source) => {
   return existsSync(from) ? readFileSync(from) : source === "check/check.mjs" ? STAND_IN_CHECK : null;
 };
 
+/** Leaves out this checkout's own sync/test directory (by path prefix, so a checkout path that merely contains "sync/test" is copied whole). */
+const OWN_TESTS = join(REAL_STANDARDS, "sync", "test");
+const withoutOwnTests = (src) => src !== OWN_TESTS && !src.startsWith(OWN_TESTS + sep);
+
 /** REAL_STANDARDS when it is complete, otherwise a copy of it with the pinned stand-ins. */
 export function realStandards() {
   const missing = upstreamMissing();
   const reference = REFERENCE_FILES.filter((s) => !existsSync(join(REAL_STANDARDS, s)));
   if (missing.length === 0 && reference.length === 0) return REAL_STANDARDS;
   const copy = tmp("std-real-");
-  cpSync(REAL_STANDARDS, copy, { recursive: true, filter: (s) => !s.includes(`${join("sync", "test")}`) });
+  cpSync(REAL_STANDARDS, copy, { recursive: true, filter: withoutOwnTests });
   for (const source of [...missing, ...reference]) {
     const content = fixtureFor(source);
     if (content === null) throw new Error(`no pinned stand-in for ${source}: add it to fixtures/upstream`);
@@ -213,18 +220,22 @@ export function headFile(source) {
  */
 export function headsTree() {
   const copy = tmp("std-heads-");
-  cpSync(REAL_STANDARDS, copy, { recursive: true, filter: (s) => !s.includes(`${join("sync", "test")}`) });
+  cpSync(REAL_STANDARDS, copy, { recursive: true, filter: withoutOwnTests });
   const reachable = headsReachable();
   const missing = [];
+  // A fragment that is being split into a standard part and a repo-owned part on its branch: until the head
+  // has the repo-owned file, the pair is read from the fixtures that mirror the split (the head's unsplit
+  // fragment would define the same tables twice). The moment the head has it, the head is used.
+  const pending = SPLIT_PAIRS.filter((pair) => reachable && headFile(pair[1]) === null).flat();
   for (const source of [...upstreamSources(), ...REFERENCE_FILES]) {
-    const content = reachable ? headFile(source) : fixtureFor(source);
+    const content = reachable && !pending.includes(source) ? headFile(source) : fixtureFor(source);
     if (content === null) {
       missing.push(source);
       continue;
     }
     put(copy, source, content);
   }
-  return { dir: copy, from: reachable ? "heads" : "fixtures", missing };
+  return { dir: copy, from: reachable ? "heads" : "fixtures", missing, pending };
 }
 
 // ---- append-if-absent fixtures ----------------------------------------------------------------

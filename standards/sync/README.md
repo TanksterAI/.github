@@ -89,10 +89,16 @@ the file keeps the permission bits it had.
 A fragment's repo-specific lines (import roots, paths, a file the repo's own tools fill in) must not sit in the
 versioned block, because the block is only ever the part the standards own and the sync never asks anyone to edit it.
 An entry may name a second source, `seed_source`: it is written once, right after the block, between its own
-`repo-owned` marker lines, and is never read, hashed or updated again. The repo edits it freely and a tool such as
-the mutation-diff script may fill it. The two sources must not define the same table; the composed-file check
-refuses a file where they do. If the block is damaged, deleting it and running the sync again appends a fresh
-block and leaves the repo-owned region alone.
+`repo-owned` marker lines, and is never hashed or updated again. The repo edits it freely and a tool such as
+the mutation-diff script may fill it. The sync does read it as part of the whole-file TOML check: a region that is
+not valid TOML, or holds an unterminated string, blocks the append, and a marker line of the block written inside
+it counts as the block. A region whose start marker has no end marker is blocked with its own reason. The two
+sources must not define the same table, and the repo-owned source must start with a table header (a bare key first
+would join the block's last table); both are refused when the manifest is read, and the composed-file check refuses
+a file that repeats one. If the block is damaged, deleting it and running the sync again puts a fresh block back right
+before the region and leaves the region alone.
+
+Line endings are not part of a block's version: a whole-file CRLF/LF conversion, or a lone CR at the end of a block line, is not counted as an edit.
 
 An entry may name an `opt_in` check for a step the block cannot do for the repo. The Rust entry's check reads the
 workspace members (and the root package) and warns, as the finding `lints-not-opted-in`, for each one that does not

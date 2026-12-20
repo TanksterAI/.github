@@ -298,6 +298,9 @@ export function loadStandards(standardsDir) {
 
     const rootName = f.root ?? "template";
     const variants = new Map();
+    const seedPart = f.mode === "append-if-absent"
+      ? checkParts(f, readSource(f, rootName, f.source), f.seed_source === undefined ? null : readSource(f, rootName, f.seed_source))
+      : null;
     if (f.profile_sources) for (const [name, source] of Object.entries(f.profile_sources)) variants.set(name, readSource(f, rootName, source));
     else variants.set("*", readSource(f, rootName, f.source));
     return {
@@ -306,10 +309,32 @@ export function loadStandards(standardsDir) {
       marker: f.marker, create: f.create === true,
       conflictTables: f.conflict_tables ?? [], conflictFiles: f.conflict_files ?? [], conflictSections: f.conflict_sections ?? {},
       optIn: f.opt_in ?? null,
-      seed: f.seed_source === undefined ? null : readSource(f, rootName, f.seed_source),
+      seed: seedPart,
     };
   });
   return { manifest, entries };
+}
+
+/**
+ * The standard part of an append entry, and its repo-owned part when it has one, must each be TOML the scanner can read, and the
+ * repo-owned part must start with a table header: a bare key first would join the block's last table. A
+ * byte-order mark on the repo-owned part is dropped (it would sit in the middle of the file). Returns the
+ * repo-owned source, ready to write.
+ */
+function checkParts(f, block, seed) {
+  if (scanToml(block.content.toString("latin1")).uncertain) {
+    throw new UsageError(`manifest.json: ${f.path}: source ${block.source} could not be read as TOML`);
+  }
+  if (seed === null) return null;
+  const bom = bomLength(seed.content.toString("latin1"));
+  const content = bom === 0 ? seed.content : seed.content.subarray(bom);
+  const text = content.toString("latin1");
+  if (scanToml(text).uncertain) throw new UsageError(`manifest.json: ${f.path}: seed_source ${seed.source} could not be read as TOML`);
+  const first = text.split("\n").map((l) => l.trim()).find((l) => l !== "" && !l.startsWith("#"));
+  if (first !== undefined && !first.startsWith("[")) {
+    throw new UsageError(`manifest.json: ${f.path}: seed_source ${seed.source} must start with a table header (a key before it would join the standard block's last table)`);
+  }
+  return { ...seed, content };
 }
 
 export function detectLanguages(targetRoot, manifest) {
@@ -640,7 +665,12 @@ function* markerLines(text, scan) {
   }
 }
 
-/** The repo-owned region next to a block (its own marker pair), or null. Its text is never read or changed. */
+/**
+ * The repo-owned region next to a block (its own marker pair), or null; `broken` when its end marker is missing.
+ * The sync never changes or hashes the region's text. It does read it: the whole-file TOML check covers it (a
+ * region that is not valid TOML, or holds an unterminated string, blocks the append), and a marker line of the
+ * block written inside it would count as the block.
+ */
 function repoRegion(text, marker, scan) {
   const start = new RegExp(`^# ${escapeRe(marker)} repo-owned[ \\t\\r]*$`);
   const end = new RegExp(`^# end ${escapeRe(marker)} repo-owned[ \\t\\r]*$`);
@@ -648,7 +678,7 @@ function repoRegion(text, marker, scan) {
   const a = lines.find((l) => start.test(l.raw));
   if (!a) return null;
   const b = lines.find((l) => l.off > a.off && end.test(l.raw));
-  return { from: a.off, to: b ? b.off + b.raw.length - (b.raw.endsWith("\r") ? 1 : 0) : a.off + a.raw.length };
+  return { from: a.off, to: b ? b.off + b.raw.length - (b.raw.endsWith("\r") ? 1 : 0) : a.off + a.raw.length, broken: !b };
 }
 
 const eolOf = (text) => (text.includes("\r\n") ? "\r\n" : "\n");
@@ -661,12 +691,14 @@ const show = (key) => key.split(NUL).join(".");
  * would be defined twice, a table that would extend a value, or a table that dotted keys already made.
  * Returns a list of plain-words problems, empty when the file is fine.
  */
-export function repeatProblems(after, blockBody) {
+export function repeatProblems(after, blockBody, seedBody = null) {
   const frag = scanToml(blockBody);
   if (frag.uncertain) return ["the standard's own block could not be read as TOML"];
+  const own = seedBody === null ? null : scanToml(seedBody);
+  if (own?.uncertain) return ["the standard's repo-owned part could not be read as TOML"];
   const now = scanToml(after);
   if (now.uncertain) return ["the composed file would not read as TOML"];
-  const mine = new Set([...frag.headers.map((h) => h.key), ...frag.keys.map((k) => k.key)]);
+  const mine = new Set([...frag.headers, ...(own?.headers ?? [])].map((h) => h.key).concat([...frag.keys, ...(own?.keys ?? [])].map((k) => k.key)));
   const near = (key) => [...mine].some((m) => m === key || m.startsWith(key + NUL) || key.startsWith(m + NUL));
   const problems = [];
   const count = (items) => items.reduce((m, k) => m.set(k, (m.get(k) ?? 0) + 1), new Map());
@@ -729,7 +761,7 @@ function appendState(e, content, cur, targetRoot) {
   const blocked = (detail) => ({ state: "blocked", detail });
   const version = blockVersion(body);
   const guard = (after) => {
-    const problems = repeatProblems(after, seed === null ? body : `${body}\n${seed}`);
+    const problems = repeatProblems(after, body, seed);
     return problems.length ? blocked(`not written: ${problems.slice(0, 3).join("; ")}; merge the standard's block by hand (it is never edited over)`) : null;
   };
   if (found.kind === "bad") return blocked(found.detail);
@@ -742,6 +774,7 @@ function appendState(e, content, cur, targetRoot) {
   }
   if (scan.uncertain) return blocked("the file could not be read as TOML (a line the scanner does not understand), so nothing is appended; fix the file or merge the block by hand");
   const region = seed === null ? null : repoRegion(text, e.marker, scan);
+  if (region?.broken) return blocked(`the repo-owned region's start marker has no end marker after it, so the region cannot be told apart from the rest of the file; put back the line "# end ${e.marker} repo-owned" after your settings`);
   // The repo-owned region is the repo's: what it defines is not a conflict with the block it sits beside.
   const rest = region ? scanToml(text.slice(0, region.from) + text.slice(region.to)) : scan;
   const tables = e.conflictTables.filter((t) => [...rest.paths].some((p) => p === t || p.startsWith(`${t}.`)));
@@ -750,7 +783,10 @@ function appendState(e, content, cur, targetRoot) {
     const why = [tables.length ? `already defines ${tables.join(", ")}` : null, ...files].filter(Boolean);
     return blocked(`${why.join(" and ")}; merge the standard's block by hand (it is never edited over)`);
   }
-  const data = appendBlock(e, body, region ? null : seed, cur);
+  // A deleted block comes back right before the region (the order the first append wrote); with no region the block and the region are appended.
+  const data = region
+    ? Buffer.from(text.slice(0, region.from) + blockText(e.marker, body, eolOf(text)) + eolOf(text) + eolOf(text) + text.slice(region.from), "latin1")
+    : appendBlock(e, body, seed, cur);
   return guard(data.toString("latin1")) ?? { state: "append-pending", data };
 }
 

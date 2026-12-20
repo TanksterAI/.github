@@ -1,6 +1,14 @@
-# The project table and the dev packages the template's own test needs. The tool tables
+# The project table and the dev packages the template's own test needs (the one list: the CI caller installs this group). The tool tables
 # (ruff, mypy, pytest, coverage, mutmut) are appended below by the standards sync.
 # Pin the packages to exact versions as the Python standards README says once the repo has a lockfile.
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+# No package yet: the default install (pip install -e .) works before the first module exists.
+[tool.setuptools]
+packages = []
+
 [project]
 name = "template-python"
 version = "0.0.0"

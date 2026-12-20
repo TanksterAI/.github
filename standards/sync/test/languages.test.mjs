@@ -3,7 +3,7 @@
 // with them. Branch heads are read when reachable, pinned fixtures otherwise.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { existsSync, lstatSync, readdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, lstatSync, readdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { ALLOWED_PATHS, LOCK_PATH, loadStandards } from "../sync.mjs";
@@ -287,8 +287,16 @@ test("rust and python repos have no profiles, and the manifest rejects a profile
   }
 });
 
+/** Python 3.11+ reads TOML. Without it the check cannot run: a loud skip here, a failure under REQUIRE_HEADS. */
+function haveTomllib(ctx) {
+  if (spawnSync("python3", ["-c", "import tomllib"]).status === 0) return true;
+  if (process.env.REQUIRE_HEADS) assert.fail("python3 with tomllib (3.11 or later) is required to check the appended TOML");
+  ctx.skip("python3 with tomllib (3.11 or later) is not available, so the appended TOML was not parsed");
+  return false;
+}
+
 function copyTree(from, into) {
-  spawnSync("cp", ["-R", `${from}/.`, into]);
+  cpSync(from, into, { recursive: true });
   return into;
 }
 
@@ -469,11 +477,12 @@ test("append: conflict files shadow the block, so a repo that has one is blocked
   assert.match(r.state.detail, /clippy-shadow\.toml/);
 });
 
-test("append: the real Rust entry appends valid TOML that cargo accepts next to a package", () => {
+test("append: the real Rust entry appends valid TOML that cargo accepts next to a package", (ctx) => {
   const t = cargoRepo(CARGO + "\n[lints]\nworkspace = true\n");
   assert.equal(run(["--standards", STD, "--target", t, "--write"]).code, 0);
   const text = read(t, "Cargo.toml");
   assert.ok(text.startsWith(CARGO));
+  if (!haveTomllib(ctx)) return;
   const py = spawnSync("python3", ["-c", "import sys,tomllib;d=tomllib.loads(sys.stdin.read());print(d['workspace']['lints']['clippy']['unwrap_used'], d['package']['name'], d['lints']['workspace'])"], { input: text, encoding: "utf8" });
   assert.equal(py.stdout.trim(), "deny x True", py.stderr);
   if (spawnSync("cargo", ["--version"]).status !== 0) return;
@@ -495,13 +504,14 @@ const pyRepo = (text = PYPROJECT, extra = {}) => {
   return t;
 };
 
-test("python: the pyproject fragment is appended once after the repo's own tables", () => {
+test("python: the pyproject fragment is appended once after the repo's own tables", (ctx) => {
   const t = pyRepo();
   const w = pyState(t, "--write");
   assert.equal(w.code, 0, w.stderr);
   const text = read(t, "pyproject.toml");
   assert.ok(text.startsWith(PYPROJECT));
   assert.match(text, /^# tankster-standards: python tools v[0-9a-f]{12}$/m);
+  if (!haveTomllib(ctx)) return;
   const py = spawnSync("python3", ["-c", "import sys,tomllib;d=tomllib.loads(sys.stdin.read());print(d['tool']['ruff']['line-length'], d['tool']['mypy']['strict'], d['tool']['black']['line-length'], d['project']['name'])"], { input: text, encoding: "utf8" });
   assert.equal(py.stdout.trim(), "100 True 88 x", py.stderr);
   const once = snapshot(t);
