@@ -23,6 +23,11 @@ writes nothing, because an empty `only_mutate` would mutate everything.
 
 Only Python files under `source_paths` (read from `[tool.mutmut]`, default
 `src`) are kept; deleted files, tests and `do_not_mutate` matches are dropped.
+Paths are taken relative to the directory the script runs in (`git diff
+--relative`), so they match `source_paths` even when `pyproject.toml` is in a
+subdirectory of the repository; changes outside that directory are ignored.
+`--run` puts back only the managed block, never the rest of the file, so edits
+made to the config while mutmut runs are kept.
 Needs Python 3.11 or newer (tomllib) and git. Standard library only.
 """
 
@@ -85,7 +90,13 @@ def render_only_mutate(files: list[str]) -> str:
 
 
 def git(*args: str) -> str:
-    r = subprocess.run(["git", *args], capture_output=True, text=True, check=False)  # noqa: S603, S607
+    r = subprocess.run(  # noqa: S603
+        ["git", *args],  # noqa: S607
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        check=False,
+    )
     if r.returncode != 0:
         print(f"mutmut-diff: git {' '.join(args)} failed: {r.stderr.strip()}", file=sys.stderr)
         raise SystemExit(EXIT_USAGE)
@@ -107,10 +118,12 @@ def _nul_split(output: str) -> list[str]:
 def changed_files(base: str, worktree: bool) -> list[str]:
     # ACMR: added, copied, modified, renamed. Deleted files have nothing to mutate.
     # -z: NUL-separated, never quoted, so non-ASCII, quote and newline names survive.
-    flt = "--diff-filter=ACMR"
-    names = _nul_split(git("diff", "--name-only", "-z", flt, f"{check_base(base)}...HEAD"))
+    # --relative: names are relative to the working directory (and limited to it), the
+    # same base `source_paths` uses, whether or not pyproject.toml is at the repo root.
+    opts = ("--name-only", "-z", "--relative", "--diff-filter=ACMR")
+    names = _nul_split(git("diff", *opts, f"{check_base(base)}...HEAD"))
     if worktree:
-        names += _nul_split(git("diff", "--name-only", "-z", flt, "HEAD"))
+        names += _nul_split(git("diff", *opts, "HEAD"))
     return names
 
 
@@ -121,15 +134,28 @@ def read_config(path: Path) -> tuple[list[str], list[str]]:
     return list(table.get("source_paths", ["src"])), list(table.get("do_not_mutate", []))
 
 
+def _missing_block(path: Path) -> SystemExit:
+    print(
+        f"mutmut-diff: no '{BEGIN}' ... '{END}' block in {path}. "
+        "Copy the [tool.mutmut] table from standards/python/pyproject.repo.toml.",
+        file=sys.stderr,
+    )
+    return SystemExit(EXIT_USAGE)
+
+
+def read_block(path: Path) -> str:
+    """The text between the markers (what `--run` must put back)."""
+    text = path.read_text(encoding="utf-8") if path.is_file() else ""
+    m = _BLOCK.search(text)
+    if not m:
+        raise _missing_block(path)
+    return m["body"]
+
+
 def write_block(path: Path, body: str) -> None:
     text = path.read_text(encoding="utf-8") if path.is_file() else ""
     if not _BLOCK.search(text):
-        print(
-            f"mutmut-diff: no '{BEGIN}' ... '{END}' block in {path}. "
-            "Copy the [tool.mutmut] table from standards/python/pyproject.fragment.toml.",
-            file=sys.stderr,
-        )
-        raise SystemExit(EXIT_USAGE)
+        raise _missing_block(path)
     new = _BLOCK.sub(lambda m: m["begin"] + body + m["end"], text, count=1)
     path.write_text(new, encoding="utf-8")
 
@@ -139,9 +165,11 @@ def count_survivors(results_output: str) -> int:
 
 
 def run_mutmut(config: Path, body: str, max_survivors: int | None) -> int:
-    original = config.read_text(encoding="utf-8")
-    write_block(config, body)
+    # Only the block is saved and put back: the rest of the file may be edited by the
+    # user while mutmut runs, and a whole-file restore would undo those edits.
+    original = read_block(config)
     try:
+        write_block(config, body)
         run = subprocess.run([sys.executable, "-m", "mutmut", "run"], check=False)
         if run.returncode != 0:
             print(f"mutmut-diff: mutmut run exited {run.returncode}", file=sys.stderr)
@@ -160,7 +188,13 @@ def run_mutmut(config: Path, body: str, max_survivors: int | None) -> int:
             return 1
         return 0
     finally:
-        config.write_text(original, encoding="utf-8")
+        try:
+            write_block(config, original)
+        except SystemExit:
+            print(
+                f"mutmut-diff: could not put the managed block back in {config}",
+                file=sys.stderr,
+            )
 
 
 def main(argv: list[str] | None = None) -> int:

@@ -37,8 +37,8 @@ tests that reach each mutant on every Python version it supports. Below 3.12 it
 also turns on a reentrancy guard. So 3.12 or newer is recommended for the
 mutation step, not required; the repo can run it on 3.11.
 
-If a `--run` is killed outright (SIGKILL, power loss), the `finally` that restores
-`pyproject.toml` never runs and the managed block stays filled in the working
+If a `--run` is killed outright (SIGKILL, power loss), the `finally` that puts the
+block back never runs and the managed block stays filled in the working
 tree. Run `python scripts/mutmut-diff.py --restore` to empty it, and check
 `git diff pyproject.toml` before committing.
 

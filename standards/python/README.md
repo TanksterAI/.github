@@ -21,8 +21,9 @@ Versions were checked against PyPI on 19 December 2026.
 
 | File | Purpose |
 | --- | --- |
-| `pyproject.fragment.toml` | the `[tool.ruff]`, `[tool.mypy]`, `[tool.pytest]`, `[tool.coverage]` and `[tool.mutmut]` tables repos merge into `pyproject.toml` |
-| `ruff.toml` | the same Ruff table for a repo with no `pyproject.toml` |
+| `pyproject.fragment.toml` | the standard tables, identical in every repo, which repos do not edit |
+| `pyproject.repo.toml` | the repo-owned tables (paths, package names, the mutmut block): a seed a repo copies once and then owns |
+| `ruff.toml` | the Ruff tables of both files merged, for a repo with no `pyproject.toml` |
 | `commands.md` | the six commands every repo exposes, and when each runs |
 | `hypothesis_example_test.py` | a property test with the CI, dev and mutation profiles |
 | `mutmut-diff.py` | puts the files a branch changed into mutmut's `only_mutate` |
@@ -39,9 +40,12 @@ Versions were checked against PyPI on 19 December 2026.
 
    Set `requires-python = ">=3.11"`, commit `uv.lock`, and add `.python-version`
    (`3.12` is a good value) so every machine and CI use the same interpreter.
-2. **Merge the tables.** Copy each table from `pyproject.fragment.toml` into
-   `pyproject.toml`. Change only the lines marked `repo-specific` (source paths,
-   package names). Keep the `# >>> mutmut-diff` / `# <<< mutmut-diff` markers.
+2. **Merge the tables.** Copy every table from `pyproject.fragment.toml` into
+   `pyproject.toml` and leave them as they are. Copy every table from
+   `pyproject.repo.toml` once, then set its paths and package names for the repo:
+   from then on the repo owns them. Every table is in exactly one of the two
+   files. Keep the `# >>> mutmut-diff` / `# <<< mutmut-diff` markers, which sit
+   inside the `[tool.mutmut]` table of the repo file.
 3. **Copy two files.** `mutmut-diff.py` to `scripts/mutmut-diff.py`, and
    `hypothesis_example_test.py` to `tests/test_properties.py` (then replace the
    example function with your own code). Add `mutants/` to `.gitignore`.
@@ -66,7 +70,7 @@ Each entry is a visible debt line in review. Do not add an entry for new code.
 ### pip repos (a `requirements.txt` and no `pyproject.toml`)
 
 The tool tables work in a pyproject.toml that has no `[project]` table, so create
-one with just the tables from the fragment (this is tested). Put the pinned tools
+one with just the tables from the two files (this is tested). Put the pinned tools
 in `requirements-dev.txt` and run the commands with `python -m`, as `commands.md`
 shows. Moving to uv later changes only the runner. If a repo wants only Ruff, use
 `ruff.toml` and `ruff check --config ruff.toml`.
@@ -91,8 +95,12 @@ python scripts/mutmut-diff.py --base origin/main --run      # write, mutate, rep
 - It never writes an empty list. An empty `only_mutate` means "mutate everything",
   so "nothing changed" is exit code 3 and nothing is written.
 - File names are escaped, so a file called `a[1].py` matches only itself.
-- `--run` puts the original `pyproject.toml` back even if mutmut fails. If the run
-  is killed outright the block stays filled: run `--restore` (see `commands.md`).
+- `--run` puts the managed block back as it was, and only the block, even if mutmut
+  or the write fails; edits made to the rest of `pyproject.toml` meanwhile are kept.
+  If the run is killed outright the block stays filled: run `--restore` (see
+  `commands.md`).
+- Paths are relative to the directory it runs in (`git diff --relative`), so it also
+  works when `pyproject.toml` is in a subdirectory of the repository.
 - It reports survivors and exits 0. `--max-survivors N` turns the report into a
   gate; start with report only, as the standards research recommends, and set a
   limit only after a repo's real run times are known.
@@ -103,7 +111,7 @@ python scripts/mutmut-diff.py --base origin/main --run      # write, mutate, rep
 
 ## Not included on purpose
 
-- **No `mypy.ini`.** `[tool.mypy]` in the fragment covers it, and a second place to
+- **No `mypy.ini`.** `[tool.mypy]` in the baseline covers it, and a second place to
   configure the same tool drifts.
 - **No Ruff `ANN` or `D` rules.** `mypy --strict` already requires annotations;
   docstring rules are a style choice for each repo.
@@ -132,7 +140,8 @@ directory, installs the pinned tools there, and checks that:
 - mypy passes typed code and fails untyped code and bare `type: ignore`;
 - pytest runs strict, the Hypothesis example passes and a broken property is caught;
 - coverage enforces its floor with branch coverage;
-- `mutmut-diff.py` selects the right files, writes only its block, refuses to write
+- `mutmut-diff.py` selects the right files (also from a subdirectory and with
+  non-ASCII names), writes only its block, refuses to write
   an empty list, and drives a real mutmut run that mutates only the changed file;
 - every command in `commands.md` passes on the fixture, in both runner forms.
 

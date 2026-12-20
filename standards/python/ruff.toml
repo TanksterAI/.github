@@ -1,11 +1,12 @@
-# Tankster AI Python baseline for Ruff, standalone form of [tool.ruff] in
-# pyproject.fragment.toml. Use this file for a repo that has no pyproject.toml
-# (point Ruff at it with --config, or copy it to the repo root as ruff.toml).
-# The two must stay identical; test/test_python_standards.py checks it.
+# Tankster AI Python baseline for Ruff, standalone form of the [tool.ruff] tables
+# in pyproject.fragment.toml and pyproject.repo.toml, merged. Use this file for a
+# repo that has no pyproject.toml (point Ruff at it with --config, or copy it to
+# the repo root as ruff.toml). It must match those tables;
+# test/test_python_standards.py checks it.
 
 target-version = "py311"
 line-length = 100
-src = ["src", "tests"]                    # repo-specific: your import roots
+src = ["src", "tests"]
 
 [lint]
 # E/W pycodestyle, F pyflakes, I isort, UP pyupgrade, B bugbear, SIM simplify,
@@ -18,7 +19,7 @@ select = ["E", "F", "W", "I", "UP", "B", "SIM", "RUF", "S", "PT", "C4"]
 "**/*_test.py" = ["S101"]
 
 [lint.isort]
-known-first-party = []                    # repo-specific: your package names
+known-first-party = []
 
 [format]
 docstring-code-format = true

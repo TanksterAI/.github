@@ -12,7 +12,7 @@ to PyPI (set UV_CACHE_DIR to reuse a cache). Set STD_PY_KEEP=1 to keep the temp
 directory for inspection.
 """
 
-# ruff: noqa: PT009, S101, S603
+# ruff: noqa: PT009, PT027, S101, S603
 # (unittest style and plain asserts on purpose: this is a standard-library script that
 # needs no pytest; S603: it runs fixed tool commands in temp directories.)
 from __future__ import annotations
@@ -28,6 +28,7 @@ import tomllib
 import unittest
 from pathlib import Path
 from types import ModuleType
+from unittest import mock
 
 HERE = Path(__file__).resolve().parent
 STD = HERE.parent
@@ -105,7 +106,34 @@ def run(
 
 
 def fragment_text() -> str:
+    """The standard tables (synced, identical everywhere)."""
     return (STD / "pyproject.fragment.toml").read_text(encoding="utf-8")
+
+
+def repo_text() -> str:
+    """The repo-owned tables (a seed, copied once)."""
+    return (STD / "pyproject.repo.toml").read_text(encoding="utf-8")
+
+
+def combined_text() -> str:
+    """What a repo's pyproject.toml holds once both files are in."""
+    return fragment_text() + "\n" + repo_text()
+
+
+_HEADER = re.compile(r"^\[(?P<name>[^\[\]]+)\]\s*(?:#.*)?$", re.M)
+
+
+def table_names(text: str) -> list[str]:
+    """The `[table]` headers of a TOML text, in order (array tables are not used here)."""
+    return [m["name"].strip() for m in _HEADER.finditer(text)]
+
+
+def deep_merge(a: dict[str, object], b: dict[str, object]) -> dict[str, object]:
+    out = dict(a)
+    for key, val in b.items():
+        cur = out.get(key)
+        out[key] = deep_merge(cur, val) if isinstance(cur, dict) and isinstance(val, dict) else val
+    return out
 
 
 def load_mutmut_diff() -> ModuleType:
@@ -137,7 +165,7 @@ class Fixture:
             f"[dependency-groups]\ndev = [\n{deps}\n]\n\n"
             "[tool.uv]\npackage = false\n\n"
         )
-        (self.root / "pyproject.toml").write_text(head + fragment_text(), encoding="utf-8")
+        (self.root / "pyproject.toml").write_text(head + combined_text(), encoding="utf-8")
         (self.root / "src/fixture_pkg/__init__.py").write_text("", encoding="utf-8")
         (self.root / "src/fixture_pkg/calc.py").write_text(TYPED, encoding="utf-8")
         (self.root / "tests/test_calc.py").write_text(TEST_CALC, encoding="utf-8")
@@ -179,6 +207,7 @@ class FilesExist(unittest.TestCase):
     def test_every_deliverable_is_present(self) -> None:
         for name in (
             "pyproject.fragment.toml",
+            "pyproject.repo.toml",
             "ruff.toml",
             "hypothesis_example_test.py",
             "mutmut-diff.py",
@@ -187,17 +216,73 @@ class FilesExist(unittest.TestCase):
         ):
             self.assertTrue((STD / name).is_file(), name)
 
-    def test_fragment_and_ruff_toml_parse(self) -> None:
+    FRAGMENT_TABLES = (
+        "tool.ruff.lint",
+        "tool.ruff.lint.per-file-ignores",
+        "tool.ruff.format",
+        "tool.coverage.report",
+    )
+    REPO_TABLES = (
+        "tool.ruff",
+        "tool.ruff.lint.isort",
+        "tool.mypy",
+        "tool.pytest",
+        "tool.coverage.run",
+        "tool.mutmut",
+    )
+
+    def test_both_files_and_their_union_parse(self) -> None:
         frag = tomllib.loads(fragment_text())
+        repo = tomllib.loads(repo_text())
+        both = tomllib.loads(combined_text())  # no duplicate table or key
         for table in ("ruff", "mypy", "pytest", "coverage", "mutmut"):
-            self.assertIn(table, frag["tool"], table)
+            self.assertIn(table, both["tool"], table)
+        self.assertNotIn("mypy", frag["tool"])
+        self.assertNotIn("mutmut", frag["tool"])
+        self.assertNotIn("report", repo["tool"]["coverage"])
         tomllib.loads((STD / "ruff.toml").read_text(encoding="utf-8"))
 
-    def test_ruff_toml_matches_the_fragment(self) -> None:
-        """ruff.toml is the fragment's [tool.ruff] without the prefix. They must not drift."""
+    def test_each_table_is_in_exactly_one_file(self) -> None:
+        frag, repo = table_names(fragment_text()), table_names(repo_text())
+        self.assertEqual(sorted(frag), sorted(self.FRAGMENT_TABLES))
+        self.assertEqual(sorted(repo), sorted(self.REPO_TABLES))
+        self.assertEqual(set(frag) & set(repo), set())
+        self.assertEqual(len(frag), len(set(frag)))
+        self.assertEqual(len(repo), len(set(repo)))
+
+    def test_repo_seed_starts_every_key_under_a_header(self) -> None:
+        """Bare keys before the first table header would attach to whatever precedes the seed."""
+        for text in (fragment_text(), repo_text()):
+            first = next(
+                ln for ln in text.splitlines() if ln.strip() and not ln.lstrip().startswith("#")
+            )
+            self.assertRegex(first, r"^\[[^\[]")
+        for text in (fragment_text(), repo_text()):
+            self.assertNotRegex(text, r"(?i)repo-specific|identical to ruff\.toml")
+
+    def test_managed_block_is_in_the_seed_only(self) -> None:
+        self.assertNotIn("mutmut-diff", fragment_text().replace("mutmut-diff.py", ""))
+        self.assertNotIn("only_mutate", fragment_text())
+        repo = repo_text()
+        self.assertEqual(repo.count("# >>> mutmut-diff"), 1)
+        self.assertEqual(repo.count("# <<< mutmut-diff"), 1)
+        self.assertLess(repo.index("[tool.mutmut]"), repo.index("# >>> mutmut-diff"))
+        # nothing but the block's own lines sits between the markers
+        body = repo[repo.index("# >>> mutmut-diff") : repo.index("# <<< mutmut-diff")]
+        self.assertEqual(table_names(body), [])
+
+    def test_ruff_toml_matches_the_ruff_tables(self) -> None:
+        """ruff.toml is the two files' [tool.ruff] tables merged, without the prefix."""
         frag = tomllib.loads(fragment_text())["tool"]["ruff"]
+        repo = tomllib.loads(repo_text())["tool"]["ruff"]
         standalone = tomllib.loads((STD / "ruff.toml").read_text(encoding="utf-8"))
-        self.assertEqual(frag, standalone)
+        self.assertEqual(deep_merge(repo, frag), standalone)
+
+    def test_no_file_expects_the_old_single_fragment(self) -> None:
+        for name in ("README.md", "commands.md", "mutmut-diff.py", "ruff.toml"):
+            text = (STD / name).read_text(encoding="utf-8")
+            self.assertNotIn("table from standards/python/pyproject.fragment", text, name)
+            self.assertNotRegex(text, r"(?i)repo-specific", name)
 
     def test_pins_in_docs_match_the_tests(self) -> None:
         docs = (STD / "README.md").read_text() + (STD / "commands.md").read_text()
@@ -292,7 +377,7 @@ class MypyTests(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
 
     def test_strict_is_on(self) -> None:
-        self.assertIs(tomllib.loads(fragment_text())["tool"]["mypy"]["strict"], True)
+        self.assertIs(tomllib.loads(repo_text())["tool"]["mypy"]["strict"], True)
 
     def test_untyped_fixture_fails(self) -> None:
         d = FIX.tmp / "untyped"
@@ -340,7 +425,7 @@ class MypyTests(unittest.TestCase):
         d = FIX.tmp / "toolsonly"
         (d / "src").mkdir(parents=True)
         (d / "tests").mkdir()
-        (d / "pyproject.toml").write_text(fragment_text(), encoding="utf-8")
+        (d / "pyproject.toml").write_text(combined_text(), encoding="utf-8")
         (d / "src/ok.py").write_text(TYPED, encoding="utf-8")
         (d / "tests/test_ok.py").write_text("def test_ok() -> None:\n    pass\n", encoding="utf-8")
         r = self.mypy(d)
@@ -459,6 +544,60 @@ class MutmutDiffUnit(unittest.TestCase):
         got = self.m.select_files(["./src/a.py", "src/gen/b.py"], ["./src"], ["src/gen/*"])
         self.assertEqual(got, ["src/a.py"])
 
+    def _config(self, tmp: str) -> Path:
+        cfg = Path(tmp) / "pyproject.toml"
+        cfg.write_text("[tool.x]\na = 1\n\n" + _mutmut_table(), encoding="utf-8")
+        return cfg
+
+    def test_run_puts_back_only_the_block_and_keeps_concurrent_edits(self) -> None:
+        """A user edit made while mutmut runs must survive the restore."""
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg = self._config(tmp)
+            before = cfg.read_text(encoding="utf-8")
+
+            def fake_run(cmd: list[str], **_: object) -> subprocess.CompletedProcess[str]:
+                if cmd[-1] == "run":
+                    text = cfg.read_text(encoding="utf-8")
+                    self.assertIn("src/a.py", text)  # the block is filled while mutmut runs
+                    cfg.write_text(text.replace("a = 1", "a = 2"), encoding="utf-8")
+                return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+
+            with mock.patch.object(self.m.subprocess, "run", fake_run):
+                code = self.m.run_mutmut(cfg, 'only_mutate = ["src/a.py"]\n', None)
+            self.assertEqual(code, 0)
+            self.assertEqual(cfg.read_text(encoding="utf-8"), before.replace("a = 1", "a = 2"))
+
+    def test_run_restores_the_block_when_the_write_fails_midway(self) -> None:
+        """The first write is inside the try: a failure after it still restores the block."""
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg = self._config(tmp)
+            before = cfg.read_text(encoding="utf-8")
+            real = self.m.write_block
+            calls: list[int] = []
+
+            def flaky(path: Path, body: str) -> None:
+                calls.append(1)
+                real(path, body)
+                if len(calls) == 1:
+                    raise OSError("disk went away")
+
+            with (
+                mock.patch.object(self.m, "write_block", flaky),
+                self.assertRaises(OSError),
+            ):
+                self.m.run_mutmut(cfg, 'only_mutate = ["src/a.py"]\n', None)
+            self.assertEqual(cfg.read_text(encoding="utf-8"), before)
+
+    def test_run_puts_back_the_block_as_it_was_not_an_empty_one(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg = self._config(tmp)
+            self.m.write_block(cfg, 'only_mutate = ["src/kept.py"]\n')
+            before = cfg.read_text(encoding="utf-8")
+            done = subprocess.CompletedProcess([], 0, stdout="", stderr="")
+            with mock.patch.object(self.m.subprocess, "run", return_value=done):
+                self.m.run_mutmut(cfg, 'only_mutate = ["src/a.py"]\n', None)
+            self.assertEqual(cfg.read_text(encoding="utf-8"), before)
+
     def test_render_block_is_valid_toml(self) -> None:
         text = self.m.render_only_mutate(["src/a.py", 'src/we"ird.py', "src/a[1].py"])
         data = tomllib.loads(text)
@@ -469,8 +608,12 @@ class MutmutDiffUnit(unittest.TestCase):
 class MutmutDiffCli(unittest.TestCase):
     """The script against a real git history."""
 
-    def make_repo(self) -> Path:
-        d = Path(tempfile.mkdtemp(prefix="mdiff-", dir=FIX.tmp))
+    def make_repo(self, sub: str = "") -> Path:
+        """A git repo with the project at its root, or in `sub` (the path returned)."""
+        root = Path(tempfile.mkdtemp(prefix="mdiff-", dir=FIX.tmp))
+        self.git_root = root
+        d = root / sub if sub else root
+        d.mkdir(exist_ok=True)
         (d / "src/pkg").mkdir(parents=True)
         (d / "tests").mkdir()
         (d / "src/pkg/__init__.py").write_text("")
@@ -488,10 +631,10 @@ class MutmutDiffCli(unittest.TestCase):
             '[tool.pytest]\ntestpaths = ["tests"]\npythonpath = ["src"]\n\n' + _mutmut_table()
         )
         (d / ".gitignore").write_text("mutants/\n.venv/\n__pycache__/\n")
-        git(d, "init", "-q", "-b", "main")
-        git(d, "add", "-A")
-        git(d, "commit", "-q", "-m", "base")
-        git(d, "checkout", "-q", "-b", "feature")
+        git(root, "init", "-q", "-b", "main")
+        git(root, "add", "-A")
+        git(root, "commit", "-q", "-m", "base")
+        git(root, "checkout", "-q", "-b", "feature")
         return d
 
     def script(self, d: Path, *args: str) -> subprocess.CompletedProcess[str]:
@@ -568,6 +711,38 @@ class MutmutDiffCli(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertEqual(sorted(tomllib.loads(r.stdout)["only_mutate"]), sorted(names))
 
+    def test_non_ascii_names_survive_the_worktree_diff_and_any_locale(self) -> None:
+        """Both git calls use -z; names are decoded as UTF-8 whatever the locale says."""
+        d = self.make_repo()
+        committed, loose = "src/caf\u00e9.py", "src/na\u00efve \u65e5\u672c.py"
+        (d / committed).write_text("def f(x: int) -> int:\n    return x\n", encoding="utf-8")
+        git(d, "add", "-A")
+        git(d, "commit", "-q", "-m", "committed")
+        (d / loose).write_text("def g(x: int) -> int:\n    return x\n", encoding="utf-8")
+        git(d, "add", "-N", loose)  # known to git, not committed: only the worktree diff has it
+        env = {"LC_ALL": "C", "PYTHONUTF8": "0", "PYTHONCOERCECLOCALE": "0"}
+        r = run([sys.executable, str(MUTMUT_DIFF), "--base", "main", "--worktree"], d, env)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(sorted(tomllib.loads(r.stdout)["only_mutate"]), sorted([committed, loose]))
+
+    def test_run_from_a_subdirectory_matches_cwd_relative_source_paths(self) -> None:
+        """The project lives in proj/; a file of the same shape outside it must not leak in."""
+        d = self.make_repo("proj")
+        root = self.git_root
+        (d / "src/pkg/a.py").write_text((d / "src/pkg/a.py").read_text() + "\n# touched\n")
+        (root / "src/pkg").mkdir(parents=True)
+        (root / "src/pkg/outside.py").write_text("x = 1\n")
+        git(root, "add", "-A")
+        git(root, "commit", "-q", "-m", "change")
+        r = self.script(d, "--base", "main")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(tomllib.loads(r.stdout)["only_mutate"], ["src/pkg/a.py"])
+        (d / "src/pkg/b.py").write_text((d / "src/pkg/b.py").read_text() + "\n# wt\n")
+        r = self.script(d, "--base", "main", "--worktree")
+        self.assertEqual(
+            sorted(tomllib.loads(r.stdout)["only_mutate"]), ["src/pkg/a.py", "src/pkg/b.py"]
+        )
+
     def test_base_that_looks_like_an_option_is_refused(self) -> None:
         d = self.make_repo()
         target = d / "x...HEAD"
@@ -627,8 +802,8 @@ class MutmutDiffCli(unittest.TestCase):
 
 
 def _mutmut_table() -> str:
-    """The fragment's [tool.mutmut] table, verbatim, so the CLI tests use the real markers."""
-    text = fragment_text()
+    """The seed's [tool.mutmut] table, verbatim, so the CLI tests use the real markers."""
+    text = repo_text()
     start = text.index("[tool.mutmut]")
     rest = text[start:]
     m = re.search(r"\n\[(?!tool\.mutmut)", rest)

@@ -1,17 +1,12 @@
-# Tankster AI Python baseline: the tool tables every Python repo merges into
-# its pyproject.toml. Copy the tables, keep the comments, change only the paths
-# marked "repo-specific". README.md has the adoption steps.
+# Tankster AI Python baseline: the standard tool tables every Python repo carries
+# in its pyproject.toml, identical everywhere. Repos do not edit them.
+# Tables whose keys differ per repo are in pyproject.repo.toml, which a repo
+# owns once it has been seeded. README.md has the adoption steps.
 #
 # Tool pins live in the repo's own dev dependency group (see README.md); this
 # file configures the tools, it does not install them. Python floor: 3.11.
 
 # --- Ruff: lint and format (replaces black, flake8, isort, pyupgrade) --------
-# Keep [tool.ruff] identical to ruff.toml in this directory (a test checks it).
-[tool.ruff]
-target-version = "py311"
-line-length = 100
-src = ["src", "tests"]                    # repo-specific: your import roots
-
 [tool.ruff.lint]
 # E/W pycodestyle, F pyflakes, I isort, UP pyupgrade, B bugbear, SIM simplify,
 # RUF ruff-specific, S bandit, PT pytest style, C4 comprehensions.
@@ -22,42 +17,10 @@ select = ["E", "F", "W", "I", "UP", "B", "SIM", "RUF", "S", "PT", "C4"]
 "tests/**" = ["S101"]                     # assert is how pytest tests are written
 "**/*_test.py" = ["S101"]
 
-[tool.ruff.lint.isort]
-known-first-party = []                    # repo-specific: your package names
-
 [tool.ruff.format]
 docstring-code-format = true
 
-# --- mypy: the one typecheck gate (strict by default) -------------------------
-# ty 1.5.0 may run next to it as advisory only. Never gate on two checkers.
-[tool.mypy]
-python_version = "3.11"
-files = ["src", "tests"]                  # repo-specific: what to check
-strict = true
-warn_unreachable = true
-show_error_codes = true
-enable_error_code = [
-  "ignore-without-code",                  # a bare "type: ignore" must name the error
-  "redundant-expr",
-  "truthy-bool",
-  "possibly-undefined",
-]
-
-# --- pytest 9 (native [tool.pytest] table) ------------------------------------
-[tool.pytest]
-minversion = "9.0"
-testpaths = ["tests"]
-pythonpath = ["src"]                      # repo-specific: drop if the package is installed
-addopts = ["-ra"]
-# strict = strict_config + strict_markers + strict_xfail + strict_parametrization_ids:
-# an unknown option or unregistered marker is an error, an unexpected xpass fails.
-strict = true
-
 # --- coverage.py (driven by pytest-cov: `pytest --cov`) -----------------------
-[tool.coverage.run]
-source = ["src"]                          # repo-specific
-branch = true
-
 [tool.coverage.report]
 # Starting floor for a new repo. An existing repo sets its current number here
 # and only ever raises it.
@@ -70,14 +33,3 @@ exclude_also = [
   "@overload",
   "\\.\\.\\.$",
 ]
-
-# --- mutmut 3: mutation testing on the diff -----------------------------------
-# `mutmut run` alone mutates every file under source_paths (the full run).
-# mutmut-diff.py fills the managed block below with the files a branch changed,
-# so a pull request mutates only its own code. Leave the block empty in git.
-[tool.mutmut]
-source_paths = ["src"]                    # repo-specific
-do_not_mutate = []
-# >>> mutmut-diff (managed by mutmut-diff.py; keep empty in git)
-only_mutate = []
-# <<< mutmut-diff
