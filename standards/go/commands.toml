@@ -19,6 +19,6 @@ mutation = "gremlins unleash ./..."
 ast = "ast-grep scan --config ${AST_GREP_CONFIG:-.ast-grep/go/sgconfig.yml} ."
 # WARN-level rules (complexity, nesting, length) are in their own config, counted
 # per linter and never allowed to rise (see ../lint/ratchet.py).
-ratchet = "golangci-lint run --config .golangci-ratchet.yml --issues-exit-code 0 --output.json.path stdout --output.text.path /dev/null --show-stats=false ./... 2>/dev/null | python3 scripts/ratchet.py --format golangci --baseline ratchet-baseline.json"
+ratchet = "golangci-lint run --config .golangci-ratchet.yml --issues-exit-code 0 --output.json.path stdout --output.text.path /dev/null --show-stats=false ./... 2>/dev/null > \"${TMPDIR:-/tmp}/ratchet-report.json\" && python3 scripts/ratchet.py --format golangci --baseline ratchet-baseline.json < \"${TMPDIR:-/tmp}/ratchet-report.json\""
 # Layer boundaries, for a repo that has a .go-arch-lint.yml (optional).
 arch = "go-arch-lint check --project-path ."
