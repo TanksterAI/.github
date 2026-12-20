@@ -1,0 +1,9 @@
+id: comment-markers
+language: rust
+severity: error
+message: A TODO, FIXME, HACK or XXX marker. Fix it now, or say plainly what is missing and why.
+rule:
+  any:
+    - kind: line_comment
+    - kind: block_comment
+  regex: '\b(?:TODO|FIXME|HACK|XXX)\b'

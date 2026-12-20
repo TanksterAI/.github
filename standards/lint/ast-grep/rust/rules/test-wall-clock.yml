@@ -1,0 +1,19 @@
+id: test-wall-clock
+language: rust
+severity: error
+message: Real time in a test. Pass the time in, or use a paused clock.
+rule:
+  kind: function_item
+  follows:
+    kind: attribute_item
+    regex: '^#\[(?:\w+::)*test\b'
+    stopBy:
+      not:
+        kind: attribute_item
+  has:
+    stopBy: end
+    any:
+      - pattern: SystemTime::now()
+      - pattern: std::time::SystemTime::now()
+      - pattern: Instant::now()
+      - pattern: std::time::Instant::now()

@@ -1,0 +1,9 @@
+id: comment-banner
+language: rust
+severity: error
+message: A decorative banner comment. Use a plain sentence, or split the file.
+rule:
+  any:
+    - kind: line_comment
+    - kind: block_comment
+  regex: '^(?:#|//+|/\*+)\s*[-=*#~_+/]{4,}'

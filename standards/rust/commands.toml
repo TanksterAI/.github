@@ -1,0 +1,36 @@
+# The exact commands every Rust repo exposes under these names. CI, the local
+# hooks and test/run.sh all read this file; commands.md only explains it.
+# Run each through a POSIX shell from the workspace root.
+#
+# Scope: lint, test, test-doc and coverage cover every workspace member and
+# every feature, because that is what the code ships. A repo where that cannot
+# work (features that exclude each other, a member that is excluded on
+# purpose) sets CARGO_SCOPE in its own task runner to the scope it needs; an
+# empty value means the current package with its default features.
+
+[commands]
+fmt = "cargo fmt --all -- --check"
+lint = "cargo clippy ${CARGO_SCOPE---workspace --all-features} --all-targets -- -D warnings"
+# nextest does not run doctests, so test is two commands and both must pass.
+test = "cargo nextest run ${CARGO_SCOPE---workspace --all-features} --profile ci"
+test-doc = "cargo test ${CARGO_SCOPE---workspace --all-features} --doc"
+# Add --fail-under-lines N per repo once a floor is chosen; only ever raise it.
+coverage = "cargo llvm-cov nextest ${CARGO_SCOPE---workspace --all-features} --lcov --output-path lcov.info"
+# BASE_REF is the branch the change will merge into. The diff runs from the
+# merge base to the working tree, so uncommitted edits count, and it is written
+# to a temporary directory, never into the repository.
+mutation-diff = "d=\"$(mktemp -d)\" && trap 'rm -rf \"$d\"' EXIT && git diff --no-ext-diff --no-color \"$(git merge-base \"$(git rev-parse --verify --end-of-options \"${BASE_REF:-origin/main}\")\" HEAD)\" -- > \"$d/mutants.diff\" && cargo mutants --in-diff \"$d/mutants.diff\" --no-shuffle -j 2"
+# Nightly only. Same denominator and arguments in every shard; SHARD is K/N.
+mutation-shard = "cargo mutants --shard \"${SHARD:?set SHARD to K/N}\" --no-shuffle -j 2"
+# Always the three named checks: advisories are osv-scanner's job.
+deps = "cargo deny check licenses bans sources"
+# Comment, test-hygiene and error-swallowing rules clippy cannot express
+# (ast-grep). AST_GREP_CONFIG is the sgconfig.yml of the Rust rules; the sync
+# puts it at the default below.
+ast = "ast-grep scan --config ${AST_GREP_CONFIG:-.ast-grep/rust/sgconfig.yml} ."
+# Unsafe is allowed only in the files unsafe-allowlist.txt names, each with a
+# reason. Reads only the ast-grep findings of the unsafe rule.
+unsafe-allowlist = "ast-grep scan --config ${AST_GREP_CONFIG:-.ast-grep/rust/sgconfig.yml} --filter '^unsafe-code$' --json=compact . | python3 scripts/unsafe-allowlist.py unsafe-allowlist.txt"
+# WARN-level lints, counted per lint and never allowed to rise (see
+# ../lint/ratchet.py). Warnings are not denied here: the report is the point.
+ratchet = "cargo clippy ${CARGO_SCOPE---workspace --all-features} --all-targets --message-format json -- -W clippy::cognitive_complexity -W clippy::excessive_nesting -W clippy::too_many_lines > \"${TMPDIR:-/tmp}/ratchet-report.json\" && python3 scripts/ratchet.py --format clippy --level warning --baseline ratchet-baseline.json < \"${TMPDIR:-/tmp}/ratchet-report.json\""

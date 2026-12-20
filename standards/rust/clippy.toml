@@ -1,0 +1,22 @@
+# Tankster AI clippy settings. Copy to the repo root as clippy.toml.
+#
+# The lint levels live in Cargo.toml ([workspace.lints], see
+# lints.fragment.toml). This file only tunes thresholds and says where the
+# panic lints do not apply: tests may unwrap, expect and panic, production
+# code may not.
+allow-unwrap-in-tests = true
+allow-expect-in-tests = true
+allow-panic-in-tests = true
+allow-dbg-in-tests = true
+
+# A function takes at most this many parameters, self included, so a method
+# takes self and two more and a function three: the rest go in a struct.
+too-many-arguments-threshold = 3
+# No boolean flag arguments: a function with any bool parameter is flagged, so
+# a two-case choice is an enum.
+max-fn-params-bools = 0
+
+# WARN-level, counted by the ratchet command and never allowed to rise.
+cognitive-complexity-threshold = 10
+excessive-nesting-threshold = 3
+too-many-lines-threshold = 60
