@@ -65,6 +65,7 @@ EXIT_USAGE = 2
 EXIT_NOTHING = 3
 LOCK_SUFFIX = ".mutmut-diff.lock"
 TMP_SUFFIX = ".mutmut-diff.tmp"
+SAVED_SUFFIX = ".mutmut-diff.saved"
 _BLOCK = re.compile(
     rf"(?P<begin>^{re.escape(BEGIN)}[^\n]*\n)(?P<body>.*?)(?P<end>^{re.escape(END)}[^\n]*$)",
     re.S | re.M,
@@ -341,18 +342,45 @@ def count_uncovered(results_output: str) -> int:
     return count_unkilled(results_output)["no tests"]
 
 
+def saved_path(config: Path) -> Path:
+    return config.with_name(config.name + SAVED_SUFFIX)
+
+
+def _save_original(config: Path, original: str) -> None:
+    """Keep the block as it was, in a file created exclusively (a symlink there makes this fail).
+
+    A --run that is interrupted after this point leaves the file behind, and --restore puts
+    the selection back from it.
+    """
+    try:
+        fd = os.open(saved_path(config), os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+    except FileExistsError:
+        raise SystemExit(
+            f"mutmut-diff: {saved_path(config)} exists: an interrupted run left the original "
+            "selection there. Run --restore to put it back first."
+        ) from None
+    with os.fdopen(fd, "w", encoding="utf-8") as handle:
+        handle.write(original)
+
+
 def _restore(config: Path, original: str) -> bool:
-    """Put the managed block back. False (and a message) when it could not be done."""
+    """Put the managed block back. False (and a message) when it could not be done.
+
+    The sidecar is kept on failure, so the original selection can still be put back.
+    """
     try:
         write_block(config, original)
     except (SystemExit, OSError, UnicodeDecodeError):
         print(
             f"mutmut-diff: could not put the managed block back in {config}: "
-            f"the config still holds the mutmut-diff block. Run --restore and check "
-            f"`git diff {config.name}` before committing.",
+            f"the config still holds the mutmut-diff block, and the original selection is kept "
+            f"in {saved_path(config)}. Run --restore and check `git diff {config.name}` before "
+            "committing.",
             file=sys.stderr,
         )
         return False
+    with contextlib.suppress(FileNotFoundError):
+        saved_path(config).unlink()
     return True
 
 
@@ -408,6 +436,11 @@ def run_mutmut(config: Path, body: str, max_survivors: int | None) -> int:
         print(f"mutmut-diff: cannot read the managed block in {config}: {exc}", file=sys.stderr)
         return EXIT_USAGE
     code = EXIT_USAGE
+    try:
+        _save_original(config, original)
+    except OSError as exc:
+        print(f"mutmut-diff: cannot save the original selection beside {config}: {exc}", file=sys.stderr)
+        return EXIT_USAGE
     try:
         try:
             write_block(config, body)
@@ -474,7 +507,12 @@ def main(argv: list[str] | None = None) -> int:
     if args.restore:
         try:
             with exclusive(args.config):
-                write_block(args.config, "only_mutate = []\n")
+                # An interrupted run's saved selection is put back; without one the block is emptied.
+                saved = saved_path(args.config)
+                body = saved.read_text(encoding="utf-8") if saved.is_file() else "only_mutate = []\n"
+                write_block(args.config, body)
+                with contextlib.suppress(FileNotFoundError):
+                    saved.unlink()
         except (OSError, UnicodeDecodeError) as exc:
             print(
                 f"mutmut-diff: could not empty the managed block in {args.config}: {exc}",

@@ -678,6 +678,27 @@ class MutmutDiffUnit(unittest.TestCase):
             self.assertIn("could not empty the managed block", err.getvalue())
             self.assertNotIn("Traceback", err.getvalue())
 
+    def test_restore_puts_back_the_saved_selection_and_removes_the_sidecar(self) -> None:
+        """An interrupted run's original selection is restored from its sidecar file."""
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg = self._config(tmp)
+            saved = self.m.saved_path(cfg)
+            original = 'only_mutate = ["src/kept.py"]\n'
+            saved.write_text(original, encoding="utf-8")
+            self.assertEqual(self.m.main(["--restore", "--config", str(cfg)]), 0)
+            self.assertIn(original.strip(), cfg.read_text(encoding="utf-8"))
+            self.assertFalse(saved.exists())
+
+    def test_a_leftover_sidecar_blocks_a_new_run_until_restored(self) -> None:
+        """A second run must not overwrite the only copy of the original selection."""
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg = self._config(tmp)
+            saved = self.m.saved_path(cfg)
+            saved.write_text("only_mutate = []\n", encoding="utf-8")
+            with self.assertRaises(SystemExit) as caught:
+                self.m._save_original(cfg, "only_mutate = []\n")
+            self.assertIn("--restore", str(caught.exception))
+
     def test_write_that_fails_is_exit_2_with_no_traceback_and_no_lock_left(self) -> None:
         """--write: a failed write is a message and exit 2, the config is as it was, and the
         lock file is removed."""
