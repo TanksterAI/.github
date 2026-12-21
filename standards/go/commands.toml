@@ -1,0 +1,25 @@
+# The exact commands every Go repo exposes under these names. CI, the local hooks
+# and test/ read this file; commands.md only explains it. Run each through a POSIX
+# shell from the module root.
+
+[commands]
+# golangci-lint's formatter (gofumpt, settings in .golangci.yml). Exits 1 on a diff.
+fmt = "golangci-lint fmt --diff"
+lint = "golangci-lint run ./..."
+vet = "go vet ./..."
+test = "go test -shuffle=on ./..."
+coverage = "go test -shuffle=on -covermode=atomic -coverprofile=coverage.out ./..."
+# BASE_REF is the branch the change will merge into; only mutants on lines the
+# diff touches run. Exit codes are listed in gremlins' own help.
+mutation-diff = "gremlins unleash --diff \"${BASE_REF:-origin/main}\" ./..."
+# Nightly. Mutation efficacy gates come from .gremlins.yaml.
+mutation = "gremlins unleash ./..."
+# Comment, test-hygiene rules the linters cannot express (ast-grep). AST_GREP_CONFIG
+# names the sgconfig.yml of the Go rules. Unset, it is the sync's copy at
+# .ast-grep/go/ when the repo has one, and this repo's shipped copy otherwise.
+ast = "ast-grep scan --config ${AST_GREP_CONFIG:-$(if [ -f .ast-grep/go/sgconfig.yml ]; then echo .ast-grep/go/sgconfig.yml; else echo standards/lint/ast-grep/go/sgconfig.yml; fi)} ."
+# WARN-level rules (complexity, nesting, length) are in their own config, counted
+# per linter and never allowed to rise (see ../lint/ratchet.py).
+ratchet = "report=$(mktemp \"${TMPDIR:-/tmp}/ratchet-report.XXXXXX\") && golangci-lint run --config .golangci-ratchet.yml --issues-exit-code 0 --output.json.path stdout --output.text.path /dev/null --show-stats=false ./... > \"$report\" && python3 scripts/ratchet.py --format golangci --baseline ratchet-baseline.json < \"$report\"; status=$?; rm -f \"$report\"; exit $status"
+# Layer boundaries, for a repo that has a .go-arch-lint.yml (optional).
+arch = "go-arch-lint check --project-path ."

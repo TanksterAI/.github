@@ -1,0 +1,58 @@
+# Proves the Go lint rules in standards/go fire on their bad samples and stay
+# quiet on the good ones (standards/go/test/lint_rules.py). REQUIRE_ALL=1 makes
+# a tool that fails to install a failure, so a green run means every pinned
+# tool actually ran.
+name: standards-go
+
+on:
+  pull_request:
+    paths:
+      - "standards/go/**"
+      - "standards/lint/**"
+      - ".github/workflows/standards-go.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  lint-rules:
+    name: Go lint rules prove themselves
+    runs-on: ${{ vars.CI_RUNNER || 'ubuntu-latest' }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: "3.12"
+
+      - name: Read the pinned Go toolchain
+        id: go-version
+        run: |
+          v=$(python3 -c "import tomllib; print(tomllib.load(open('standards/go/versions.toml','rb'))['toolchain']['go'])")
+          echo "version=$v" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version: ${{ steps.go-version.outputs.version }}
+          cache: false
+
+      - name: Install the pinned ast-grep
+        run: |
+          v=$(python3 -c "import tomllib; print(tomllib.load(open('standards/go/versions.toml','rb'))['cross-language']['ast-grep'])")
+          python3 -m pip install --quiet "ast-grep-cli==$v"
+          echo "AST_GREP=$(command -v ast-grep)" >> "$GITHUB_ENV"
+
+      - name: Run the lint-rule proofs
+        env:
+          REQUIRE_ALL: "1"
+        run: python3 standards/go/test/lint_rules.py -v
+
+      - name: Run the static checks and the lint-recipe and ratchet tests
+        run: |
+          python3 standards/go/test/static_checks.py
+          python3 standards/lint/test/test_new_language.py -v
+          python3 standards/lint/test/test_ratchet.py -v
