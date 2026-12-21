@@ -32,10 +32,14 @@ def problems(language: Path, root: Path = STANDARDS) -> list[str]:
     """What stops a language from satisfying the recipe; empty when it does."""
     found: list[str] = []
     mapping = tomllib.loads((language / "language.toml").read_text(encoding="utf-8"))
-    ids = [str(step["id"]) for step in steps(root / "lint" / "new-language.toml")]
-    for step_id in ids:
+    recipe = steps(root / "lint" / "new-language.toml")
+    ids = [str(step["id"]) for step in recipe]
+    for step in recipe:
+        step_id = str(step["id"])
         if step_id not in mapping:
-            found.append(f"step {step_id} is not mapped")
+            # A step marked lands_later names files that arrive in their own changes.
+            if not step.get("lands_later", False):
+                found.append(f"step {step_id} is not mapped")
             continue
         value = mapping[step_id]
         if isinstance(value, dict):
@@ -67,6 +71,30 @@ class Recipe(unittest.TestCase):
             "commands-file", "versions-file", "ast-grep-rules", "template-stub", "sync-manifest",
         }  # fmt: skip
         self.assertEqual(sorted(wanted - {str(s["id"]) for s in steps()}), [])
+
+    def test_the_steps_that_land_later_are_the_three_named_ones(self) -> None:
+        later = sorted(str(s["id"]) for s in steps() if s.get("lands_later", False))
+        self.assertEqual(later, ["check-script", "sync-manifest", "template-stub"])
+
+    def test_a_step_that_lands_later_may_be_unmapped(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "standards"
+            shutil.copytree(STANDARDS, root, ignore=shutil.ignore_patterns("lint-cases", "__pycache__", "test"))
+            lang = root / "go"
+            text = (lang / "language.toml").read_text(encoding="utf-8")
+            (lang / "language.toml").write_text(
+                text.replace('template-stub = { na = "lands with the new-repo template change" }\n', ""), encoding="utf-8"
+            )
+            self.assertNotIn("template-stub", " ".join(problems(lang, root)))
+
+    def test_a_step_that_does_not_land_later_must_be_mapped(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "standards"
+            shutil.copytree(STANDARDS, root, ignore=shutil.ignore_patterns("lint-cases", "__pycache__", "test"))
+            lang = root / "go"
+            text = (lang / "language.toml").read_text(encoding="utf-8")
+            (lang / "language.toml").write_text(text.replace('readme = ["README.md"]\n', ""), encoding="utf-8")
+            self.assertIn("step readme is not mapped", problems(lang, root))
 
     def test_there_is_at_least_one_language(self) -> None:
         self.assertTrue(languages())
