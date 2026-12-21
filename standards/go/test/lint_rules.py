@@ -352,6 +352,51 @@ class AstGrepRules(unittest.TestCase):
                     self.assertEqual(ours, theirs, f"{rule} differs from {other}")
 
 
+class AstCommand(unittest.TestCase):
+    """The shipped ast command runs the rules, from this repo's layout and from an adopting repo's."""
+
+    bin: Path
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        need("ast-grep (uv or AST_GREP)", AST_GREP is not None)
+        cls.bin = TMP / "ast-bin"
+        cls.bin.mkdir(parents=True, exist_ok=True)
+        link = cls.bin / "ast-grep"
+        link.unlink(missing_ok=True)
+        link.symlink_to(Path(str(AST_GREP)))
+
+    def staged(self, name: str, layout: str, files: list[Path]) -> Path:
+        """A repo root with the Go rules at layout (the sync's .ast-grep/go, or this repo's path) and the files in src."""
+        d = TMP / name
+        shutil.rmtree(d, ignore_errors=True)
+        shutil.copytree(LINT / "ast-grep" / "go", d / layout)
+        (d / "src").mkdir()
+        for path in files:
+            shutil.copy(path, d / "src" / path.name)
+        return d
+
+    def ast(self, d: Path) -> subprocess.CompletedProcess[str]:
+        path = f"{self.bin}{os.pathsep}{os.environ['PATH']}"
+        return run(["sh", "-c", command("ast")], d, {"PATH": path})
+
+    def check(self, layout: str) -> None:
+        good = sorted((CASES / "ast-grep").glob("good_*.go"))
+        bad = CASES / "ast-grep" / "bad_test-sleep_test.go"
+        self.assertTrue(good, "no good samples to scan")
+        clean = self.ast(self.staged(f"ast-good-{layout.replace('/', '-').strip('.')}", layout, good))
+        self.assertEqual(clean.returncode, 0, clean.stdout + clean.stderr)
+        dirty = self.ast(self.staged(f"ast-bad-{layout.replace('/', '-').strip('.')}", layout, [bad]))
+        self.assertNotEqual(dirty.returncode, 0, dirty.stdout + dirty.stderr)
+        self.assertIn("test-sleep", dirty.stdout + dirty.stderr)
+
+    def test_the_command_finds_the_rules_in_this_repos_layout(self) -> None:
+        self.check("standards/lint/ast-grep/go")
+
+    def test_the_command_finds_the_rules_in_an_adopting_repos_layout(self) -> None:
+        self.check(".ast-grep/go")
+
+
 FIXTURE_MOD = 'module example.com/fixture\n\ngo 1.24\n\nrequire pgregory.net/rapid v{rapid}\n'
 
 
