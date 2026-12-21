@@ -485,7 +485,10 @@ test("append: the real Rust entry appends valid TOML that cargo accepts next to 
   if (!haveTomllib(ctx)) return;
   const py = spawnSync("python3", ["-c", "import sys,tomllib;d=tomllib.loads(sys.stdin.read());print(d['workspace']['lints']['clippy']['unwrap_used'], d['package']['name'], d['lints']['workspace'])"], { input: text, encoding: "utf8" });
   assert.equal(py.stdout.trim(), "deny x True", py.stderr);
-  if (spawnSync("cargo", ["--version"]).status !== 0) return;
+  if (spawnSync("cargo", ["--version"]).status !== 0) {
+    if (process.env.REQUIRE_HEADS) assert.fail("cargo is required to check the appended manifest");
+    return;
+  }
   put(t, "src/lib.rs", "");
   const m = spawnSync("cargo", ["metadata", "--offline", "--no-deps", "--format-version", "1"], { cwd: t, encoding: "utf8" });
   assert.ok(m.status === 0 || /offline|network|index|registry/i.test(m.stderr), m.stderr);

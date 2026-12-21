@@ -201,12 +201,25 @@ export function realStandards() {
 
 const git = (...args) => spawnSync("git", ["-C", REAL_STANDARDS, ...args], { encoding: "buffer" });
 
-/** True when every branch in HEAD_BRANCHES is a ref of this checkout. */
-export const headsReachable = () =>
-  Object.values(HEAD_BRANCHES).every((b) => git("rev-parse", "--verify", "--quiet", `origin/${b}^{commit}`).status === 0);
+/** A source as this checkout has it (its slice is merged), or null. */
+const checkoutFile = (source) => {
+  const at = join(REAL_STANDARDS, source);
+  return existsSync(at) ? readFileSync(at) : null;
+};
 
-/** A file as it is on the branch head that ships it, or null. */
+/**
+ * True when every directory in HEAD_BRANCHES is in this checkout (merged, its branch usually deleted) or
+ * its branch is a ref of this checkout.
+ */
+export const headsReachable = () =>
+  Object.entries(HEAD_BRANCHES).every(
+    ([dir, b]) => existsSync(join(REAL_STANDARDS, dir)) || git("rev-parse", "--verify", "--quiet", `origin/${b}^{commit}`).status === 0,
+  );
+
+/** A file as this checkout has it, else as it is on the branch head that ships it, or null. */
 export function headFile(source) {
+  const here = checkoutFile(source);
+  if (here !== null) return here;
   const branch = HEAD_BRANCHES[source.split("/")[0]];
   if (!branch) return null;
   const r = git("show", `origin/${branch}:standards/${source}`);
@@ -214,9 +227,9 @@ export function headFile(source) {
 }
 
 /**
- * A copy of the standards tree whose standards-root sources are the current branch heads when
- * they are all reachable, and the pinned fixtures otherwise. Returns { dir, from, missing }:
- * `missing` lists sources a reachable head does not have (the test that uses it fails on it).
+ * A copy of the standards tree whose standards-root sources are the real ones (merged, or the current branch
+ * heads) when they are all reachable, and the pinned fixtures otherwise. A merged file always wins over both.
+ * Returns { dir, from, missing }: `missing` lists sources neither has (the test that uses it fails on it).
  */
 export function headsTree() {
   const copy = tmp("std-heads-");
@@ -228,7 +241,7 @@ export function headsTree() {
   // fragment would define the same tables twice). The moment the head has it, the head is used.
   const pending = SPLIT_PAIRS.filter((pair) => reachable && headFile(pair[1]) === null).flat();
   for (const source of [...upstreamSources(), ...REFERENCE_FILES]) {
-    const content = reachable && !pending.includes(source) ? headFile(source) : fixtureFor(source);
+    const content = pending.includes(source) ? fixtureFor(source) : reachable ? headFile(source) : (checkoutFile(source) ?? fixtureFor(source));
     if (content === null) {
       missing.push(source);
       continue;

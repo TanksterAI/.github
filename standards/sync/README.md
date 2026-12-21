@@ -21,7 +21,7 @@ Flags: `--standards <dir>` (default: the `standards/` directory this script live
 `--lang node,python,rust` (default: detected from the repo, precedence in that order),
 `--profile <name>` (the repo type, see Profiles; default: detected),
 `--keep-local` (on `--write`, leave locally edited files alone), `--json` (machine-readable report).
-Exit codes: 0 ok, 1 drift under `--check`, 2 usage or safety error (nothing is written).
+Exit codes: 0 ok, 1 drift under `--check`, 2 usage or safety error (nothing is written) or an unexpected failure.
 
 ## What it manages
 

@@ -27,7 +27,10 @@ const haveCargo = spawnSync("cargo", ["--version"]).status === 0;
 
 /** Proves cargo parses a repo's manifests (no dependencies, so no network). */
 function assertCargoParses(dir, members = []) {
-  if (!haveCargo) return;
+  if (!haveCargo) {
+    if (process.env.REQUIRE_HEADS) assert.fail("cargo is required to check that the composed manifests parse");
+    return;
+  }
   for (const d of [".", ...members]) put(dir, join(d, "src/lib.rs"), "");
   const r = spawnSync("cargo", ["metadata", "--offline", "--no-deps", "--format-version", "1"], { cwd: dir, encoding: "utf8" });
   assert.equal(r.status, 0, r.stderr);
@@ -933,6 +936,45 @@ test("assemble: a node fragment that throws is a plain error, and the output dir
   assert.deepEqual(readdirSync(empty), [], "a directory that was empty is empty again");
   writeFileSync(fragment, 'export const fragment = () => ({ scripts: {} });\n');
   assert.equal(assemble(empty).status, 0, "the retry is not refused as non-empty");
+});
+
+test("assemble: a failure nobody foresaw (broken layout, a copy that cannot be made) still empties the output directory", () => {
+  const assemble = (std, out) => spawnSync(process.execPath, [join(std, "template", "assemble.mjs"), "--lang", "rust", "--out", out], { encoding: "utf8" });
+  const breakLayout = (std) => writeFileSync(join(std, "template", "layout.json"), "{ not json");
+  // The second entry needs a directory where the first one wrote a file.
+  const breakCopy = (std) => put(std, "template/layout.json", JSON.stringify({ files: [
+    { to: "a", from: "common/CONTRIBUTING.md", languages: "all" },
+    { to: "a/b", from: "common/CONTRIBUTING.md", languages: "all" },
+  ] }));
+  for (const breakIt of [breakLayout, breakCopy]) {
+    const std = cloneStd();
+    breakIt(std);
+    const fresh = join(tmp("std-asm-"), "out");
+    const r = assemble(std, fresh);
+    assert.equal(r.status, 2, r.stderr);
+    assert.match(r.stderr, /^assemble: /);
+    assert.doesNotMatch(r.stderr, /\n\s+at /, "no raw stack trace");
+    assert.ok(!existsSync(fresh), "a directory the assembler made is removed");
+    const empty = tmp("std-asm-empty-");
+    assert.equal(assemble(std, empty).status, 2);
+    assert.deepEqual(readdirSync(empty), [], "a directory that was empty is empty again");
+  }
+});
+
+test("assemble: an --out that is a file is a plain error and the file is left alone", () => {
+  const file = put(tmp("std-asm-"), "taken", "mine\n");
+  const r = spawnSync(process.execPath, [join(REAL_STANDARDS, "template", "assemble.mjs"), "--lang", "rust", "--out", file], { encoding: "utf8" });
+  assert.equal(r.status, 2, r.stderr);
+  assert.match(r.stderr, /^assemble: /);
+  assert.equal(readFileSync(file, "utf8"), "mine\n");
+});
+
+test("an unexpected failure exits 2, never the 1 that means drift", () => {
+  const t = makeTarget("node");
+  mkdirSync(join(t, ".editorconfig"));
+  const r = run(["--target", t, "--standards", cloneStd(), "--check"]);
+  assert.equal(r.code, 2, r.stdout + r.stderr);
+  assert.match(r.stderr, /^sync: /);
 });
 
 test("test helpers: the standards copy leaves out only this checkout's own sync/test, not any path that contains it", () => {

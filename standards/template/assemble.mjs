@@ -53,47 +53,50 @@ const profile = requested ?? known[0] ?? null;
 const fragmentScript = join(standards, "typescript", "package-fragment.mjs");
 if (lang === "node" && !existsSync(fragmentScript)) fail("standards/typescript/package-fragment.mjs is missing from the standards checkout; it ships with the TypeScript baseline. Nothing was written.");
 const outDir = resolve(out);
-if (existsSync(outDir) && readdirSync(outDir).length > 0) fail(`${outDir} is not empty`);
-const outExisted = existsSync(outDir);
-mkdirSync(outDir, { recursive: true });
-const outReal = realpathSync(outDir);
-cleanup = () => {
-  if (outExisted) for (const name of readdirSync(outReal)) rmSync(join(outReal, name), { recursive: true, force: true });
-  else rmSync(outReal, { recursive: true, force: true });
-};
-
-const layout = JSON.parse(readFileSync(join(here, "layout.json"), "utf8"));
-for (const f of layout.files) {
-  if (f.languages !== "all" && !f.languages.includes(lang)) continue;
-  const to = resolve(outReal, f.to);
-  let from;
-  if (f.root === undefined) from = resolve(here, f.from);
-  else {
-    try {
-      from = standardsSource(standards, f.root, f.from, `layout entry ${f.to}`);
-    } catch (e) {
-      fail(e.message);
-    }
-    if (lstatSync(from, { throwIfNoEntry: false })?.isFile() !== true) fail(`layout entry ${f.to}: ${f.from} is missing from the standards checkout or is not a regular file`);
-  }
-  if (!to.startsWith(outReal + sep) || !(f.root === undefined ? from.startsWith(here + sep) : true)) fail(`bad layout entry ${f.to}`);
-  mkdirSync(dirname(to), { recursive: true });
-  copyFileSync(from, to);
-}
-
-// A Node repo's package.json is the baseline's own fragment for the repo type: its scripts and exact-pinned
-// dev dependencies are written in the TypeScript standards and only read here.
-if (lang === "node") {
-  try {
-    const { fragment } = await import(pathToFileURL(fragmentScript).href);
-    writeFileSync(join(outReal, "package.json"), `${JSON.stringify({ private: true, type: "module", ...fragment(profile) }, null, 2)}\n`);
-  } catch (e) {
-    fail(`standards/typescript/package-fragment.mjs could not build the package.json for profile ${JSON.stringify(profile)}: ${e.message}`);
-  }
-}
-
+// Everything from here on runs inside one try: any failure, not only the ones foreseen below, becomes a plain
+// message and empties what was written.
+let outReal;
 let changed;
 try {
+  if (existsSync(outDir) && readdirSync(outDir).length > 0) fail(`${outDir} is not empty`);
+  const outExisted = existsSync(outDir);
+  mkdirSync(outDir, { recursive: true });
+  outReal = realpathSync(outDir);
+  cleanup = () => {
+    if (outExisted) for (const name of readdirSync(outReal)) rmSync(join(outReal, name), { recursive: true, force: true });
+    else rmSync(outReal, { recursive: true, force: true });
+  };
+
+  const layout = JSON.parse(readFileSync(join(here, "layout.json"), "utf8"));
+  for (const f of layout.files) {
+    if (f.languages !== "all" && !f.languages.includes(lang)) continue;
+    const to = resolve(outReal, f.to);
+    let from;
+    if (f.root === undefined) from = resolve(here, f.from);
+    else {
+      try {
+        from = standardsSource(standards, f.root, f.from, `layout entry ${f.to}`);
+      } catch (e) {
+        fail(e.message);
+      }
+      if (lstatSync(from, { throwIfNoEntry: false })?.isFile() !== true) fail(`layout entry ${f.to}: ${f.from} is missing from the standards checkout or is not a regular file`);
+    }
+    if (!to.startsWith(outReal + sep) || !(f.root === undefined ? from.startsWith(here + sep) : true)) fail(`bad layout entry ${f.to}`);
+    mkdirSync(dirname(to), { recursive: true });
+    copyFileSync(from, to);
+  }
+
+  // A Node repo's package.json is the baseline's own fragment for the repo type: its scripts and exact-pinned
+  // dev dependencies are written in the TypeScript standards and only read here.
+  if (lang === "node") {
+    try {
+      const { fragment } = await import(pathToFileURL(fragmentScript).href);
+      writeFileSync(join(outReal, "package.json"), `${JSON.stringify({ private: true, type: "module", ...fragment(profile) }, null, 2)}\n`);
+    } catch (e) {
+      fail(`standards/typescript/package-fragment.mjs could not build the package.json for profile ${JSON.stringify(profile)}: ${e.message}`);
+    }
+  }
+
   changed = apply(plan({ standardsDir: standards, targetDir: outReal, langs: [lang], profile }));
 } catch (e) {
   fail(e.message);

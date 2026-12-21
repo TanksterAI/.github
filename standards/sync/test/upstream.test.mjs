@@ -1,7 +1,7 @@
 // The standards files that live outside template/ (check script, schema, lefthook file, limits),
 // the single owner of every managed path, the seed against the schema, and no config in markdown.
 import assert from "node:assert/strict";
-import { readdirSync, readFileSync, lstatSync } from "node:fs";
+import { readdirSync, readFileSync, lstatSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { FIXTURES, REAL_STANDARDS, exists, makeStandards, makeTarget, put, read, realStandards, rewriteManifest, run, snapshot, upstreamEntries, upstreamMissing } from "./helpers.mjs";
@@ -58,7 +58,7 @@ test("a managed source missing from the standards checkout fails loudly, names t
   const std = withUpstream();
   rewriteManifest(std, () => {});
   put(std, "check/check.mjs", "x");
-  spawnRm(join(std, "check", "check.mjs"));
+  rmSync(join(std, "check", "check.mjs"));
   const before = snapshot(tgt);
   for (const flags of [[], ["--check"], ["--write"]]) {
     const r = run(["--standards", std, "--target", tgt, ...flags]);
@@ -194,11 +194,11 @@ const walkMd = (dir, out = []) => {
   }
   return out;
 };
-// Other Apps and workflows, whose values live in no config file here yet.
-const UNMANAGED_DOCS = ["docs/github-app-migration.md", "docs/runtime-gate.md"];
+// The documents of the sync and the template, which describe these files and so must point at them.
+const OWN_DOCS = ["standards/sync/", "standards/template/", "docs/standards-github-app.md"];
 const markdown = () => [...walkMd(join(ROOT, "standards")), ...walkMd(join(ROOT, "docs"))]
   .map((p) => ({ rel: p.slice(ROOT.length + 1), text: readFileSync(p, "utf8") }))
-  .filter((f) => !UNMANAGED_DOCS.includes(f.rel));
+  .filter((f) => OWN_DOCS.some((own) => (own.endsWith("/") ? f.rel.startsWith(own) : f.rel === own)));
 
 test("the App permissions are in one config file, with a reason for each", () => {
   const cfg = json(REAL_STANDARDS, "sync/app-permissions.json");
@@ -209,14 +209,16 @@ test("the App permissions are in one config file, with a reason for each", () =>
   assert.equal(cfg.webhook_active, false);
 });
 
-test("no markdown under standards/ or docs/ repeats a value from the manifest, the layout or the App permissions", () => {
+test("no markdown of the sync or the template repeats a value from the manifest, the layout or the App permissions", () => {
   const cfg = json(REAL_STANDARDS, "sync/app-permissions.json");
   const entries = [
     ...MANIFEST.files.map((f) => [f.path, f.source].filter(Boolean)),
     ...LAYOUT.files.map((f) => [f.to, f.from]),
   ];
   const problems = [];
-  for (const { rel, text } of markdown()) {
+  const docs = markdown();
+  for (const must of ["standards/sync/README.md", "standards/template/README.md", "docs/standards-github-app.md"]) assert.ok(docs.some((d) => d.rel === must), `${must} is checked`);
+  for (const { rel, text } of docs) {
     text.split("\n").forEach((line, i) => {
       const at = `${rel}:${i + 1}`;
       // file lists: two different files from the config on one line
@@ -252,7 +254,4 @@ test("the real tree works end to end with the stand-ins where the sources are no
   assert.ok(exists(tgt, "lefthook.yml"));
 });
 
-import { rmSync } from "node:fs";
-function spawnRm(p) {
-  rmSync(p);
-}
+

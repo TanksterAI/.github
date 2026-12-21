@@ -10,7 +10,7 @@
 //   --check    print the plan, write nothing, exit 1 if anything has drifted
 //   --write    write the files and .github/standards.lock
 //
-// Exit codes: 0 ok, 1 drift (--check only), 2 usage or safety error.
+// Exit codes: 0 ok, 1 drift (--check only), 2 usage or safety error, or any unexpected failure.
 //
 // Hard rules, enforced in code and by tests:
 //   * It only ever touches the paths in ALLOWED_PATHS. The manifest may pick from
@@ -1156,9 +1156,8 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
   try {
     process.exitCode = main(process.argv.slice(2));
   } catch (e) {
-    if (e instanceof UsageError) {
-      process.stderr.write(`sync: ${e.message}\n`);
-      process.exitCode = 2;
-    } else throw e;
+    // Exit 1 means drift and nothing else: an unexpected failure must not be read as a finished check.
+    process.stderr.write(`sync: ${e instanceof UsageError ? e.message : e.stack ?? e}\n`);
+    process.exitCode = 2;
   }
 }
