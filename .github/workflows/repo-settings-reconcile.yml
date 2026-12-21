@@ -37,6 +37,22 @@
 # forty settings pages. Only the required-approvals number is managed; every
 # other rule is read and written back unchanged, and every write is read back.
 # Logic and tests: scripts/reconcile-rulesets.sh, test/reconcile-rulesets/.
+#
+# ONE REPOSITORY (input `repo`). A hand-run naming a repository, or a call from
+# repo-settings-hook when a repository is created, reconciles only that one;
+# prune never runs. A run called from another repository, or started (or
+# re-run) by a bot, must name one. A called run follows its inputs whatever
+# the caller's event, and always reads settings.yml from main. Known limits,
+# accepted: the settings and rulesets jobs look the name up separately, so a
+# rename and reuse of the name between the two (org admin only) could split
+# them; a called run does not share the sweep's concurrency group, so the two
+# can overlap (the next apply restores managed values); and a caller pinned to
+# this commit keeps passing --repo after a rollback of this repository, so a
+# rollback past this change needs the caller's pin moved first. Also: a re-run
+# of an old schedule or push run keeps that event, so the bot check (dispatch
+# only) does not apply to it, and it applies that run's own settings.yml; it
+# needs Actions: write on this repository, which the receiver lacks. The
+# one-repo concurrency key is case-sensitive (writes are idempotent).
 name: repo-settings-reconcile
 
 on:
@@ -53,16 +69,49 @@ on:
     # a setting in the UI. Both are organisation-level webhook events, and
     # GitHub Actions can only be triggered by events in its OWN repository --
     # so catching them needs an org webhook plus a receiver firing
-    # repository_dispatch, not a trigger. Until that exists, the clock is the
-    # fallback. Nightly cost three VMs a night for drift that is rare (a new
+    # a workflow run, not a trigger. That receiver is the repo-settings-hook
+    # Worker (see workflow_dispatch below); the clock stays as the
+    # fallback for anything it misses (a UI edit, the receiver down). Nightly cost three VMs a night for drift that is rare (a new
     # repository, a setting changed in the UI); run it by hand after either,
     # or wait for Monday.
     #
     # Observed jitter on this cron has been up to six hours. Do not read
     # "0 4" as a promise, and do not bother staggering these by minutes.
     - cron: "0 4 * * 1"
+  # A REPOSITORY EVENT, for one repository (added 2026-12-19). GitHub cannot
+  # trigger Actions on an org-level event, so the org webhook's receiver (the
+  # repo-settings-hook Worker, TanksterAI/repo-settings-hook) starts that
+  # repository's own trigger workflow, which calls this one (workflow_call)
+  # with `repo` set, pinned by commit.
+  #
+  # The receiver's GitHub App is installed on repo-settings-hook only, with
+  # Actions: write, so a stolen key reaches that small repository's runs and
+  # never this one's (its old branches, the v1 tag mover, its other workflows).
+  # A run hosted outside this repository (a call) must name one repository and
+  # never prunes, whatever its inputs say; so must any run a bot dispatches.
+  workflow_call:
+    inputs:
+      repo:
+        description: One repository of the org (its name, not owner/name). Required for a call.
+        type: string
+        required: true
+      dry-run:
+        type: boolean
+        default: false
+      rulesets:
+        type: string
+        default: apply
+    secrets:
+      ORG_ADMIN_TOKEN:
+        required: true
   workflow_dispatch:
     inputs:
+      repo:
+        description: >-
+          One repository of the org (its name, not owner/name). Empty means
+          every non-archived repository. With a name, prune does not run.
+        type: string
+        default: ""
       dry-run:
         description: Report the diff without writing anything.
         type: boolean
@@ -94,7 +143,7 @@ jobs:
     runs-on: ${{ vars.CI_RUNNER || 'ubuntu-latest' }}
     timeout-minutes: 20
     # REQUIRED, and its absence was a live defect. `permissions: {}` above sets
-    # every scope to none, so actions/checkout could not read this PRIVATE
+    # every scope to none, so actions/checkout could not read this repository (PRIVATE then)
     # repository and failed with "Repository not found" -- GitHub returns 404
     # rather than 403 for an unauthorised private repo, which reads like the
     # repo is missing rather than like a permissions bug. The only scheduled
@@ -103,7 +152,16 @@ jobs:
     permissions:
       contents: read
     steps:
-      - uses: actions/checkout@v7.0.1
+      # This repository's settings.yml and scripts, also when another repository
+      # calls it (a call's checkout would otherwise fetch the caller). A call reads
+      # main: the policy as merged. Public, so the caller's token can read it.
+      # So a caller's pin fixes this file (its guards) only; settings.yml and the
+      # scripts come from main, which is reviewed like this file.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ github.repository_owner }}/.github
+          ref: ${{ github.repository == format('{0}/.github', github.repository_owner) && github.sha || 'main' }}
+          persist-credentials: false
 
       - name: Reconcile
         env:
@@ -112,8 +170,13 @@ jobs:
           # Scheduled runs apply. A push to settings.yml applies, because
           # editing the policy and merging it IS the decision. Only a hand-run
           # defaults to reporting, so nobody discovers the blast radius by
-          # causing it.
-          DRY_RUN: ${{ (github.event_name == 'schedule' || github.event_name == 'push') && 'false' || inputs.dry-run }}
+          # causing it. Those event rules hold only for runs in this repository:
+          # a run called from another repository inherits that caller's event,
+          # so it follows its inputs, whatever the event.
+          DRY_RUN: ${{ github.repository == format('{0}/.github', github.repository_owner) && (github.event_name == 'schedule' || github.event_name == 'push') && 'false' || inputs.dry-run }}
+          # One repository (a repository event, or a hand-run naming one), or empty for all.
+          ONE_REPO: ${{ inputs.repo }}
+          HOOK_LOGIN: ${{ vars.REPO_SETTINGS_HOOK_LOGIN || 'tankster-repo-settings-hook[bot]' }}
         run: |
           set -euo pipefail
 
@@ -141,9 +204,31 @@ jobs:
           echo "dependabot alerts: ${WANT_ALERTS} | security updates: ${WANT_FIXES}"
           echo
 
-          repos=$(gh api --paginate "orgs/${ORG}/repos?type=all&per_page=100" \
-            --jq '.[] | select(.archived == false) | .full_name')
+          if [ -z "${ONE_REPO}" ] && { [ "${GITHUB_REPOSITORY}" != "${ORG}/.github" ] || { [ "${GITHUB_EVENT_NAME}" = workflow_dispatch ] && { [[ "${GITHUB_TRIGGERING_ACTOR}" == *'[bot]' ]] || [[ "${GITHUB_ACTOR}" == *'[bot]' ]]; }; }; }; then
+            echo "::error::a run called from another repository, or started by a bot (the repository-event receiver, ${HOOK_LOGIN}), must name one repository"
+            exit 1
+          fi
+          if [ -n "${ONE_REPO}" ]; then
+            # A name only: GitHub's own characters, no owner, no path. It can
+            # come from a webhook receiver, so it is checked here too.
+            case "${ONE_REPO}" in
+              */*|.|..|*[!A-Za-z0-9._-]*) echo "::error::not a repository name: '${ONE_REPO}'"; exit 1 ;;
+            esac
+            # The owner is checked too: GitHub follows a renamed or transferred
+            # repository's redirect, so a stale name could otherwise land on a
+            # repository outside the org.
+            # and so is the name: a renamed repository redirects to its new name in
+            # the same org, which is not the repository the event named.
+            repos=$(gh api "repos/${ORG}/${ONE_REPO}" --jq 'select(.archived == false and ((.full_name | ascii_downcase) == ((env.ORG + "/" + env.ONE_REPO) | ascii_downcase))) | .full_name')
+          else
+            repos=$(gh api --paginate "orgs/${ORG}/repos?type=all&per_page=100" \
+              --jq '.[] | select(.archived == false) | .full_name')
+          fi
 
+          if [ -z "${repos}" ] && [ -n "${ONE_REPO}" ]; then
+            echo "::error::${ORG}/${ONE_REPO} is archived, missing, or no longer owned by ${ORG}: nothing to reconcile"
+            exit 1
+          fi
           if [ -z "${repos}" ]; then
             echo "::error::No repositories returned. Either the org is empty or the"
             echo "::error::token cannot see it. Refusing to report success over an"
@@ -267,9 +352,15 @@ jobs:
   # anything the reconcile changes.
   prune:
     name: Prune merged branches
+    # Never for one repository: a repository event is about settings, and a
+    # deleted branch is not undone by rerunning anything.
+    # Any bot is held, not one login: a name that does not match (an App named
+    # differently, a mistyped variable) must not lift the restriction.
+    # And only in this repository: a call from another repository never prunes.
+    if: github.repository == format('{0}/.github', github.repository_owner) && inputs.repo == '' && (github.event_name != 'workflow_dispatch' || (!endsWith(github.triggering_actor, '[bot]') && !endsWith(github.actor, '[bot]')))
     runs-on: ${{ vars.CI_RUNNER || 'ubuntu-latest' }}
     timeout-minutes: 30
-    # Checkout of this private repository only; every API call uses
+    # Checkout of this repository (public) only; every API call uses
     # ORG_ADMIN_TOKEN, never GITHUB_TOKEN.
     permissions:
       contents: read
@@ -281,6 +372,8 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          repository: ${{ github.repository_owner }}/.github
+          ref: ${{ github.repository == format('{0}/.github', github.repository_owner) && github.sha || 'main' }}
           persist-credentials: false
 
       - name: Decide mode
@@ -338,16 +431,22 @@ jobs:
     name: Reconcile review-gate rulesets
     runs-on: ${{ vars.CI_RUNNER || 'ubuntu-latest' }}
     timeout-minutes: 20
-    # Checkout of this private repository only; every API call uses
+    # Checkout of this repository (public) only; every API call uses
     # ORG_ADMIN_TOKEN (Administration: write), never GITHUB_TOKEN.
     permissions:
       contents: read
+    # One group per scope: GitHub keeps only one pending run per group and
+    # cancels the rest, so a burst of repository events in one group would
+    # drop rulesets runs. The ruleset writes are idempotent, so a one-repo run
+    # overlapping the full one is harmless.
     concurrency:
-      group: rulesets-${{ github.repository }}
+      group: rulesets-${{ github.repository }}-${{ inputs.repo && format('repo-{0}', inputs.repo) || 'org' }}
       cancel-in-progress: false
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          repository: ${{ github.repository_owner }}/.github
+          ref: ${{ github.repository == format('{0}/.github', github.repository_owner) && github.sha || 'main' }}
           persist-credentials: false
 
       - name: Decide mode
@@ -355,12 +454,19 @@ jobs:
         env:
           EVENT: ${{ github.event_name }}
           REQUESTED: ${{ inputs.rulesets }}
+          HOSTED: ${{ github.repository == format('{0}/.github', github.repository_owner) }}
+          CALL_DRY_RUN: ${{ inputs.dry-run }}
         run: |
           set -euo pipefail
           # Schedule and push apply: editing settings.yml IS the decision, the
           # same rule as the reconcile job. A hand-run follows its input,
-          # which defaults to dry-run.
-          if [ "${EVENT}" = "workflow_dispatch" ]; then
+          # which defaults to dry-run. A run called from another repository
+          # inherits the caller's event, so it always follows its input.
+          # A called run that asked for dry-run gets it here too, whatever
+          # `rulesets` says (its call default is apply).
+          if [ "${HOSTED}" != "true" ] && [ "${CALL_DRY_RUN}" = "true" ]; then
+            mode=dry-run
+          elif [ "${EVENT}" = "workflow_dispatch" ] || [ "${HOSTED}" != "true" ]; then
             case "${REQUESTED}" in
               apply) mode=apply ;;
               dry-run|"") mode=dry-run ;;
@@ -377,6 +483,8 @@ jobs:
           GH_TOKEN: ${{ secrets.ORG_ADMIN_TOKEN }}
           ORG: ${{ github.repository_owner }}
           MODE: ${{ steps.mode.outputs.mode }}
+          ONE_REPO: ${{ inputs.repo }}
+          HOOK_LOGIN: ${{ vars.REPO_SETTINGS_HOOK_LOGIN || 'tankster-repo-settings-hook[bot]' }}
         run: |
           set -euo pipefail
           if [ -z "${GH_TOKEN}" ]; then
@@ -385,4 +493,8 @@ jobs:
             exit 1
           fi
           command -v yq >/dev/null || { echo "::error::yq not found on runner"; exit 1; }
-          bash scripts/reconcile-rulesets.sh --org "${ORG}" --mode "${MODE}" --policy settings.yml
+          if [ -z "${ONE_REPO}" ] && { [ "${GITHUB_REPOSITORY}" != "${ORG}/.github" ] || { [ "${GITHUB_EVENT_NAME}" = workflow_dispatch ] && { [[ "${GITHUB_TRIGGERING_ACTOR}" == *'[bot]' ]] || [[ "${GITHUB_ACTOR}" == *'[bot]' ]]; }; }; }; then
+            echo "::error::a run called from another repository, or started by a bot (the repository-event receiver, ${HOOK_LOGIN}), must name one repository"
+            exit 1
+          fi
+          bash scripts/reconcile-rulesets.sh --org "${ORG}" ${ONE_REPO:+--repo "${ONE_REPO}"} --mode "${MODE}" --policy settings.yml
