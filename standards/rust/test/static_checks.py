@@ -82,11 +82,13 @@ for name, holds in checks.items():
 check("commands.toml lint denies warnings", "-D warnings" in COMMANDS["lint"])
 check("commands.toml deps names the three checks (never a bare check)", COMMANDS["deps"].endswith("licenses bans sources"))
 check("commands.toml mutation-diff writes its diff outside the repository", "mktemp" in COMMANDS["mutation-diff"] and "mutants.diff >" not in COMMANDS["mutation-diff"].replace('"$d/mutants.diff"', ""))
-check("commands.toml mutation-diff covers uncommitted work (diffs the working tree)", "--" in COMMANDS["mutation-diff"] and "...HEAD" not in COMMANDS["mutation-diff"])
+check("commands.toml mutation-diff covers uncommitted work (diffs the working tree)", '"$base" --' in COMMANDS["mutation-diff"] and "..HEAD" not in COMMANDS["mutation-diff"])
 check("toolchain channel is an exact version", re.fullmatch(r"\d+\.\d+\.\d+", TOOLCHAIN["channel"]) is not None)
 check("toolchain has the components the commands need", {"rustfmt", "clippy", "llvm-tools-preview"} <= set(TOOLCHAIN["components"]))
 for tool, version in VERSIONS["tools"].items():
     check(f"versions.toml pins {tool} exactly", re.fullmatch(r"\d+\.\d+\.\d+", version) is not None)
+for crate, version in VERSIONS["dev-dependencies"].items():
+    check(f"versions.toml pins {crate} exactly", re.fullmatch(r"\d+\.\d+\.\d+", version) is not None)
 
 # ---- Config is stated once: no text file repeats a value a config file holds.
 def scalars(prefix, node):
@@ -168,8 +170,15 @@ for path in files:
 example = (ROOT / "proptest_example.rs").read_text()
 check("proptest_example.rs uses the proptest! macro", "proptest!" in example)
 
+# Ticket ids: a tracker-key shape is refused unless it is exactly one of the
+# standard identifiers these files name. No prefix or digit range stands in for
+# a standard, so a key that shares a standard's letters is still caught. The
+# licence identifiers come from deny.toml, where they are config.
+STANDARD_IDS = ["UTF-8", "SHA-256", "MPL-2.0", *deny["licenses"]["allow"]]
+allowed = re.compile(r"(?<![\w-])(?:" + "|".join(map(re.escape, sorted(STANDARD_IDS, key=len, reverse=True))) + r")(?![\w]|\.\d)")
+TICKET = re.compile(r"\b[A-Z][0-9A-Z]{1,9}" + "-" + r"[A-Z]?\d+\b")
 for path in files:
-    text = path.read_text()
-    check(f"{path.relative_to(ROOT)} has no ticket IDs", not re.search(r"\b[A-Z]{2,6}-\d{1,5}\b", re.sub(r"\b(BSD-\d|MPL-\d|UTF-8|SHA-256)", "", text)), "ticket-like id")
+    found_ids = TICKET.findall(allowed.sub(" ", path.read_text()))
+    check(f"{path.relative_to(ROOT)} has no ticket IDs", not found_ids, ", ".join(found_ids))
 
 sys.exit(1 if failures else 0)

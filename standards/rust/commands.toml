@@ -19,7 +19,7 @@ coverage = "cargo llvm-cov nextest ${CARGO_SCOPE---workspace --all-features} --l
 # BASE_REF is the branch the change will merge into. The diff runs from the
 # merge base to the working tree, so uncommitted edits count, and it is written
 # to a temporary directory, never into the repository.
-mutation-diff = "d=\"$(mktemp -d)\" && trap 'rm -rf \"$d\"' EXIT && git diff --no-ext-diff --no-color \"$(git merge-base \"$(git rev-parse --verify --end-of-options \"${BASE_REF:-origin/main}\")\" HEAD)\" -- > \"$d/mutants.diff\" && cargo mutants --in-diff \"$d/mutants.diff\" --no-shuffle -j 2"
+mutation-diff = "d=\"$(mktemp -d)\" && trap 'rm -rf \"$d\"' EXIT && ref=\"$(git rev-parse --verify --end-of-options \"${BASE_REF:-origin/main}^{commit}\")\" && base=\"$(git merge-base \"$ref\" HEAD)\" && git diff --no-ext-diff --no-color \"$base\" -- > \"$d/mutants.diff\" && cargo mutants --in-diff \"$d/mutants.diff\" --no-shuffle -j 2"
 # Nightly only. Same denominator and arguments in every shard; SHARD is K/N.
 mutation-shard = "cargo mutants --shard \"${SHARD:?set SHARD to K/N}\" --no-shuffle -j 2"
 # Always the three named checks: advisories are osv-scanner's job.

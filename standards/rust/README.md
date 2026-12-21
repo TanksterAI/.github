@@ -18,9 +18,8 @@ whatever toolchain the caller selects, so [`rust-ci.yml`](../../.github/workflow
 `toolchain` input would become a silent no-op and CI would test something other
 than what its caller asked for. The pin is read from `versions.toml` and passed
 to that input instead; a crate with an older `rust-version` (its MSRV) gets a
-second CI job that passes its MSRV there. Locally, `rustup` installs the pinned
-toolchain on demand when `RUSTUP_TOOLCHAIN` names it; the hooks and test do
-exactly that.
+second CI job that passes its MSRV there. Locally, install it with `rustup` and name
+it in `RUSTUP_TOOLCHAIN`; the test does exactly that.
 
 Tools: the Rust toolchain (rustc, cargo, clippy, rustfmt), cargo-nextest,
 proptest, cargo-llvm-cov, cargo-mutants and cargo-deny (without its advisories
@@ -93,8 +92,10 @@ nextest runs the unit tests and the proptest example and writes JUnit; the deps
 command passes on a private crate with no licence field and refuses a wildcard
 dependency and a copyleft licence; the coverage command writes `lcov.info`;
 the mutation commands list, shard and diff correctly, including uncommitted
-edits, and leave nothing in the repository. Every command is read from
-`commands.toml`, never restated. The fixture needs network access to crates.io
+edits, and leave nothing in the repository. The commands are read from
+`commands.toml`, never restated. CI
+([`standards-rust.yml`](../../.github/workflows/standards-rust.yml)) runs it
+with every tool required. The fixture needs network access to crates.io
 for its one dependency, and the pinned toolchain comes from
 static.rust-lang.org through `rustup` on first run.
 
