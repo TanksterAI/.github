@@ -452,7 +452,10 @@ class Mutation(unittest.TestCase):
         (d / "clamp" / "mocks").mkdir()
         (d / "clamp" / "mocks" / "a.go").write_text("package mocks\n\n// A is a.\nfunc A() int { return 1 + 2 }\n", encoding="utf-8")
         result = sh(command("mutation").replace("unleash", "unleash --dry-run"), d)
-        self.assertNotIn("mocks", result.stdout)
+        output = result.stdout + result.stderr
+        self.assertEqual(result.returncode, 0, output)
+        self.assertIn("clamp.go", output, "the dry run must name a mutated file, or the exclusion check proves nothing")
+        self.assertNotIn("mocks", output)
 
 
 class LayerBoundaries(unittest.TestCase):
