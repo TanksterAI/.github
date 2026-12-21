@@ -118,7 +118,7 @@ function fromGit(ref, path) {
 }
 function realOrFixture(treePath, ref, gitPath, fixture) {
   const tree = join(REPO_ROOT, treePath);
-  const real = existsSync(tree) ? readFileSync(tree, 'utf8') : fromGit(ref, gitPath);
+  const real = existsSync(tree) ? readFileSync(tree, 'utf8') : ref && fromGit(ref, gitPath);
   return { real, text: real ?? readFileSync(join(HERE, 'fixtures', fixture), 'utf8') };
 }
 export const realLimits = () => realOrFixture('standards/pr-policy/limits.json', 'standards/trunk-xp', 'standards/pr-policy/limits.json', 'limits.json');
@@ -144,10 +144,13 @@ export function fixtureCovers(fixture, real, parse) {
 }
 export const realSeed = () => realOrFixture('standards/template/common/quality.json', 'standards/sync-and-template', 'standards/template/common/quality.json', 'seed-quality.json');
 
-const realLang = (lang, branch) => ({
-  commands: realOrFixture(`standards/${lang}/commands.toml`, branch, `standards/${lang}/commands.toml`, `${lang}-commands.toml`),
-  versions: realOrFixture(`standards/${lang}/versions.toml`, branch, `standards/${lang}/versions.toml`, `${lang}-versions.toml`),
+// A language's files are read from the tree alone, never from a sibling branch: an unmerged branch moves under
+// this one, and a push to it would turn an untouched head red. Until its slice merges, the tests run on the
+// fixtures; from the merge on, the drift tests hold the fixtures to the merged files.
+const realLang = (lang) => ({
+  commands: realOrFixture(`standards/${lang}/commands.toml`, null, null, `${lang}-commands.toml`),
+  versions: realOrFixture(`standards/${lang}/versions.toml`, null, null, `${lang}-versions.toml`),
 });
-export const realRust = () => realLang('rust', 'standards/lint-rust');
-export const realPython = () => realLang('python', 'standards/lint-python');
-export const realGo = () => realLang('go', 'standards/go');
+export const realRust = () => realLang('rust');
+export const realPython = () => realLang('python');
+export const realGo = () => realLang('go');

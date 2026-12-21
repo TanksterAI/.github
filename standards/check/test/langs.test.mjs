@@ -222,11 +222,15 @@ test('an unreadable base with strict_missing in the head file fails the run', ()
 });
 
 test('the fixtures carry every value of the real files', (t) => {
+  const unmerged = [];
   for (const [r, f] of [[realPython(), 'python'], [realGo(), 'go'], [realRust(), 'rust']]) {
     for (const k of ['commands', 'versions']) {
       const { real } = r[k];
-      if (real === null) return unreachable(t, `${f} ${k}`);
-      assert.equal(fixtureCovers(readFileSync(join(import.meta.dirname, 'fixtures', `${f}-${k}.toml`), 'utf8'), real, parseTomlStrings), null, `${f}-${k}.toml drifted from its branch`);
+      // Go is merged, so its files must be here; a language still on its own branch is compared once it merges.
+      if (real === null && f === 'go') return unreachable(t, `${f} ${k}`);
+      if (real === null) { unmerged.push(`${f} ${k}`); continue; }
+      assert.equal(fixtureCovers(readFileSync(join(import.meta.dirname, 'fixtures', `${f}-${k}.toml`), 'utf8'), real, parseTomlStrings), null, `${f}-${k}.toml drifted from the merged file`);
     }
   }
+  if (unmerged.length) t.skip(`not in this tree yet: ${unmerged.join(', ')}`);
 });
