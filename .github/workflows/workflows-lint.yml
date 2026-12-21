@@ -681,13 +681,24 @@ jobs:
                       if not ref or len(parts) < 2:
                           return None, "not owner/repo[/path]@ref"
                       owner, repo, sub = parts[0], parts[1], "/".join(parts[2:])
-                      text = reason = None
-                      for name in ("action.yml", "action.yaml"):
-                          text, reason = self._get(owner, repo, (sub + "/" + name) if sub else name, ref)
-                          if text is not None or reason != "not found":
-                              break
-                      if text is None:
-                          return None, reason
+                      # The API reads a short name as a branch even when a tag has
+                      # it too, so ask for each by its full name. A full SHA is exact.
+                      exact = re.fullmatch(r"[0-9a-f]{40}", ref) or ref.startswith("refs/")
+                      found = []
+                      for full in [ref] if exact else ["refs/tags/" + ref, "refs/heads/" + ref]:
+                          for name in ("action.yml", "action.yaml"):
+                              text, reason = self._get(owner, repo, (sub + "/" + name) if sub else name, full)
+                              if text is not None or reason != "not found":
+                                  break
+                          if text is not None:
+                              found.append(text)
+                          elif reason != "not found" and not found:
+                              return None, reason
+                      if not found:
+                          return None, "not found"
+                      if found[0] != found[-1]:
+                          return None, "{} is both a tag and a branch, and they differ: pin a full SHA".format(ref)
+                      text = found[0]
                   try:
                       data = load_yaml(text)
                   except LoadError as err:

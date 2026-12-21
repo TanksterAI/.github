@@ -1,7 +1,7 @@
 # Moves a major-version tag (v1) to a commit on main, so every repository
 # pinned to @v1 picks up the change.
 #
-# The same thing by hand is `git tag -f v1 && git push -f origin v1` (see
+# By hand: `git tag -f v1 && git push -f origin refs/tags/v1` (see
 # "Changing a workflow" in the README). This exists so it can be done without
 # a local clone, and so the move is recorded in the Actions log with the old
 # and new commit side by side.
@@ -15,7 +15,9 @@ on:
         type: string
         default: v1
       sha:
-        description: Commit to point it at. Empty means the head of main.
+        description: >-
+          Commit to point it at: a SHA, or a ref by its full name
+          (refs/heads/..., refs/tags/...). Empty means the head of main.
         type: string
         default: ""
 
@@ -48,17 +50,39 @@ jobs:
             exit 1
           fi
 
-          # Always resolve to a full commit SHA: the input may be a short SHA
-          # or a ref name, and the refs API documents only full SHAs.
-          SHA=$(gh api "repos/${REPO}/commits/${WANT:-main}" --jq .sha)
-          if [[ ! "${SHA}" =~ ^[0-9a-f]{40}$ ]]; then
+          # The commit a full ref name (refs/heads/x, refs/tags/x) points at.
+          # git/ref/ is an exact lookup. commits/<name> is not: it takes a
+          # branch called v1 over the tag v1.
+          commit_of() {
+            local type sha
+            read -r type sha < <(gh api "repos/${REPO}/git/ref/${1#refs/}" --jq '.object | "\(.type) \(.sha)"') || true
+            if [ "${type:-}" = "tag" ]; then # annotated: follow it to its commit
+              read -r type sha < <(gh api "repos/${REPO}/git/tags/${sha}" --jq '.object | "\(.type) \(.sha)"') || true
+            fi
+            if [ "${type:-}" = "commit" ]; then echo "${sha}"; fi
+          }
+
+          MAIN=$(commit_of refs/heads/main)
+          if [ -z "${WANT}" ] || [ "${WANT}" = "main" ]; then
+            SHA="${MAIN}"
+          elif [[ "${WANT}" =~ ^refs/(heads|tags)/[A-Za-z0-9._/-]+$ && "${WANT}" != *..* ]]; then
+            SHA=$(commit_of "${WANT}")
+          elif [[ "${WANT}" =~ ^[0-9a-f]{7,40}$ ]]; then
+            SHA=$(gh api "repos/${REPO}/commits/${WANT}" --jq .sha) || SHA=""
+            # A branch can be named like a short SHA; its commit is not this one.
+            [[ "${SHA}" == "${WANT}"* ]] || SHA=""
+          else
+            echo "::error::'${WANT}' may be a branch or a tag. Give a commit SHA, refs/heads/<branch> or refs/tags/<tag>."
+            exit 1
+          fi
+          if [[ ! "${SHA}" =~ ^[0-9a-f]{40}$ || ! "${MAIN}" =~ ^[0-9a-f]{40}$ ]]; then
             echo "::error::Could not resolve '${WANT:-main}' to a commit."
             exit 1
           fi
 
           # A major tag only ever points at something that is on main, so a
           # consuming repo never runs a workflow that skipped review.
-          status=$(gh api "repos/${REPO}/compare/${SHA}...main" --jq .status)
+          status=$(gh api "repos/${REPO}/compare/${SHA}...${MAIN}" --jq .status)
           case "${status}" in
             identical|ahead) ;;
             *)

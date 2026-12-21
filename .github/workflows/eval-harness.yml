@@ -47,8 +47,9 @@ on:
         default: true
       harness-ref:
         description: >-
-          Ref of TanksterAI/eval-harness to run. Defaults to main until
-          the repo has a v1 tag; pin to a tag once one exists.
+          Ref of TanksterAI/eval-harness to run: main (the default), a full
+          commit SHA, or a full ref name such as refs/tags/v1. A short name
+          is refused, because checkout takes a branch over a tag of that name.
         type: string
         default: main
       fail-on-gate:
@@ -79,13 +80,28 @@ jobs:
     permissions:
       contents: read
     steps:
+      - name: Check the harness ref names one thing
+        id: ref
+        run: |
+          set -euo pipefail
+          if [ "${HARNESS_REF}" = "main" ]; then
+            echo "ref=refs/heads/main" >> "${GITHUB_OUTPUT}"
+          elif [[ "${HARNESS_REF}" =~ ^[0-9a-f]{40}$ || "${HARNESS_REF}" =~ ^refs/(heads|tags)/[A-Za-z0-9._/-]+$ ]]; then
+            echo "ref=${HARNESS_REF}" >> "${GITHUB_OUTPUT}"
+          else
+            echo "::error title=eval-harness::harness-ref must be main, a full commit SHA, refs/heads/<branch> or refs/tags/<tag>."
+            exit 1
+          fi
+        env:
+          HARNESS_REF: ${{ inputs.harness-ref }}
+
       - name: Check out the harness
         id: harness
         continue-on-error: true
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: TanksterAI/eval-harness
-          ref: ${{ inputs.harness-ref }}
+          ref: ${{ steps.ref.outputs.ref }}
           token: ${{ secrets.ci-token }}
           path: _eval-harness
           persist-credentials: false
@@ -142,7 +158,7 @@ jobs:
           python3 -c "import json, sys; sys.exit(0 if json.load(open('runs/latest.json'))['combined']['gate_pass'] else 1)"
 
       - name: Report a skipped run
-        if: always() && steps.harness.outcome != 'success'
+        if: always() && steps.ref.outcome == 'success' && steps.harness.outcome != 'success'
         run: |
           echo "::warning title=Harness run skipped::TanksterAI/eval-harness could not be checked out. Check that the repo exists and the ci-token secret has read access to it."
           echo "Harness run skipped: TanksterAI/eval-harness could not be checked out. Check that the repo exists and the ci-token secret has read access to it." >> "$GITHUB_STEP_SUMMARY"
