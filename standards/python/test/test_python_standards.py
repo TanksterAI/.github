@@ -23,12 +23,14 @@ import json
 import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
+import time
 import tomllib
 import unittest
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from pathlib import Path
 from types import ModuleType
 from typing import ClassVar
@@ -585,6 +587,30 @@ def git(cwd: Path, *args: str) -> str:
 
 SAVED = "pyproject.toml.mutmut-diff.saved"
 LOCK = "pyproject.toml.mutmut-diff.lock"
+# Stands in for mutmut (python -m finds it in the project first). In the step named by
+# STUB_WAITS_IN it starts a worker of its own and waits until a file named "go" appears.
+STUB_MUTMUT = {
+    "mutmut/__init__.py": "",
+    "mutmut/__main__.py": """\
+import os
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+step = sys.argv[1]
+if step == os.environ.get("STUB_WAITS_IN"):
+    worker = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+    Path("pids").write_text(f"{os.getpid()} {worker.pid}")
+    for _ in range(600):
+        if Path("go").exists():
+            worker.kill()
+            break
+        time.sleep(0.05)
+if step == "results":
+    print("    pkg.a.x__mutmut_1: survived")
+""",
+}
 
 
 class MutmutDiffUnit(unittest.TestCase):
@@ -618,6 +644,12 @@ class MutmutDiffUnit(unittest.TestCase):
         )
         self.assertEqual(got, ["src/a.py"])
 
+    def _mutmut_is(self, fake: Callable[..., object]) -> contextlib.AbstractContextManager[object]:
+        """Every start of mutmut answered by `fake`, which gets the command line."""
+        return mock.patch.object(
+            self.m, "_mutmut", lambda *args, **_: fake([sys.executable, "-m", "mutmut", *args])
+        )
+
     def _config(self, tmp: str) -> Path:
         cfg = Path(tmp) / "pyproject.toml"
         cfg.write_text("[tool.x]\na = 1\n\n" + _mutmut_table(), encoding="utf-8")
@@ -636,7 +668,7 @@ class MutmutDiffUnit(unittest.TestCase):
                     cfg.write_text(text.replace("a = 1", "a = 2"), encoding="utf-8")
                 return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
 
-            with mock.patch.object(self.m.subprocess, "run", fake_run):
+            with self._mutmut_is(fake_run):
                 code = self.m.run_mutmut(cfg, 'only_mutate = ["src/a.py"]\n', max_survivors=None)
             self.assertEqual(code, 0)
             self.assertEqual(cfg.read_text(encoding="utf-8"), before.replace("a = 1", "a = 2"))
@@ -658,7 +690,7 @@ class MutmutDiffUnit(unittest.TestCase):
             err = io.StringIO()
             with (
                 mock.patch.object(self.m, "write_block", flaky),
-                mock.patch.object(self.m.subprocess, "run", side_effect=AssertionError("ran")),
+                mock.patch.object(self.m, "_mutmut", side_effect=AssertionError("ran")),
                 contextlib.redirect_stderr(err),
             ):
                 code = self.m.run_mutmut(cfg, 'only_mutate = ["src/a.py"]\n', max_survivors=None)
@@ -684,7 +716,7 @@ class MutmutDiffUnit(unittest.TestCase):
             err = io.StringIO()
             with (
                 mock.patch.object(self.m, "write_block", first_fails),
-                mock.patch.object(self.m.subprocess, "run", side_effect=AssertionError("ran")),
+                mock.patch.object(self.m, "_mutmut", side_effect=AssertionError("ran")),
                 contextlib.redirect_stderr(err),
             ):
                 code = self.m.run_mutmut(cfg, 'only_mutate = ["src/a.py"]\n', max_survivors=0)
@@ -739,7 +771,7 @@ class MutmutDiffUnit(unittest.TestCase):
                 return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
 
             with (
-                mock.patch.object(self.m.subprocess, "run", fake_run),
+                self._mutmut_is(fake_run),
                 contextlib.redirect_stdout(io.StringIO()),
             ):
                 self.assertEqual(
@@ -847,7 +879,7 @@ class MutmutDiffUnit(unittest.TestCase):
         before = self._tree()
         err = io.StringIO()
         with (
-            mock.patch.object(self.m.subprocess, "run", side_effect=AssertionError("ran")),
+            mock.patch.object(self.m, "_mutmut", side_effect=AssertionError("ran")),
             contextlib.redirect_stderr(err),
         ):
             try:
@@ -876,7 +908,7 @@ class MutmutDiffUnit(unittest.TestCase):
             return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
 
         with (
-            mock.patch.object(self.m.subprocess, "run", fake_run),
+            self._mutmut_is(fake_run),
             contextlib.redirect_stdout(io.StringIO()),
         ):
             self.assertEqual(self.m.main(["--run", "--files", "src/a.py"]), 0)
@@ -950,7 +982,7 @@ class MutmutDiffUnit(unittest.TestCase):
 
         out = io.StringIO()
         with (
-            mock.patch.object(self.m.subprocess, "run", fake_run),
+            self._mutmut_is(fake_run),
             contextlib.redirect_stdout(out),
         ):
             self.m._mutmut_and_gate(None)
@@ -964,6 +996,140 @@ class MutmutDiffUnit(unittest.TestCase):
         self.m._save_original(cfg, self.m.read_block(cfg))
         filled = f'{self.m.FILLED}mutants_dir = "/gone"\nonly_mutate = ["src/a.py"]\n'
         self.m.write_block(cfg, filled)
+
+    def test_a_mutmut_that_cannot_start_is_exit_2_at_every_step(self) -> None:
+        """Exit 1 is the survivor gate's, so a launch that fails must never end in a traceback."""
+        real = subprocess.Popen
+        for step in ("run", "results", "show"):
+
+            def launch(cmd: list[str], *args: object, _step: str = step, **kw: object) -> object:
+                if _step in cmd:
+                    raise OSError("cannot start")
+                return real(cmd, *args, **kw)
+
+            with self.subTest(step=step), self._project(files=STUB_MUTMUT):
+                before = self._tree()
+                err = io.StringIO()
+                with (
+                    mock.patch.object(self.m.subprocess, "Popen", launch),
+                    contextlib.redirect_stderr(err),
+                    contextlib.redirect_stdout(io.StringIO()),
+                ):
+                    try:
+                        code = self.m.main(["--run", "--files", "src/a.py"])
+                    except SystemExit as exc:
+                        code = exc.code
+                self.assertEqual(code, 2)
+                self.assertIn("cannot start", err.getvalue())
+                self.assertEqual(self._tree(), before)
+
+    def _start(self, step: str, *, shell: str = "exec") -> subprocess.Popen[str]:
+        """The helper as a real process, once its stub mutmut waits in the step named."""
+        Path("cache").mkdir()
+        env = {**os.environ, "TMPDIR": str(Path("cache").resolve()), "STUB_WAITS_IN": step}
+        cmd = f'{shell} "$0" "$1" --run --files src/a.py'
+        helper = subprocess.Popen(
+            ["sh", "-c", cmd, sys.executable, str(MUTMUT_DIFF)],
+            env=env,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+        )
+        for _ in range(300):
+            if Path("pids").exists() and len(Path("pids").read_text().split()) == 2:
+                return helper
+            time.sleep(0.05)
+        helper.kill()
+        self.fail(f"the stub never started: {helper.communicate()[0]}")
+
+    @staticmethod
+    def _alive(pid: int) -> bool:
+        stat = Path(f"/proc/{pid}/stat")
+        if Path("/proc/self/stat").exists():
+            return stat.exists() and stat.read_text().rsplit(")", 1)[1].split()[0] != "Z"
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            return False
+        return True
+
+    def test_a_termination_signal_restores_the_config_and_stops_mutmut(self) -> None:
+        for sig in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT):
+            for step in ("run", "results", "show"):
+                with self.subTest(sig=sig.name, step=step), self._project(files=STUB_MUTMUT):
+                    before = self._tree()
+                    helper = self._start(step)
+                    pids = [int(p) for p in Path("pids").read_text().split()]
+                    helper.send_signal(sig)
+                    helper.send_signal(sig)  # a second one must not cut the restore short
+                    out = helper.communicate(timeout=30)[0]
+                    self.assertEqual(helper.returncode, 128 + sig, out)
+                    self.assertNotIn("Traceback", out)
+                    Path("pids").unlink()
+                    self.assertEqual(self._tree(), before)
+                    self.assertEqual(list(Path("cache").iterdir()), [])
+                    # A killed process takes a moment to go on a busy machine.
+                    deadline = time.monotonic() + 10
+                    while any(map(self._alive, pids)) and time.monotonic() < deadline:
+                        time.sleep(0.05)
+                    self.assertEqual([p for p in pids if self._alive(p)], [])
+
+    def test_a_hangup_the_caller_ignores_stays_ignored(self) -> None:
+        with self._project(files=STUB_MUTMUT):
+            helper = self._start("run", shell="trap '' HUP; exec")
+            helper.send_signal(signal.SIGHUP)
+            Path("go").touch()
+            out = helper.communicate(timeout=30)[0]
+            self.assertEqual(helper.returncode, 0, out)
+
+    def test_write_refuses_a_selection_it_did_not_write(self) -> None:
+        args = ["--write", "--files", "src/a.py"]
+        with self._project() as cfg, contextlib.redirect_stdout(io.StringIO()):
+            self.m.write_block(cfg, 'only_mutate = ["src/kept.py"]\n')
+            before = self._tree()
+            err = io.StringIO()
+            with contextlib.redirect_stderr(err), self.assertRaises(SystemExit) as caught:
+                self.m.main(args)
+            self.assertEqual(caught.exception.code, 2)
+            self.assertIn("did not write", err.getvalue())
+            self.assertEqual(self._tree(), before)
+        with self._project() as cfg, contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(self.m.main(args), 0)
+            self.assertEqual(self.m.main([*args, "src/b.py"]), 0)  # its own may be replaced
+            self.assertIn("src/b.py", self.m.read_block(cfg))
+
+    def test_restore_refuses_another_branch_that_differs_only_in_the_block(self) -> None:
+        with self._project() as cfg:
+            self._killed_run(cfg)
+            self.m.write_block(cfg, 'only_mutate = ["src/other_branch.py"]\n')
+            self.assertIn("another branch", self._restore_refused(cfg))
+
+    def test_restore_accepts_the_original_block_already_back(self) -> None:
+        with self._project() as cfg:
+            self.m.write_block(cfg, 'only_mutate = ["src/kept.py"]\n')
+            before = cfg.read_bytes()
+            self._killed_run(cfg)
+            cfg.write_bytes(before)  # git checkout pyproject.toml
+            self.assertEqual(self.m.main(["--restore"]), 0)
+            self.assertEqual(cfg.read_bytes(), before)
+            self.assertFalse(self.m.saved_path(cfg).exists())
+
+    def test_a_link_before_a_parent_step_is_refused(self) -> None:
+        """`link/../pyproject.toml` is the file beside the link's target, not the one here."""
+        with self._project(files={"elsewhere/pyproject.toml": "x = 1\n", "elsewhere/in/f": ""}):
+            Path("link").symlink_to("elsewhere/in")
+            Path("dir").mkdir()
+            Path("dir/up").symlink_to("../elsewhere")
+            before = self._tree()
+            for path in ("link/../pyproject.toml", "dir/../dir/up/pyproject.toml"):
+                for mode in (["--write", "--files", "src/a.py"], ["--restore"]):
+                    with (
+                        self.subTest(path=path, mode=mode),
+                        contextlib.redirect_stderr(io.StringIO()) as err,
+                    ):
+                        self.assertEqual(self.m.main(["--config", path, *mode]), 2)
+                        self.assertIn("symlink", err.getvalue())
+            self.assertEqual(self._tree(), before)
 
     def test_restore_is_byte_identical_for_every_kind_of_block(self) -> None:
         bodies = ("", "# mine\n", "only_mutate = []\n", 'only_mutate = ["src/kept.py"]\n')
@@ -992,6 +1158,7 @@ class MutmutDiffUnit(unittest.TestCase):
             cfg = self._config(tmp)
             saved = self.m.saved_path(cfg)
             original = 'only_mutate = ["src/kept.py"]\n'
+            self._killed_run(cfg)
             saved.write_text(self.m._saved_text(cfg, original), encoding="utf-8")
             self.assertEqual(self.m.main(["--restore", "--config", str(cfg)]), 0)
             self.assertIn(original.strip(), cfg.read_text(encoding="utf-8"))
@@ -1006,7 +1173,7 @@ class MutmutDiffUnit(unittest.TestCase):
             before = cfg.read_text(encoding="utf-8")
             err = io.StringIO()
             with (
-                mock.patch.object(self.m.subprocess, "run", side_effect=AssertionError("ran")),
+                mock.patch.object(self.m, "_mutmut", side_effect=AssertionError("ran")),
                 contextlib.redirect_stderr(err),
                 self.assertRaises(SystemExit) as caught,
             ):
@@ -1031,7 +1198,7 @@ class MutmutDiffUnit(unittest.TestCase):
             err = io.StringIO()
             with (
                 mock.patch.object(self.m.os, "fdopen", full_disk),
-                mock.patch.object(self.m.subprocess, "run", side_effect=AssertionError("ran")),
+                mock.patch.object(self.m, "_mutmut", side_effect=AssertionError("ran")),
                 contextlib.redirect_stderr(err),
             ):
                 code = self.m.run_mutmut(cfg, 'only_mutate = ["src/a.py"]\n', max_survivors=None)
@@ -1124,7 +1291,7 @@ class MutmutDiffUnit(unittest.TestCase):
 
             err = io.StringIO()
             with (
-                mock.patch.object(self.m.subprocess, "run", fake_run),
+                self._mutmut_is(fake_run),
                 contextlib.redirect_stdout(io.StringIO()),
                 contextlib.redirect_stderr(err),
             ):
@@ -1319,7 +1486,7 @@ class MutmutDiffUnit(unittest.TestCase):
             self.m.write_block(cfg, 'only_mutate = ["src/kept.py"]\n')
             before = cfg.read_text(encoding="utf-8")
             done = subprocess.CompletedProcess([], 0, stdout="", stderr="")
-            with mock.patch.object(self.m.subprocess, "run", return_value=done):
+            with mock.patch.object(self.m, "_mutmut", return_value=done):
                 self.m.run_mutmut(cfg, 'only_mutate = ["src/a.py"]\n', max_survivors=None)
             self.assertEqual(cfg.read_text(encoding="utf-8"), before)
 
@@ -1349,7 +1516,7 @@ class MutmutDiffUnit(unittest.TestCase):
         # With bad bytes the real restore fails on its own: it reads the file as UTF-8.
         patched_write = restore_fails if not bad_bytes else real_write
         with (
-            mock.patch.object(self.m.subprocess, "run", fake_run),
+            self._mutmut_is(fake_run),
             mock.patch.object(self.m, "write_block", patched_write),
             contextlib.redirect_stderr(err),
         ):
@@ -1402,7 +1569,7 @@ class MutmutDiffUnit(unittest.TestCase):
             def fake_run(cmd: list[str], **_: object) -> subprocess.CompletedProcess[str]:
                 return subprocess.CompletedProcess(cmd, 5 if cmd[-1] == "run" else 0, "", "")
 
-            with mock.patch.object(self.m.subprocess, "run", fake_run):
+            with self._mutmut_is(fake_run):
                 code = self.m.run_mutmut(cfg, 'only_mutate = ["src/a.py"]\n', max_survivors=None)
             self.assertEqual(code, 2)
             self.assertEqual(cfg.read_text(encoding="utf-8"), before)
@@ -1420,7 +1587,7 @@ class MutmutDiffUnit(unittest.TestCase):
             cfg = self._config(tmp)
             done = subprocess.CompletedProcess([], 0, stdout=out, stderr="")
             with (
-                mock.patch.object(self.m.subprocess, "run", return_value=done),
+                mock.patch.object(self.m, "_mutmut", return_value=done),
                 contextlib.redirect_stdout(io.StringIO()),
                 contextlib.redirect_stderr(io.StringIO()),
             ):
@@ -1438,7 +1605,7 @@ class MutmutDiffUnit(unittest.TestCase):
             done = subprocess.CompletedProcess([], 0, stdout=out, stderr="")
             stdout = io.StringIO()
             with (
-                mock.patch.object(self.m.subprocess, "run", return_value=done),
+                mock.patch.object(self.m, "_mutmut", return_value=done),
                 contextlib.redirect_stdout(stdout),
                 contextlib.redirect_stderr(io.StringIO()),
             ):
@@ -1550,7 +1717,7 @@ class MutmutDiffUnit(unittest.TestCase):
 
             err = io.StringIO()
             with (
-                mock.patch.object(self.m.subprocess, "run", fake_run),
+                self._mutmut_is(fake_run),
                 contextlib.redirect_stderr(err),
             ):
                 code = self.m.run_mutmut(cfg, 'only_mutate = ["src/a.py"]\n', max_survivors=None)
