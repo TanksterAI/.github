@@ -494,7 +494,9 @@ class LayerBoundaries(unittest.TestCase):
     def test_a_forbidden_dependency_between_components_fails(self) -> None:
         result = sh(command("arch"), self.module("arch-bad", core_uses_infra=True))
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
-        self.assertIn("core", result.stdout + result.stderr)
+        output = result.stdout + result.stderr
+        self.assertIn("core", output)
+        self.assertIn("infra", output, "the failure must name the forbidden dependency")
 
     def test_an_allowed_dependency_passes(self) -> None:
         result = sh(command("arch"), self.module("arch-good", core_uses_infra=False))

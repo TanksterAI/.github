@@ -18,7 +18,7 @@ source.
 
 | File | Goes to | Purpose |
 |---|---|---|
-| `.golangci.yml` | repo root | the house lint rules and the formatter, for golangci-lint v2 |
+| `.golangci.yml` | repo root | the house lint rules and the formatter, for golangci-lint |
 | `.golangci-ratchet.yml` | repo root | complexity, nesting and length: measured, never denied |
 | `.gremlins.yaml` | repo root | mutation testing: workers, timeouts, exclusions, efficacy gate |
 | `go-arch-lint.example.yml` | `.go-arch-lint.yml`, only if the repo has layers | which of your own components may depend on which |
