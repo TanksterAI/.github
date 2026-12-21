@@ -1,6 +1,14 @@
 {
   "$schema": "https://docs.renovatebot.com/renovate-schema.json",
-  "extends": [
-    "config:recommended"
+  "description": "This repository takes the shared policy it publishes, with one difference: nothing automerges. Every other repository runs these workflows, so each update is reviewed.",
+  "extends": ["local>TanksterAI/.github"],
+  "packageRules": [
+    {
+      "description": "Ride in the reviewed group, never automerge.",
+      "matchUpdateTypes": ["minor", "patch", "digest", "pin", "pinDigest"],
+      "groupName": "non-major (review)",
+      "groupSlug": "non-major-review",
+      "automerge": false
+    }
   ]
 }
