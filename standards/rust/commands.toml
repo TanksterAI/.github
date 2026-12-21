@@ -2,8 +2,8 @@
 # hooks and test/run.sh all read this file; commands.md only explains it.
 # Run each through a POSIX shell from the workspace root.
 #
-# Scope: lint, test, test-doc and coverage cover every workspace member and
-# every feature, because that is what the code ships. A repo where that cannot
+# Scope: lint, test, test-doc, coverage and the mutation commands cover every
+# workspace member and every feature, because that is what the code ships. A repo where that cannot
 # work (features that exclude each other, a member that is excluded on
 # purpose) sets CARGO_SCOPE in its own task runner to the scope it needs; an
 # empty value means the current package with its default features.
@@ -18,9 +18,13 @@ test-doc = "cargo test ${CARGO_SCOPE---workspace --all-features} --doc"
 coverage = "cargo llvm-cov nextest ${CARGO_SCOPE---workspace --all-features} --lcov --output-path lcov.info"
 # BASE_REF is the branch the change will merge into. The diff runs from the
 # merge base to the working tree, so uncommitted edits count, and it is written
-# to a temporary directory, never into the repository.
-mutation-diff = "d=\"$(mktemp -d)\" && trap 'rm -rf \"$d\"' EXIT && ref=\"$(git rev-parse --verify --end-of-options \"${BASE_REF:-origin/main}^{commit}\")\" && base=\"$(git merge-base \"$ref\" HEAD)\" && git diff --no-ext-diff --no-color \"$base\" -- > \"$d/mutants.diff\" && cargo mutants --in-diff \"$d/mutants.diff\" --no-shuffle -j 2"
+# to a temporary directory, never into the repository. Its paths are relative to
+# the workspace root with the standard prefixes, whatever the developer's git
+# config says, because the mutation tool matches them as written. When
+# production Rust files changed and no mutant matches them, it warns on stderr:
+# a comment-only edit does that, and so would a path that did not match.
+mutation-diff = "d=\"$(mktemp -d)\" && trap 'rm -rf \"$d\"' EXIT && ref=\"$(git rev-parse --verify --end-of-options \"${BASE_REF:-origin/main}^{commit}\")\" && base=\"$(git merge-base \"$ref\" HEAD)\" && git diff --no-ext-diff --no-color --relative --default-prefix \"$base\" -- > \"$d/mutants.diff\" && found=\"$(cargo mutants ${CARGO_SCOPE---workspace --all-features} --in-diff \"$d/mutants.diff\" --list)\" && changed=\"$(git diff --no-ext-diff --relative --name-only \"$base\" -- ':(glob)**/*.rs' ':(exclude,glob)**/tests/**' ':(exclude,glob)**/benches/**' ':(exclude,glob)**/examples/**' ':(exclude,glob)**/generated/**' ':(exclude,glob)**/build.rs')\" && { [ -n \"$found\" ] || [ -z \"$changed\" ] || printf 'WARNING: mutation-diff tested NOTHING in these changed production files:\\n%s\\n' \"$changed\" >&2; } && cargo mutants ${CARGO_SCOPE---workspace --all-features} --in-diff \"$d/mutants.diff\" --no-shuffle -j 2"
 # Nightly only. Same denominator and arguments in every shard; SHARD is K/N.
-mutation-shard = "cargo mutants --shard \"${SHARD:?set SHARD to K/N}\" --no-shuffle -j 2"
+mutation-shard = "cargo mutants ${CARGO_SCOPE---workspace --all-features} --shard \"${SHARD:?set SHARD to K/N}\" --no-shuffle -j 2"
 # Always the three named checks: advisories are osv-scanner's job.
 deps = "cargo deny check licenses bans sources"

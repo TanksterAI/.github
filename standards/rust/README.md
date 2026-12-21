@@ -53,6 +53,10 @@ check: osv-scanner covers those). All are free and open source.
    the table to make a change pass. `clippy.toml` lets `#[test]` functions and
    `#[cfg(test)]` modules unwrap; a helper in `tests/` that is neither still
    gets the production rules, so mark it or move it into a test module.
+   A member without those two lines gets none of the table and `lint` still
+   passes, so check every member's `Cargo.toml`, and every crate added later.
+   A member without those two lines gets none of the table and `lint` still
+   passes, so check every member's `Cargo.toml`, and every crate added later.
 3. Apply the formatter once (the fmt command without its check option), in its
    own commit, so later diffs are clean.
 4. Add proptest, pinned exactly at the version in `versions.toml`, under
@@ -65,6 +69,9 @@ check: osv-scanner covers those). All are free and open source.
    described at the top of that file.
 7. Expose the commands under the repo's own task runner (`just`, `make`, or the
    local hook runner) with the same names.
+8. Add `mutants.out*/` and `lcov.info` to `.gitignore`: the mutation and
+   coverage commands leave them in the workspace root.
+9. `test-doc` needs a library target: in a repo of binaries only, leave it out.
 
 ## Deliberate omissions
 
@@ -85,14 +92,17 @@ REQUIRE_ALL=1 standards/rust/test/run.sh   # a missing cargo tool is a failure (
 ```
 
 The test builds a small workspace in a temp directory from these files and
-checks that: every TOML file parses; the format command passes and rejects a
+checks that: every TOML file parses; lint, tests, doctests and coverage reach
+every member, feature and target; a flaky test is not retried; the format command passes and rejects a
 badly formatted file; the lint command passes and rejects `unwrap`, `expect`,
 `panic!`, `dbg!`, `unsafe` and a pedantic cast, and its scope opt-out works;
 nextest runs the unit tests and the proptest example and writes JUnit; the deps
 command passes on a private crate with no licence field and refuses a wildcard
 dependency and a copyleft licence; the coverage command writes `lcov.info`;
 the mutation commands list, shard and diff correctly, including uncommitted
-edits, and leave nothing in the repository. The commands are read from
+edits, a workspace below the git root, a root package with members and a git
+config that renames the diff prefixes, and write no diff file into the
+repository. The commands are read from
 `commands.toml`, never restated. CI
 ([`standards-rust.yml`](../../.github/workflows/standards-rust.yml)) runs it
 with every tool required. The fixture needs network access to crates.io
