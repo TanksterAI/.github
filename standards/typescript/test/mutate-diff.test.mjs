@@ -178,6 +178,18 @@ test("a file whose only change is deleted lines is skipped with a printed reason
   assert.match(result.out, /only deletions/i);
 });
 
+test("a file whose only change is its mode is skipped with a printed reason under --lines", () => {
+  const dir = branchedProject();
+  chmodSync(join(dir, "src", "clamp.ts"), 0o755);
+  assert.match(print(dir).out, /src\/clamp\.ts/, "without --lines the file is still listed");
+  const result = print(dir, "--lines");
+  assert.equal(result.status, 0, result.out);
+  assert.match(
+    result.out,
+    /skipping src\/clamp\.ts: no changed line to mutate \(a mode-only change\)/,
+  );
+});
+
 test("a base ref that starts with a dash is refused before git sees it", () => {
   const dir = branchedProject();
   for (const base of ["--help", "-h", "--output=/tmp/x"]) {

@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
-import { lstatSync, realpathSync } from "node:fs";
+import { lstatSync, mkdirSync, mkdtempSync, realpathSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { basename, dirname } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { test } from "node:test";
-import { toolsDir } from "./helpers.mjs";
+import { own, toolsDir } from "./helpers.mjs";
 
 test("the tools directory is private to this user and has an unpredictable name", () => {
   const dir = toolsDir();
@@ -21,4 +21,23 @@ test("the tools directory is private to this user and has an unpredictable name"
     /^tankster-ts-standards-[a-z]+-[A-Za-z0-9]{6}$/,
     "the name ends in the random suffix mkdtemp adds",
   );
+});
+
+test("TS_STANDARDS_TOOLS is honoured only for a directory that holds node_modules", () => {
+  const saved = process.env.TS_STANDARDS_TOOLS;
+  const valid = own(mkdtempSync(join(tmpdir(), "tankster-ts-standards-given-")));
+  mkdirSync(join(valid, "node_modules"));
+  const bogus = own(mkdtempSync(join(tmpdir(), "tankster-ts-standards-bogus-")));
+  try {
+    process.env.TS_STANDARDS_TOOLS = valid;
+    assert.equal(toolsDir(), valid, "a directory with node_modules is honoured");
+
+    process.env.TS_STANDARDS_TOOLS = bogus;
+    const fallback = toolsDir();
+    assert.notEqual(fallback, bogus, "a directory without node_modules is rejected");
+    assert.ok(statSync(join(fallback, "node_modules")).isDirectory(), "the pinned install is used");
+  } finally {
+    if (saved === undefined) delete process.env.TS_STANDARDS_TOOLS;
+    else process.env.TS_STANDARDS_TOOLS = saved;
+  }
 });

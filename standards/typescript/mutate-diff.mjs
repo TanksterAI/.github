@@ -117,10 +117,13 @@ function changedRanges(file) {
     if (count > 0) ranges.push(`${file}:${start}-${start + count - 1}`);
     else deletedOnly = true;
   }
-  if (ranges.length === 0 && deletedOnly) {
-    process.stderr.write(
-      `mutate-diff: skipping ${file}: only deletions, no changed line to mutate\n`,
-    );
+  if (ranges.length === 0) {
+    // Nothing left to mutate (deleted lines only, or a mode-only change with no hunk): say so,
+    // so the file is accounted for rather than silently dropped.
+    const reason = deletedOnly
+      ? "only deletions, no changed line to mutate"
+      : "no changed line to mutate (a mode-only change)";
+    process.stderr.write(`mutate-diff: skipping ${file}: ${reason}\n`);
   }
   return ranges;
 }

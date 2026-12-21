@@ -10,6 +10,7 @@ import {
   mkdtempSync,
   readFileSync,
   rmSync,
+  statSync,
   symlinkSync,
   writeFileSync,
 } from "node:fs";
@@ -69,6 +70,12 @@ process.on("exit", () => {
   for (const dir of owned) rmSync(dir, { recursive: true, force: true });
 });
 
+/** Registers a directory this process created, so it is removed when the process exits. */
+export function own(dir) {
+  owned.push(dir);
+  return dir;
+}
+
 /**
  * Installs `dependencies` (exact versions) into a fresh private directory and returns it. The
  * directory comes from mkdtemp (mode 0700, unpredictable name), so another user of a shared
@@ -88,9 +95,22 @@ function installTools(label, dependencies) {
   return dir;
 }
 
-/** The shared tools directory for Node and Workers fixtures. */
+/** A usable tools directory is one that holds an installed node_modules. */
+function isToolsDir(dir) {
+  try {
+    return statSync(join(dir, "node_modules")).isDirectory();
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * The shared tools directory for Node and Workers fixtures. TS_STANDARDS_TOOLS is honoured only
+ * when it names a directory with node_modules in it; otherwise the pinned tools are installed.
+ */
 export function toolsDir() {
-  if (process.env.TS_STANDARDS_TOOLS) return process.env.TS_STANDARDS_TOOLS;
+  const given = process.env.TS_STANDARDS_TOOLS;
+  if (given && isToolsDir(given)) return given;
   const dependencies = Object.fromEntries(INSTALLED.map((name) => [name, versions[name]]));
   process.env.TS_STANDARDS_TOOLS = installTools("main", dependencies);
   return process.env.TS_STANDARDS_TOOLS;
@@ -118,6 +138,7 @@ export function astroToolsDir() {
  */
 export function makeProject(name, extra = {}, tools = toolsDir()) {
   const dir = mkdtempSync(join(tmpdir(), `ts-std-${name}-`));
+  owned.push(dir);
   if (name) cpSync(join(fixtures, name), dir, { recursive: true });
   for (const [target, source] of Object.entries(extra)) {
     const destination = join(dir, target);

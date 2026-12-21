@@ -3,7 +3,7 @@ import { cpSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { bin, copy, fixtures, makeAdoptedNodeProject, run, versions } from "./helpers.mjs";
+import { bin, copy, fixtures, makeAdoptedNodeProject, own, run, versions } from "./helpers.mjs";
 
 const tsc = (dir, ...args) => run(bin("tsc"), ["--noEmit", ...args], { cwd: dir });
 
@@ -57,7 +57,7 @@ test("the bundler variant (Workers, Astro, Vite) compiles the fixture and allows
 
 test("the same config compiles under the TypeScript 6 alias Astro repos use", () => {
   // Astro repos keep `typescript` on the 6.x line and run the native compiler as `tsc`.
-  const alias = mkdtempSync(join(tmpdir(), "ts-std-alias-"));
+  const alias = own(mkdtempSync(join(tmpdir(), "ts-std-alias-")));
   writeFileSync(
     join(alias, "package.json"),
     JSON.stringify({
