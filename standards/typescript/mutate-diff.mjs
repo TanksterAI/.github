@@ -18,7 +18,7 @@
 // It works from any directory inside the repository, and refuses a changed file whose name has a
 // comma, because Stryker's --mutate list is comma-separated.
 //
-// It needs Node's path.matchesGlob (Node 22.5 and 20.17 or later, still marked experimental), and
+// It needs Node's path.matchesGlob (in the latest stable Node, still marked experimental), and
 // stops with a clear message where that is missing. The `mutate` globs are matched with that
 // function, not with Stryker's own matcher, so keep them to plain `*`, `**` and a leading `!`
 // for exclusions; anything fancier may select different files here than in Stryker.
@@ -38,7 +38,7 @@ function fail(message) {
 }
 
 if (typeof nodePath.matchesGlob !== "function") {
-  fail(`this Node (${process.version}) has no path.matchesGlob: use Node 22.5 or later (or 20.17)`);
+  fail(`this Node (${process.version}) has no path.matchesGlob: use the latest stable Node`);
 }
 const { matchesGlob } = nodePath;
 
