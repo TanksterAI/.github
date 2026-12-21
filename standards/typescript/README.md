@@ -46,23 +46,29 @@ can take over the copying without moving anything.
    repo type as `tsconfig.json`. Local choices go in the stubs, never in the managed files.
 4. Merge the fragment for your repo type into `package.json`
    (`node standards/typescript/package-fragment.mjs <type>`), keeping the script names listed
-   under `required` in `package-scripts.json`.
-5. Copy the Vitest config (the Workers one for Workers) to `vitest.config.ts`, the Stryker example
+   under `required` in `package-scripts.json`. The fragment script reads `package-scripts.json`
+   and `versions.json` from beside itself, and is not copied with the other configs: run it from a
+   checkout of this baseline, or copy those three files into the repository first.
+5. Install the new dev dependencies with `npm install`, and commit the updated lockfile
+   (`package-lock.json`) with the merge. The scripts below need them installed, and CI installs
+   from the lockfile.
+6. Copy the Vitest config (the Workers one for Workers) to `vitest.config.ts`, the Stryker example
    to `stryker.config.json` and `knip.json` as is. Set the coverage thresholds to what the repo
    measures today, rounded down, and only raise them.
-6. Run `npm run format` once and commit the result on its own. Then run `npm run check` and fix
+7. Run `npm run format` once and commit the result on its own. Then run `npm run check` and fix
    what it finds. A repo with a large backlog adopts in steps: scripts first, strict rules per
    directory through Biome overrides, then raise the floors.
-7. Run `npm run check:full` before the first PR, and add property tests and the mutation run for
+8. Run `npm run check:full` before the first PR, and add property tests and the mutation run for
    the code that matters most.
 
 ## The checks, and when they run
 
-`check` takes seconds and runs before every push and in CI. `check:full` takes minutes and runs
-before a PR that changes behaviour, and in CI when minutes allow. It is `check` without the plain
-test step, plus unused-code detection, coverage (which runs the tests) and the diff-scoped
-mutation run, so the tests run once. Full mutation testing is the slowest: run it on a schedule or
-on demand, never on every PR.
+`check` takes seconds and runs before every push. CI runs the steps the `node-ci` inputs name, which
+by default are not `check`: [`package-scripts.md`](package-scripts.md) lists the inputs that run
+the gate. `check:full` takes minutes and runs before a PR that changes behaviour. It is `check`
+without the plain test step, plus unused-code detection, coverage (which runs the tests) and the
+diff-scoped mutation run, so the tests run once. Full mutation testing is the slowest: run it on a
+schedule or on demand, never on every PR.
 
 Git hooks, the hook runner and the cross-language runner that calls these scripts belong to the
 cross-language standards; this directory only fixes the script names they call. The shared
@@ -80,10 +86,12 @@ the top of the script. The `test:mutation:diff` script runs it.
 It covers commits, uncommitted edits and new files, runs Stryker incrementally, and exits 0 doing
 nothing when no mutable source changed. It works from any directory in the repository, uses the
 Stryker installed there and never lets `npx` fetch a package, and refuses (exit 2) a base ref that
-looks like an option or a changed file with a comma in its name. Under `--lines`, a file whose only
+looks like an option or a changed file whose name has a comma, a colon or a backslash. Bracketed
+names such as `[slug].ts` are mutated as themselves. Under `--lines`, a file whose only
 change is deleted lines is skipped and the script says so. Keep the incremental file out of git and cache it in CI.
 Stryker does not notice a changed dependency, environment variable or snapshot, so run the full
-`test:mutation` now and then. Leave generated and vendored code out of `mutate`.
+`test:mutation` now and then. That run passes Stryker's `--force`, so it reruns every mutant and
+never reuses an earlier result; only the diff run reuses results. Leave generated and vendored code out of `mutate`.
 
 The mutation tool is StrykerJS, the standard mutation tester for JavaScript and TypeScript, with
 its official Vitest runner. `mutate-diff.mjs` is a thin wrapper that only chooses what to mutate.

@@ -43,7 +43,10 @@ test("a second run reuses the incremental file instead of starting from nothing"
   assert.equal(stryker(dir).status, 0);
   const second = stryker(dir);
   assert.equal(second.status, 0, second.out);
-  assert.match(second.out, /incremental|reused|reuse/i);
+  // Stryker logs "N of M mutant result(s) are reused"; a full rerun logs no reuse, or zero.
+  const reused = /Result:\s+(\d+) of \d+ mutant result\(s\) (?:is|are) reused/.exec(second.out);
+  assert.ok(reused, `the unchanged second run reports reused results:\n${second.out}`);
+  assert.ok(Number(reused[1]) > 0, "a positive number of mutant results is reused");
 });
 
 test("node:test repositories can use the command-runner config (slower, no per-test coverage)", () => {
@@ -72,4 +75,13 @@ test("node:test repositories can use the command-runner config (slower, no per-t
   const result = stryker(dir);
   assert.equal(result.status, 0, result.out);
   assert.match(result.out, /Mutation score/i);
+});
+
+test("the full mutation script reruns every mutant, even when an incremental file exists", () => {
+  const dir = makeAdoptedNodeProject();
+  assert.equal(stryker(dir).status, 0);
+  const full = run("npm", ["run", "test:mutation"], { cwd: dir, timeout: 5 * 60_000 });
+  assert.equal(full.status, 0, full.out);
+  assert.match(full.out, /Mutation score/i);
+  assert.doesNotMatch(full.out, /Result:\s+[1-9]\d* of \d+ mutant result\(s\) (?:is|are) reused/);
 });

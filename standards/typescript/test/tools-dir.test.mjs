@@ -6,7 +6,16 @@ import { test } from "node:test";
 import { own, toolsDir } from "./helpers.mjs";
 
 test("the tools directory is private to this user and has an unpredictable name", () => {
-  const dir = toolsDir();
+  // A fresh directory is the point of this test, so an override the runner exported is set aside.
+  const saved = process.env.TS_STANDARDS_TOOLS;
+  delete process.env.TS_STANDARDS_TOOLS;
+  let dir;
+  try {
+    dir = toolsDir();
+  } finally {
+    if (saved === undefined) delete process.env.TS_STANDARDS_TOOLS;
+    else process.env.TS_STANDARDS_TOOLS = saved;
+  }
   const stat = lstatSync(dir);
   assert.ok(stat.isDirectory() && !stat.isSymbolicLink(), "a real directory, not a link");
   assert.equal(stat.mode & 0o777, 0o700, "readable and writable by its owner only");

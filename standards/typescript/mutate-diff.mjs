@@ -14,14 +14,18 @@
 // Nothing changed that Stryker mutates: the run is skipped and the script exits 0. With --lines,
 // a file whose only change is deleted lines has nothing left to mutate: it is skipped, and the
 // script says so. Anything after `--` goes to `stryker run` unchanged. The run is always
-// incremental, and uses the Stryker installed in the repository: it never lets npx fetch one.
-// It works from any directory inside the repository, and refuses a changed file whose name has a
-// comma, because Stryker's --mutate list is comma-separated.
+// incremental, and runs the Stryker installed in the repository with this Node: it never lets npx
+// fetch one. It works from any directory inside the repository.
 //
-// It needs Node's path.matchesGlob (in the latest stable Node, still marked experimental), and
-// stops with a clear message where that is missing. The `mutate` globs are matched with that
-// function, not with Stryker's own matcher, so keep them to plain `*`, `**` and a leading `!`
-// for exclusions; anything fancier may select different files here than in Stryker.
+// Stryker reads --mutate as a comma-separated glob list, so each changed file is written as a glob
+// that matches only itself: a glob character becomes a one-character class ([slug].ts is written
+// [[]slug[]].ts). A name that cannot be written that way is refused (exit 2), never dropped: one
+// with a comma, a colon (which starts a line range) or a backslash.
+//
+// It needs Node's path.matchesGlob, which the latest stable Node has, and stops with a clear
+// message where that is missing. The `mutate` globs are matched with that function, not with
+// Stryker's own matcher, so keep them to plain `*`, `**` and a leading `!` for exclusions;
+// anything fancier may select different files here than in Stryker.
 import { spawnSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import * as nodePath from "node:path";
@@ -104,6 +108,21 @@ if (commaNames.length > 0) {
   fail(`a comma in a file name cannot go in Stryker's --mutate list: ${commaNames.join(", ")}`);
 }
 
+// The name as one Stryker --mutate entry that matches exactly that file, or undefined when no such
+// entry exists. Stryker turns every backslash into a slash before it matches, so an escape would
+// not survive; a one-character class works everywhere. Braces are safe because a comma is refused.
+const GLOB_CHARACTERS = /[*?[\]{}()]/g;
+function strykerEntry(file) {
+  if (file.includes(":") || file.includes("\\")) return undefined;
+  return file.replace(GLOB_CHARACTERS, (character) => `[${character}]`);
+}
+const unrepresentable = [...changed].filter((file) => strykerEntry(file) === undefined);
+if (unrepresentable.length > 0) {
+  fail(
+    `these file names cannot be passed to Stryker's --mutate list (a colon or a backslash): ${unrepresentable.join(", ")}`,
+  );
+}
+
 function changedRanges(file) {
   const tracked = git(["ls-files", "-z", "--", file]) !== "";
   if (!tracked) return null; // a new file: the whole file
@@ -114,7 +133,7 @@ function changedRanges(file) {
     if (!hunk) continue;
     const start = Number(hunk[1]);
     const count = hunk[2] === undefined ? 1 : Number(hunk[2]);
-    if (count > 0) ranges.push(`${file}:${start}-${start + count - 1}`);
+    if (count > 0) ranges.push(`${strykerEntry(file)}:${start}-${start + count - 1}`);
     else deletedOnly = true;
   }
   if (ranges.length === 0) {
@@ -129,8 +148,8 @@ function changedRanges(file) {
 }
 
 const targets = [...changed].sort().flatMap((file) => {
-  if (!lines) return [file];
-  return changedRanges(file) ?? [file];
+  if (!lines) return [strykerEntry(file)];
+  return changedRanges(file) ?? [strykerEntry(file)];
 });
 
 if (printOnly) {
@@ -143,19 +162,17 @@ if (targets.length === 0) {
   process.exit(0);
 }
 
-const stryker = join(
-  "node_modules",
-  ".bin",
-  process.platform === "win32" ? "stryker.cmd" : "stryker",
-);
+// Stryker's own Node entry point, run by this Node with no shell: file names and pass-through
+// arguments reach Stryker unchanged on every platform, spaces included.
+const stryker = join("node_modules", "@stryker-mutator", "core", "bin", "stryker.js");
 if (!existsSync(stryker)) {
   fail("Stryker is not installed here: add @stryker-mutator/core and run npm ci");
 }
 
 process.stdout.write(`mutate-diff: mutating ${targets.join(", ")}\n`);
 const result = spawnSync(
-  stryker,
-  ["run", "--incremental", "--mutate", targets.join(","), ...passthrough],
-  { stdio: "inherit", shell: process.platform === "win32" },
+  process.execPath,
+  [stryker, "run", "--incremental", "--mutate", targets.join(","), ...passthrough],
+  { stdio: "inherit" },
 );
 process.exit(result.status ?? 1);
