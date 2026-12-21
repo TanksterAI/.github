@@ -207,7 +207,13 @@ class GolangciRules(unittest.TestCase):
             for p in self.bad()
             if "|" in (p / "EXPECT").read_text(encoding="utf-8")
         }
-        self.assertEqual(sorted(revive - have_samples), [])
+        gocritic = set()
+        block = re.search(r"enabled-checks:\n((?:\s+- \w+\n)+)", text)
+        self.assertIsNotNone(block, "no gocritic enabled-checks parsed from .golangci.yml")
+        if block:
+            gocritic = set(re.findall(r"- (\w+)", block.group(1)))
+        self.assertTrue(gocritic, "no gocritic checks parsed")
+        self.assertEqual(sorted((revive | gocritic) - have_samples), [])
 
     def test_the_formatter_rejects_an_unformatted_file(self) -> None:
         bad = stage("fmt-bad", CASES / "fmt")
