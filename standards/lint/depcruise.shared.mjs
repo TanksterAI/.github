@@ -8,17 +8,20 @@ import { join, sep } from 'node:path';
 
 const beside = new URL('./lint.config.json', import.meta.url);
 const settings = JSON.parse(
-  readFileSync(existsSync(beside) ? beside : new URL('./standards/lint/lint.config.json', import.meta.url), 'utf8'),
+  readFileSync(
+    existsSync(beside) ? beside : new URL('./standards/lint/lint.config.json', import.meta.url),
+    'utf8',
+  ),
 );
 
-const escape = (text) => text.replace(/[.+^${}()|[\]\\]/g, '\\$&');
+const escapeRegex = (text) => text.replace(/[.+^${}()|[\]\\]/g, '\\$&');
 
 /** Turns the glob forms lint.config.json uses into a regular expression source (kept simple: depcruise refuses patterns it thinks slow). */
 const globToRegex = (glob) => {
   const leading = glob.startsWith('**/');
   const trailing = glob.endsWith('/**');
-  const core = glob.slice(leading ? 3 : 0, trailing ? -3 : undefined);
-  const body = escape(core).replaceAll('*', '[^/]*');
+  const core = glob.slice(leading ? '**/'.length : 0, trailing ? -'/**'.length : undefined);
+  const body = escapeRegex(core).replaceAll('*', '[^/]*');
   return `${leading ? '(^|/)' : '^'}${body}${trailing ? '(/|$)' : '$'}`;
 };
 
@@ -33,23 +36,34 @@ const internalFolders = (root) =>
         .filter((path) => !path.includes('node_modules'))
     : [];
 
-export const config = ({ srcRoot = 'src', layers = [], entryPoints = [], tsConfig = 'tsconfig.json' } = {}) => {
-  const src = escape(srcRoot);
-  const entryPaths = [`^${src}/index\\.${SCRIPT}$`, '\\.d\\.ts$', '\\.(test|spec)\\.', ...entryPoints];
+// biome-ignore lint/complexity/noExcessiveLinesPerFunction: one declarative rule table, read top to bottom
+export const config = ({
+  srcRoot = 'src',
+  layers = [],
+  entryPoints = [],
+  tsConfig = 'tsconfig.json',
+} = {}) => {
+  const src = escapeRegex(srcRoot);
+  const entryPaths = [
+    `^${src}/index\\.${SCRIPT}$`,
+    '\\.d\\.ts$',
+    '\\.(test|spec)\\.',
+    ...entryPoints,
+  ];
   const internal = internalFolders(srcRoot).map((folder) => ({
     name: 'internal-only',
     severity: 'error',
     comment: 'A folder called internal belongs to the folder that contains it.',
-    from: { pathNot: `^${escape(folder.replace(/\/internal$/, ''))}/` },
-    to: { path: `^${escape(folder)}/` },
+    from: { pathNot: `^${escapeRegex(folder.replace(/\/internal$/, ''))}/` },
+    to: { path: `^${escapeRegex(folder)}/` },
   }));
   const layering = layers.flatMap((lower, index) =>
     layers.slice(index + 1).map((higher) => ({
       name: 'layering',
       severity: 'error',
       comment: `${lower} is a lower layer than ${higher} and may not import it.`,
-      from: { path: `^${src}/${escape(lower)}/` },
-      to: { path: `^${src}/${escape(higher)}/` },
+      from: { path: `^${src}/${escapeRegex(lower)}/` },
+      to: { path: `^${src}/${escapeRegex(higher)}/` },
     })),
   );
   return {

@@ -6,6 +6,7 @@ import { bin, exec, makeLintProject, readJson, std, write } from './helpers.mjs'
 
 const config = readJson(join(std, 'biome.shared.json'));
 const rules = config.linter.rules;
+// biome-ignore lint/complexity/useMaxParams: a path into the config, in its own order
 const optionOf = (group, rule, key) => rules[group][rule].options[key];
 const levelOf = (group, rule) => {
   const setting = rules[group][rule];
@@ -30,9 +31,18 @@ const cases = [
     category: 'lint/complexity/noExcessiveCognitiveComplexity',
     file: 'src/complex.ts',
     bad: () => {
-      const depth = optionOf('complexity', 'noExcessiveCognitiveComplexity', 'maxAllowedComplexity');
-      const open = Array.from({ length: depth }, (_, i) => `${'  '.repeat(i + 1)}if (flags[${i}]) {`).join('\n');
-      const close = Array.from({ length: depth }, (_, i) => `${'  '.repeat(depth - i)}}`).join('\n');
+      const depth = optionOf(
+        'complexity',
+        'noExcessiveCognitiveComplexity',
+        'maxAllowedComplexity',
+      );
+      const open = Array.from(
+        { length: depth },
+        (_, i) => `${'  '.repeat(i + 1)}if (flags[${i}]) {`,
+      ).join('\n');
+      const close = Array.from({ length: depth }, (_, i) => `${'  '.repeat(depth - i)}}`).join(
+        '\n',
+      );
       return `export const nested = (flags: readonly boolean[]): number => {\n${open}\n${'  '.repeat(depth + 1)}return 1;\n${close}\n  return 0;\n};\n`;
     },
     good: 'export const simple = (flag: boolean): number => (flag ? 1 : 0);\n',
@@ -56,8 +66,13 @@ const cases = [
     file: 'src/nested.ts',
     bad: () => {
       const depth = optionOf('nursery', 'noExcessiveNestedBlocks', 'max') + 1;
-      const open = Array.from({ length: depth }, (_, i) => `${'  '.repeat(i + 1)}if (flags[${i}]) {`).join('\n');
-      const close = Array.from({ length: depth }, (_, i) => `${'  '.repeat(depth - i)}}`).join('\n');
+      const open = Array.from(
+        { length: depth },
+        (_, i) => `${'  '.repeat(i + 1)}if (flags[${i}]) {`,
+      ).join('\n');
+      const close = Array.from({ length: depth }, (_, i) => `${'  '.repeat(depth - i)}}`).join(
+        '\n',
+      );
       return `export const nested = (flags: readonly boolean[]): number => {\n${open}\n${'  '.repeat(depth + 1)}return 1;\n${close}\n  return 0;\n};\n`;
     },
     good: 'export const flat = (flag: boolean): number => {\n  if (flag) {\n    return 1;\n  }\n  return 0;\n};\n',
@@ -238,7 +253,11 @@ test('a function that uses this may stay a function expression', () => {
 
 test('console output is allowed in designated command-line files only', () => {
   const body = "export const run = (): void => {\n  console.log('out');\n};\n";
-  const dir = makeLintProject({ 'src/service.ts': body, 'scripts/report.ts': body, 'src/bin/cli.ts': body });
+  const dir = makeLintProject({
+    'src/service.ts': body,
+    'scripts/report.ts': body,
+    'src/bin/cli.ts': body,
+  });
   assert.ok(lintFile(dir, 'src/service.ts').out.includes('noConsole'));
   assert.ok(!lintFile(dir, 'scripts/report.ts').out.includes('noConsole'));
   assert.ok(!lintFile(dir, 'src/bin/cli.ts').out.includes('noConsole'));
@@ -250,7 +269,9 @@ test('a repository can designate its own command-line files in its stub', () => 
     'src/print.ts': body,
     'biome.json': JSON.stringify({
       extends: ['./biome.shared.json'],
-      overrides: [{ includes: ['src/print.ts'], linter: { rules: { suspicious: { noConsole: 'off' } } } }],
+      overrides: [
+        { includes: ['src/print.ts'], linter: { rules: { suspicious: { noConsole: 'off' } } } },
+      ],
     }),
   });
   assert.ok(!lintFile(dir, 'src/print.ts').out.includes('noConsole'));
@@ -258,7 +279,8 @@ test('a repository can designate its own command-line files in its stub', () => 
 
 test('a suppression must say why: without a reason it is rejected and the finding stays', () => {
   const dir = makeLintProject({
-    'src/unexplained.ts': '// biome-ignore lint/suspicious/noExplicitAny\nexport const risky: any = 1;\n',
+    'src/unexplained.ts':
+      '// biome-ignore lint/suspicious/noExplicitAny\nexport const risky: any = 1;\n',
   });
   const without = lintFile(dir, 'src/unexplained.ts');
   assert.notEqual(without.status, 0, without.out);

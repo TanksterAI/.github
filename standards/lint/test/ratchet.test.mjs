@@ -13,7 +13,15 @@ const ratchet = (dir, ...args) => {
   assert.equal(measured.status, 0, measured.out);
   return exec(
     'python3',
-    ['-I', join(dir, 'standards', 'lint', 'ratchet.py'), '--format', 'counts', '--baseline', 'lint-ratchet.json', ...args],
+    [
+      '-I',
+      join(dir, 'standards', 'lint', 'ratchet.py'),
+      '--format',
+      'counts',
+      '--baseline',
+      'lint-ratchet.json',
+      ...args,
+    ],
     { cwd: dir, input: measured.stdout },
   );
 };
@@ -24,13 +32,15 @@ test('counts runs the real tools and counts findings per rule', () => {
   const dir = makeLintProject({
     ...MARKER,
     'src/magic.ts': 'export const withTax = (price: number): number => price * 1.23;\n',
-    'src/a/index.ts': "import { b } from '../b/index.ts';\nexport const a = (): number => b() + 1;\n",
-    'src/b/index.ts': "import { a } from '../a/index.ts';\nexport const b = (): number => a() + 1;\n",
+    'src/a/index.ts':
+      "import { b } from '../b/index.ts';\nexport const a = (): number => b() + 1;\n",
+    'src/b/index.ts':
+      "import { a } from '../a/index.ts';\nexport const b = (): number => a() + 1;\n",
   });
   const result = counts(dir);
   assert.equal(result.status, 0, result.out);
   const found = JSON.parse(result.stdout);
-  assert.equal(found['ast-grep/no-todo-markers'], 1);
+  assert.equal(found['ast-grep/comment-markers'], 1);
   assert.equal(found['biome/lint/style/noMagicNumbers'], 1);
   assert.ok(found['depcruise/no-circular'] >= 1, JSON.stringify(found));
 });
@@ -45,7 +55,7 @@ test('findings in vendored standards, fixtures and generated folders are not cou
     'src/fixtures/sample.ts': '// TODO: sample\nexport const a = 1;\n',
     'dist/out.js': '// TODO: built\n',
   });
-  assert.equal(JSON.parse(counts(dir).stdout)['ast-grep/no-todo-markers'], undefined);
+  assert.equal(JSON.parse(counts(dir).stdout)['ast-grep/comment-markers'], undefined);
 });
 
 test('a tool that cannot run fails the pipe instead of counting nothing', () => {
@@ -54,7 +64,10 @@ test('a tool that cannot run fails the pipe instead of counting nothing', () => 
   unlinkSync(join(dir, 'node_modules'));
   const result = exec(
     'sh',
-    ['-c', 'node standards/lint/counts.mjs | python3 -I standards/lint/ratchet.py --format counts --baseline lint-ratchet.json'],
+    [
+      '-c',
+      'node standards/lint/counts.mjs | python3 -I standards/lint/ratchet.py --format counts --baseline lint-ratchet.json',
+    ],
     { cwd: dir },
   );
   assert.notEqual(result.status, 0, result.out);
@@ -64,7 +77,7 @@ test('with no baseline the ratchet asks for one; --init records what is there on
   const dir = makeLintProject(MARKER);
   assert.equal(ratchet(dir).status, 2);
   assert.equal(ratchet(dir, '--update', '--init').status, 0);
-  assert.equal(baselineOf(dir)['ast-grep/no-todo-markers'], 1);
+  assert.equal(baselineOf(dir)['ast-grep/comment-markers'], 1);
   assert.equal(ratchet(dir).status, 0);
 });
 
@@ -74,7 +87,7 @@ test('a count that rises fails and names the rule', () => {
   write(dir, { 'src/more.ts': '// FIXME: also later\nexport const more = 1;\n' });
   const result = ratchet(dir);
   assert.equal(result.status, 1, result.out);
-  assert.match(result.out, /ast-grep\/no-todo-markers/);
+  assert.match(result.out, /ast-grep\/comment-markers/);
 });
 
 test('a count that falls passes and is locked in by --update', () => {
@@ -87,10 +100,10 @@ test('a count that falls passes and is locked in by --update', () => {
   assert.equal(fell.status, 0, fell.out);
   assert.match(fell.out, /--update/);
   assert.equal(ratchet(dir, '--update').status, 0);
-  assert.equal(baselineOf(dir)['ast-grep/no-todo-markers'], 1);
+  assert.equal(baselineOf(dir)['ast-grep/comment-markers'], 1);
   write(dir, { 'src/marker.ts': 'export const marker = 1;\n' });
   ratchet(dir, '--update');
-  assert.equal(baselineOf(dir)['ast-grep/no-todo-markers'], undefined);
+  assert.equal(baselineOf(dir)['ast-grep/comment-markers'], undefined);
 });
 
 test('--update refuses to raise a count and leaves the baseline alone', () => {

@@ -1,0 +1,8 @@
+id: comment-markers
+language: Tsx
+severity: error
+message: Do not leave TODO, FIXME, HACK or XXX markers in comments.
+note: Do the work now, or write it down where work is tracked. A comment is not a backlog.
+rule:
+  kind: comment
+  regex: '\b(?:TODO|FIXME|HACK|XXX)\b'

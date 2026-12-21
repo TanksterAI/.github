@@ -19,10 +19,11 @@ const git = (dir, ...args) =>
     cwd: dir,
   });
 
-/** An adopted project with main committed and a feature branch checked out. */
-function branchedProject() {
+/** An adopted project with main committed (plus `extra` files) and a feature branch checked out. */
+function branchedProject(extra = {}) {
   const dir = makeAdoptedNodeProject({
     'standards/typescript/mutate-diff.mjs': copy('mutate-diff.mjs'),
+    ...extra,
   });
   git(dir, 'add', '.');
   assert.equal(git(dir, 'commit', '-q', '-m', 'chore: baseline').status, 0);
@@ -178,6 +179,18 @@ test('a file whose only change is deleted lines is skipped with a printed reason
   assert.match(result.out, /only deletions/i);
 });
 
+test('a file whose only change is its mode is skipped with a printed reason under --lines', () => {
+  const dir = branchedProject();
+  chmodSync(join(dir, 'src', 'clamp.ts'), 0o755);
+  assert.match(print(dir).out, /src\/clamp\.ts/, 'without --lines the file is still listed');
+  const result = print(dir, '--lines');
+  assert.equal(result.status, 0, result.out);
+  assert.match(
+    result.out,
+    /skipping src\/clamp\.ts: no changed line to mutate \(a mode-only change\)/,
+  );
+});
+
 test('a base ref that starts with a dash is refused before git sees it', () => {
   const dir = branchedProject();
   for (const base of ['--help', '-h', '--output=/tmp/x']) {
@@ -250,4 +263,119 @@ test('with a local Stryker it never goes through npx', () => {
     env: { PATH: `${bin}:${process.env.PATH}` },
   });
   assert.equal(existsSync(marker), false, `npx was called: ${result.out}`);
+});
+
+// Glob characters in a name are the trap: "[slug].ts" as a glob also selects "s.ts" and "l.ts".
+const BRACKET = 'src/pages/[slug].ts';
+const PAGE = 'export function slug(value: number): number {\n  return Math.max(value, 0);\n}\n';
+const NEIGHBOURS = {
+  'src/pages/s.ts': 'export const s = 1;\n',
+  'src/pages/l.ts': 'export const l = 1;\n',
+};
+const SLUG_TEST = [
+  'import { expect, it } from "vitest";',
+  'import { slug } from "../src/pages/[slug].ts";',
+  '',
+  'it("keeps the slug", () => {',
+  '  expect(slug(3)).toBe(3);',
+  '  expect(slug(-2)).toBe(1);',
+  '});',
+  '',
+].join('\n');
+
+/** A branch that changes only the bracketed page; its look-alike neighbours are unchanged. */
+function changedBracket() {
+  const dir = branchedProject({ [BRACKET]: PAGE, ...NEIGHBOURS, 'test/slug.test.ts': SLUG_TEST });
+  writeFileSync(join(dir, BRACKET), PAGE.replace('Math.max(value, 0)', 'Math.max(value, 1)'));
+  return dir;
+}
+
+test('a bracketed file name is listed as a one-character-class glob that matches only it', () => {
+  const dir = changedBracket();
+  const result = print(dir);
+  assert.equal(result.status, 0, result.out);
+  assert.equal(result.out.trim(), 'src/pages/[[]slug[]].ts');
+});
+
+test('with --lines a bracketed file name keeps its line range in the same form', () => {
+  const dir = changedBracket();
+  const result = print(dir, '--lines');
+  assert.equal(result.status, 0, result.out);
+  assert.equal(result.out.trim(), 'src/pages/[[]slug[]].ts:2-2');
+});
+
+test('every glob character in a name is written as a class, not read as a pattern', () => {
+  const dir = branchedProject({ 'src/fn(a)*?.ts': 'export const fn = 1;\n' });
+  writeFileSync(join(dir, 'src', 'fn(a)*?.ts'), 'export const fn = 2;\n');
+  const result = print(dir);
+  assert.equal(result.status, 0, result.out);
+  assert.equal(result.out.trim(), 'src/fn[(]a[)][*][?].ts');
+});
+
+test('a real run mutates only the bracketed file, not its look-alike neighbours', () => {
+  const dir = changedBracket();
+  const result = run('node', ['standards/typescript/mutate-diff.mjs', '--base', 'main'], {
+    cwd: dir,
+    timeout: 5 * 60_000,
+  });
+  assert.equal(result.status, 0, result.out);
+  assert.match(result.out, /Found 1 of \d+ file\(s\) to be mutated/, result.out);
+  assert.doesNotMatch(result.out, /Glob pattern .* did not result in any files/, result.out);
+});
+
+test('with --lines a real run mutates only the changed lines of the bracketed file', () => {
+  const dir = changedBracket();
+  const result = run(
+    'node',
+    ['standards/typescript/mutate-diff.mjs', '--base', 'main', '--lines'],
+    { cwd: dir, timeout: 5 * 60_000 },
+  );
+  assert.equal(result.status, 0, result.out);
+  assert.match(result.out, /Found 1 of \d+ file\(s\) to be mutated/, result.out);
+});
+
+test('a file name Stryker cannot take literally is refused, never dropped', () => {
+  const dir = branchedProject();
+  writeFileSync(join(dir, 'src', 'odd:1-2.ts'), 'export const odd = 1;\n');
+  const result = print(dir);
+  assert.equal(result.status, 2, result.out);
+  assert.match(result.out, /odd:1-2\.ts/);
+});
+
+test('a file name with spaces and pass-through arguments reach Stryker unchanged', () => {
+  const dir = branchedProject({
+    'src/my file.ts': 'export const spaced = (value: number): number => value * 2;\n',
+    'test/my file.test.ts': [
+      'import { expect, it } from "vitest";',
+      'import { spaced } from "../src/my file.ts";',
+      '',
+      'it("doubles", () => {',
+      '  expect(spaced(4)).toBe(8);',
+      '});',
+      '',
+    ].join('\n'),
+  });
+  writeFileSync(
+    join(dir, 'src', 'my file.ts'),
+    'export const spaced = (value: number): number => value * 2;\n// touched\n',
+  );
+  const result = run(
+    'node',
+    [
+      'standards/typescript/mutate-diff.mjs',
+      '--base',
+      'main',
+      '--',
+      '--incrementalFile',
+      'my incremental.json',
+    ],
+    { cwd: dir, timeout: 5 * 60_000 },
+  );
+  assert.equal(result.status, 0, result.out);
+  assert.match(result.out, /my file\.ts/);
+  assert.match(result.out, /Mutation score/i);
+  assert.ok(
+    existsSync(join(dir, 'my incremental.json')),
+    'the spaced pass-through argument was used',
+  );
 });

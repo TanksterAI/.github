@@ -15,6 +15,9 @@ const here = dirname(fileURLToPath(import.meta.url));
 const settings = JSON.parse(readFileSync(join(here, 'lint.config.json'), 'utf8'));
 class UsageError extends Error {}
 
+/** Room for a full report from a large repository. */
+const MAX_REPORT_BYTES = 268_435_456;
+
 const sortedEntries = (counts) => Object.entries(counts).sort(([a], [b]) => a.localeCompare(b));
 
 /** Compares counts with a baseline: what rose (new rules count from zero) and what fell. */
@@ -28,13 +31,16 @@ export const compare = (baseline, counts) => {
 };
 
 const tally = (keys) =>
-  keys.reduce((counts, key) => ({ ...counts, [key]: (counts[key] ?? 0) + 1 }), {});
+  Object.fromEntries(
+    Object.entries(Object.groupBy(keys, (key) => key)).map(([key, same]) => [key, same.length]),
+  );
 
+// biome-ignore lint/complexity/useMaxParams: a tool, its arguments and where it runs, as spawn takes them
 const tool = (name, args, cwd) => {
   const result = spawnSync(join(cwd, 'node_modules', '.bin', name), args, {
     cwd,
     encoding: 'utf8',
-    maxBuffer: 256 * 1024 * 1024,
+    maxBuffer: MAX_REPORT_BYTES,
   });
   if (result.error || result.status === null) {
     throw new UsageError(`could not run ${name}: ${result.error?.message ?? 'killed'}`);
@@ -44,27 +50,46 @@ const tool = (name, args, cwd) => {
 
 const lines = (text) => text.split('\n').filter(Boolean);
 
+/** A tool that printed no readable report did not run; that is never a count of zero. */
+const report = (name, result) => {
+  try {
+    return JSON.parse(result.stdout);
+  } catch {
+    throw new UsageError(
+      `${name} printed no report (exit ${result.status}): ${result.stderr.trim()}`,
+    );
+  }
+};
+
 const astGrep = (cwd) => {
   const globs = settings.ignore.flatMap((glob) => ['--globs', `!${glob}`]);
   const result = tool(
     'ast-grep',
-    ['scan', '-c', join(here, 'ast-grep', 'sgconfig.yml'), '--json=stream', ...globs, '.'],
+    [
+      'scan',
+      '-c',
+      join(here, 'ast-grep', 'typescript', 'sgconfig.yml'),
+      '--json=stream',
+      ...globs,
+      '.',
+    ],
     cwd,
   );
   // Exit 0 is a clean run and 1 is a run with findings. Anything else, or 1 with no output, means
   // the rules did not run: counting that as zero would let a broken rule file pass the ratchet.
   if (![0, 1].includes(result.status) || (result.status === 1 && !result.stdout)) {
-    throw new UsageError(`ast-grep did not run its rules (exit ${result.status}): ${result.stderr.trim()}`);
+    throw new UsageError(
+      `ast-grep did not run its rules (exit ${result.status}): ${result.stderr.trim()}`,
+    );
   }
   return tally(lines(result.stdout).map((line) => `ast-grep/${JSON.parse(line).ruleId}`));
 };
 
 const biome = (cwd) => {
   const result = tool('biome', ['lint', '--reporter=json', '--max-diagnostics=none', '.'], cwd);
-  const report = JSON.parse(result.stdout);
   return tally(
-    report.diagnostics
-      .filter((diagnostic) => diagnostic.severity === 'warning')
+    report('biome', result)
+      .diagnostics.filter((diagnostic) => diagnostic.severity === 'warning')
       .map((diagnostic) => `biome/${diagnostic.category}`),
   );
 };
@@ -75,12 +100,18 @@ const depcruise = (cwd) => {
     ['.', '--config', '.dependency-cruiser.mjs', '--output-type', 'json'],
     cwd,
   );
-  const report = JSON.parse(result.stdout);
-  return tally(report.summary.violations.map((violation) => `depcruise/${violation.rule.name}`));
+  return tally(
+    report('depcruise', result).summary.violations.map(
+      (violation) => `depcruise/${violation.rule.name}`,
+    ),
+  );
 };
 
 const measure = (cwd) => {
-  const merged = [astGrep, biome, depcruise].reduce((all, run) => ({ ...all, ...run(cwd) }), {});
+  // Each collector prefixes its own keys, so none can overwrite another's.
+  const merged = Object.fromEntries(
+    [astGrep, biome, depcruise].flatMap((run) => Object.entries(run(cwd))),
+  );
   return Object.fromEntries(sortedEntries(merged));
 };
 

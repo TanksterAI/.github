@@ -41,6 +41,16 @@ const untyped = [
     bad: '// eslint-disable-next-line sonarjs/no-commented-code\n// const old = compute(1);\nexport const a = 1;\n',
     good: '// eslint-disable-next-line sonarjs/no-commented-code -- the example shows the old call on purpose\n// const old = compute(1);\nexport const a = 1;\n',
   },
+  {
+    rule: 'house/ticket-id-beside-standard',
+    bad: '// The key is RSA-2048, rotated as ABC-123 asked.\nexport const a = 1;\n',
+    good: '// The key is RSA-2048 and the digest is SHA-256.\nexport const a = 1;\n',
+  },
+  {
+    rule: 'house/ticket-id-beside-standard',
+    bad: '/* TLS-1.2 only, see RSA-1234. */\nexport const a = 1;\n',
+    good: '/* TLS-1.2 only. */\nexport const a = 1;\n',
+  },
 ];
 
 for (const { rule, bad, good } of untyped) {
@@ -67,7 +77,7 @@ const typed = [
   },
   {
     rule: '@typescript-eslint/no-unsafe-type-assertion',
-    bad: 'export const parsed = JSON.parse(\'1\') as number;\n',
+    bad: "export const parsed = JSON.parse('1') as number;\n",
     good: "export const parsed = Number(JSON.parse('1'));\n",
   },
   {
@@ -112,7 +122,11 @@ test('the fast tier needs no type information, so it stays fast', () => {
 
 test('the typed tier is the fast tier plus the type-aware rules', () => {
   const dir = makeLintProject();
-  const config = exec(bin('eslint'), ['--config', 'eslint.typed.config.mjs', '--print-config', 'src/index.ts'], { cwd: dir });
+  const config = exec(
+    bin('eslint'),
+    ['--config', 'eslint.typed.config.mjs', '--print-config', 'src/index.ts'],
+    { cwd: dir },
+  );
   const printed = JSON.parse(config.stdout);
   for (const rule of [...untyped, ...typed].map((entry) => entry.rule)) {
     assert.ok(printed.rules[rule], `${rule} is in the typed tier`);
@@ -161,7 +175,10 @@ test('a baseline suppresses what exists and fails on anything new', () => {
   );
   assert.equal(baseline.status, 0, baseline.out);
   assert.ok(existsSync(join(dir, 'eslint-suppressions.json')));
-  assert.equal(eslint(dir, ['src/legacy.ts'], { extra: ['--pass-on-unpruned-suppressions'] }).status, 0);
+  assert.equal(
+    eslint(dir, ['src/legacy.ts'], { extra: ['--pass-on-unpruned-suppressions'] }).status,
+    0,
+  );
   write(dir, { 'src/legacy.ts': 'export let legacy = 1;\nlegacy = 2;\nexport let extra = 3;\n' });
   assert.notEqual(
     eslint(dir, ['src/legacy.ts'], { extra: ['--pass-on-unpruned-suppressions'] }).status,
@@ -171,7 +188,9 @@ test('a baseline suppresses what exists and fails on anything new', () => {
 
 test('pruning removes suppressions that no longer match', () => {
   const dir = makeLintProject({ 'src/legacy.ts': 'export let legacy = 1;\nlegacy = 2;\n' });
-  exec(bin('eslint'), ['--config', 'eslint.typed.config.mjs', '--suppress-all', 'src/legacy.ts'], { cwd: dir });
+  exec(bin('eslint'), ['--config', 'eslint.typed.config.mjs', '--suppress-all', 'src/legacy.ts'], {
+    cwd: dir,
+  });
   write(dir, { 'src/legacy.ts': 'export const legacy = 1;\n' });
   const pruned = exec(
     bin('eslint'),

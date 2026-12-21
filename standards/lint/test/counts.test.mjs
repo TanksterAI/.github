@@ -9,15 +9,19 @@ import { fileURLToPath } from 'node:url';
 
 const counts = join(fileURLToPath(new URL('..', import.meta.url)), 'counts.mjs');
 
-/** A scratch repository whose node_modules/.bin/ast-grep is a stand-in with the given behaviour. */
-function repoWithAstGrep(script) {
+/** A scratch repository whose node_modules/.bin holds stand-ins with the given behaviour. */
+function repoWithTools(tools) {
   const cwd = mkdtempSync(join(tmpdir(), 'ts-std-counts-'));
   const bin = join(cwd, 'node_modules', '.bin');
   mkdirSync(bin, { recursive: true });
-  writeFileSync(join(bin, 'ast-grep'), `#!/bin/sh\n${script}\n`);
-  chmodSync(join(bin, 'ast-grep'), 0o755);
+  for (const [name, script] of Object.entries(tools)) {
+    writeFileSync(join(bin, name), `#!/bin/sh\n${script}\n`);
+    chmodSync(join(bin, name), 0o755);
+  }
   return cwd;
 }
+
+const repoWithAstGrep = (script) => repoWithTools({ 'ast-grep': script });
 
 test('a broken ast-grep run fails the count with its own message, not a zero count', () => {
   const cwd = repoWithAstGrep('echo "invalid rule file: no-such-rule.yml" >&2; exit 2');
@@ -33,3 +37,22 @@ test('ast-grep exiting 1 with no output is treated as a failed run, not as no fi
   assert.equal(result.status, 2);
   assert.match(result.stderr, /did not run its rules \(exit 1\)/);
 });
+
+const CRASH = 'echo "bad configuration" >&2; exit 1';
+const EMPTY_BIOME = `echo '{"diagnostics":[]}'`;
+
+for (const [name, tools] of [
+  ['biome', { 'ast-grep': 'exit 0', biome: CRASH }],
+  ['depcruise', { 'ast-grep': 'exit 0', biome: EMPTY_BIOME, depcruise: CRASH }],
+]) {
+  test(`${name} printing no report fails the count and says why`, () => {
+    const cwd = repoWithTools(tools);
+    const result = spawnSync(process.execPath, [counts], { cwd, encoding: 'utf8' });
+    assert.equal(result.status, 2);
+    assert.match(
+      result.stderr,
+      new RegExp(`${name} printed no report \\(exit 1\\): bad configuration`),
+    );
+    assert.equal(result.stdout, 'counting failed\n');
+  });
+}

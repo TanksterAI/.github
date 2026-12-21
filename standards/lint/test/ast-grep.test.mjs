@@ -3,7 +3,7 @@ import { cpSync, existsSync, mkdtempSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, relative } from 'node:path';
 import { test } from 'node:test';
-import { exec, fixtures, lint, ruleIds, scan, walk } from './helpers.mjs';
+import { fixtures, lint, ruleIds, scan, walk } from './helpers.mjs';
 
 const rules = ruleIds();
 const root = join(fixtures, 'ast-grep');
@@ -17,7 +17,7 @@ const inside = (id, kind) =>
   findings.filter((finding) => finding.file.startsWith(`${join(id, kind)}/`));
 
 test('there are rules to test, and ids are unique', () => {
-  assert.ok(rules.length >= 26, `found ${rules.length} rules`);
+  assert.ok(rules.length >= 17, `found ${rules.length} rules`);
   assert.equal(new Set(rules.map((rule) => rule.id)).size, rules.length);
 });
 
@@ -70,27 +70,27 @@ test('every rule says what is wrong and what to do', () => {
   }
 });
 
-test('the comment rules are rendered from their one source', () => {
-  const result = exec(process.execPath, [join(lint, 'ast-grep', 'render-comment-rules.mjs'), '--check']);
-  assert.equal(result.status, 0, result.out);
-});
+// Every language states the ticket-id and banner definitions the same way, so one cannot drift into
+// letting through what another refuses. Go's copy is the reference.
+const quoted = (language, name) =>
+  [
+    ...readFileSync(join(lint, 'ast-grep', language, 'rules', `${name}.yml`), 'utf8').matchAll(
+      /^\s*(?:- )?regex: '(.+)'$/gm,
+    ),
+  ].map((match) => match[1]);
 
-test('the comment rules cover every language in the source file', () => {
-  const source = JSON.parse(readFileSync(join(lint, 'ast-grep', 'comment-rules.json'), 'utf8'));
-  for (const language of source.languages) {
-    for (const rule of source.rules) {
-      assert.ok(
-        rules.some((entry) => entry.id === `${rule.id}${language.suffix}`),
-        `${rule.id}${language.suffix} exists`,
-      );
-    }
-  }
-});
+for (const name of ['comment-ticket-id', 'comment-banner']) {
+  test(`${name}: every Go pattern is used unchanged`, () => {
+    const go = quoted('go', name);
+    assert.ok(go.length > 0, 'the Go rule states its patterns');
+    const own = quoted('typescript', name);
+    for (const pattern of go) assert.ok(own.includes(pattern), `missing ${pattern}`);
+  });
+}
 
 test('a file the config scopes to tests is not flagged outside tests', () => {
   const outside = findings.filter(
-    (finding) =>
-      finding.ruleId === 'no-sleep-in-tests' && finding.file.endsWith('wait.ts'),
+    (finding) => finding.ruleId === 'no-sleep-in-tests' && finding.file.endsWith('wait.ts'),
   );
   assert.deepEqual(outside, []);
 });

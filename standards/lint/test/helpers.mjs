@@ -24,8 +24,8 @@ export { bin, readJson, run, std, versions };
 export const here = dirname(fileURLToPath(import.meta.url));
 export const lint = dirname(here);
 export const fixtures = join(here, 'fixtures');
-export const rulesDir = join(lint, 'ast-grep', 'rules');
-export const sgConfig = join(lint, 'ast-grep', 'sgconfig.yml');
+export const rulesDir = join(lint, 'ast-grep', 'typescript', 'rules');
+export const sgConfig = join(lint, 'ast-grep', 'typescript', 'sgconfig.yml');
 
 export const walk = (dir) =>
   readdirSync(dir, { withFileTypes: true }).flatMap((entry) =>
@@ -33,6 +33,7 @@ export const walk = (dir) =>
   );
 
 /** Like run(), but keeps stdout apart so JSON output can be parsed. */
+// biome-ignore lint/complexity/useMaxParams: a command, its arguments and its options, as spawn takes them
 export function exec(command, args, options = {}) {
   const { NODE_TEST_CONTEXT: _runnerMarker, ...inherited } = process.env;
   const result = spawnSync(command, args, {
@@ -122,13 +123,12 @@ export function write(dir, files) {
 }
 
 /** ESLint findings (rule ids) for a project, in the given tier. */
+// biome-ignore lint/complexity/useMaxParams: a project, the files to lint and the options
 export function eslint(dir, files, { typed = false, extra = [] } = {}) {
   const config = typed ? 'eslint.typed.config.mjs' : 'eslint.config.mjs';
-  const result = exec(
-    bin('eslint'),
-    ['--config', config, '--format', 'json', ...extra, ...files],
-    { cwd: dir },
-  );
+  const result = exec(bin('eslint'), ['--config', config, '--format', 'json', ...extra, ...files], {
+    cwd: dir,
+  });
   let report = [];
   try {
     report = JSON.parse(result.stdout);
