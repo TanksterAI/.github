@@ -570,6 +570,10 @@ def git(cwd: Path, *args: str) -> str:
     return r.stdout
 
 
+SAVED = "pyproject.toml.mutmut-diff.saved"
+LOCK = "pyproject.toml.mutmut-diff.lock"
+
+
 class MutmutDiffUnit(unittest.TestCase):
     def setUp(self) -> None:
         self.m = load_mutmut_diff()
@@ -734,6 +738,7 @@ class MutmutDiffUnit(unittest.TestCase):
             "stray end": begin + "only_mutate = []\n" + end + rest + end,
             "extra key": begin + "only_mutate = []\ndebug = true\n" + end,
             "extra key alone": begin + "debug = true\n" + end,
+            "a cache directory": begin + 'mutants_dir = "x"\n' + end,
             "extra table": begin + "only_mutate = []\n[tool.x]\na = 1\n" + end,
             "wrong type": begin + "only_mutate = [1]\n" + end,
             "not TOML": begin + "only_mutate = [\n" + end,
@@ -825,7 +830,7 @@ class MutmutDiffUnit(unittest.TestCase):
         before = self._tree()
         err = io.StringIO()
         with (
-            mock.patch.object(self.m, "run_mutmut", side_effect=AssertionError("ran")),
+            mock.patch.object(self.m.subprocess, "run", side_effect=AssertionError("ran")),
             contextlib.redirect_stderr(err),
         ):
             try:
@@ -837,118 +842,111 @@ class MutmutDiffUnit(unittest.TestCase):
         self.assertNotIn("Traceback", err.getvalue())
         return err.getvalue()
 
-    def test_only_the_selection_is_cleared_from_the_cache(self) -> None:
-        kept = {
-            "mutants/src/b.py": "b\n",
-            "mutants/src/b.py.meta": '{"exit_code_by_key": {}}',
-            "mutants/src/a.pyx": "a\n",
-            "mutants/notes.txt": "mine\n",
-        }
-        with self._project(files={**self.CACHE, **kept}) as cfg:
-            self.assertTrue(self.m._clear_cache(cfg, ["src/a.py"]))
-            left = {n for n in self._tree() if n.startswith("mutants/")}
-            self.assertEqual(left, set(kept))
-            self.assertTrue(Path("src/a.py").is_file())
+    def _passes(self) -> Path:
+        """--run succeeds, every project file is as it was, and mutmut had an empty directory
+        of its own that is gone afterwards."""
+        before = self._tree()
+        seen: list[Path] = []
 
-    def test_a_first_run_has_nothing_to_clear(self) -> None:
-        with self._project() as cfg:
-            self.assertTrue(self.m._clear_cache(cfg, ["src/a.py"]))
+        def fake_run(cmd: list[str], **_: object) -> subprocess.CompletedProcess[str]:
+            if cmd[-1] == "run":
+                self.assertEqual(self._tree().keys() - before.keys(), {SAVED, LOCK})
+                table = tomllib.loads(Path("pyproject.toml").read_text(encoding="utf-8"))
+                cache = Path(table["tool"]["mutmut"]["mutants_dir"])
+                self.assertEqual(list(cache.iterdir()), [])
+                (cache / "src").mkdir()
+                seen.append(cache)
+            return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
 
-    def test_a_run_that_died_early_leaves_a_cache_that_can_be_cleared(self) -> None:
-        """No statistics yet: a mutated copy has its results beside it, and a plain copy says
-        nothing the source does not."""
-        for gone in (("mutmut-stats.json",), ("mutmut-stats.json", "a.py.meta", "a.py.spans")):
-            files = {k: v for k, v in self.CACHE.items() if not k.endswith(gone)}
-            if len(gone) > 1:
-                files["mutants/src/a.py"] = "x = 1\n"
-            with self.subTest(gone=gone), self._project(files=files) as cfg:
-                self.assertTrue(self.m._clear_cache(cfg, ["src/a.py"]))
-                self.assertFalse(Path("mutants/src/a.py").exists())
+        with (
+            mock.patch.object(self.m.subprocess, "run", fake_run),
+            contextlib.redirect_stdout(io.StringIO()),
+        ):
+            self.assertEqual(self.m.main(["--run", "--files", "src/a.py"]), 0)
+        self.assertEqual(self._tree(), before)
+        self.assertFalse(seen[0].exists())
+        self.assertFalse(seen[0].is_relative_to(Path.cwd()))
+        return seen[0]
 
-    def test_a_cache_directory_that_overlaps_the_code_is_refused(self) -> None:
-        """mutants_dir = "src" with source_paths = ["src"] would remove a real src/src/a.py."""
-        real = {"src/src/a.py": "mine = 1\n", "pkg/src/a.py": "mine = 1\n"}
-        cases = (
-            ('mutants_dir = "src"',),
-            ('mutants_dir = "pkg"', 'source_paths = ["src", "pkg/inner"]'),
-            ('mutants_dir = "pkg"', 'also_copy = ["pkg"]'),
-            ('mutants_dir = "tests"',),
-        )
-        for settings in cases:
-            with self.subTest(settings=settings), self._project(*settings, files=real):
-                self.assertIn("overlaps", self._refused())
+    def test_run_uses_a_new_private_cache_and_touches_no_project_file(self) -> None:
+        kept = {"mutants/src/b.py": "b\n", "mutants/notes.txt": "mine\n"}
+        with self._project(files={**self.CACHE, **kept}):
+            self.assertNotEqual(self._passes(), self._passes())
+        with self._project():
+            self._passes()
 
-    def test_a_cache_directory_linked_to_by_a_source_root_is_refused(self) -> None:
-        with self._project('source_paths = ["src", "alias"]', files=self.CACHE):
-            Path("alias").symlink_to("mutants")
-            self.assertIn("overlaps", self._refused())
-
-    def test_a_cache_directory_that_is_not_directly_in_the_project_is_refused(self) -> None:
-        for value in (".", "..", "", "../other", "build/mutants", "/tmp/mutants"):  # noqa: S108
-            with self.subTest(value=value), self._project(f'mutants_dir = "{value}"'):
-                self.assertIn("directly in the project", self._refused())
-        with self._project("mutants_dir = 1"):
-            self.assertIn("directly in the project", self._refused())
-
-    def test_a_linked_cache_directory_is_refused(self) -> None:
+    def test_run_never_follows_or_removes_a_link_named_mutants(self) -> None:
         for target in (".", "src", "elsewhere", "mutants", "missing"):
             with self.subTest(target=target), self._project(files={"elsewhere/src/a.py": "x"}):
                 Path("mutants").symlink_to(target)
-                self.assertRegex(self._refused(), "not a real directory|overlaps")
-
-    def test_a_link_inside_the_cache_directory_is_refused(self) -> None:
-        stats = {k: v for k, v in self.CACHE.items() if k.endswith("stats.json")}
-        with self._project(files={**stats, "elsewhere/a.py": "mine\n"}):
+                self._passes()
+                self.assertTrue(Path("mutants").is_symlink())
+        with self._project(files={"mutants/x": "x", "elsewhere/a.py": "mine\n"}):
             Path("mutants/src").symlink_to("../elsewhere")
-            self.assertIn("symlink", self._refused())
-        for name in ("a.py", "a.py.meta", "a.py.spans"):
-            files = {k: v for k, v in self.CACHE.items() if not k.endswith("/" + name)}
-            with self.subTest(name=name), self._project(files={**files, "mine": "mine\n"}):
-                Path("mutants/src", name).symlink_to("../../mine")
-                self.assertRegex(self._refused(), "symlink|not a regular file")
+            self._passes()
 
-    def test_a_cache_directory_git_tracks_files_in_is_refused(self) -> None:
+    def test_run_leaves_files_git_tracks_in_mutants(self) -> None:
         with self._project(files=self.CACHE):
             git(Path(), "add", "-f", "mutants/src/a.py")
-            self.assertIn("git tracks", self._refused())
+            self._passes()
 
-    def test_a_cache_directory_outside_git_is_refused(self) -> None:
-        with self._project(files=self.CACHE):
-            shutil.rmtree(".git")
-            with mock.patch.dict(os.environ, {"GIT_CEILING_DIRECTORIES": str(Path.cwd().parent)}):
-                self.assertIn("git", self._refused())
+    def test_run_refuses_a_cache_directory_the_project_sets(self) -> None:
+        """No value is safe to reuse: "src" with a source root of "src" or "." names real code."""
+        real = {"src/src/a.py": "mine = 1\n", "pkg/src/a.py": "mine = 1\n"}
+        cases = (
+            ('mutants_dir = "src"',),
+            ('mutants_dir = "src"', 'source_paths = ["."]'),
+            ('mutants_dir = "pkg"', 'source_paths = ["src", "pkg/inner"]'),
+            ('mutants_dir = "pkg"', 'also_copy = ["pkg"]'),
+            *((f'mutants_dir = "{v}"',) for v in ("mutants", "tests", ".", "..", "", "../other")),
+            ("mutants_dir = 1",),
+        )
+        for settings in cases:
+            with self.subTest(settings=settings), self._project(*settings, files=real):
+                self.assertIn("mutants_dir", self._refused())
 
-    def test_files_mutmut_did_not_write_are_refused(self) -> None:
-        cases = {
-            "a copy with no run behind it": {"mutants/src/a.py": "mine = 1\n"},
-            "other statistics": {**self.CACHE, "mutants/mutmut-stats.json": '{"mine": 1}'},
-            "a list": {**self.CACHE, "mutants/mutmut-stats.json": "[]"},
-            "other results": {**self.CACHE, "mutants/src/a.py.meta": "{}"},
-            "not JSON": {**self.CACHE, "mutants/src/a.py.spans": "mine"},
-        }
-        for name, files in cases.items():
-            with self.subTest(case=name), self._project(files=files):
-                self.assertIn("Nothing was removed", self._refused())
+    def test_run_refuses_a_block_an_interrupted_run_filled(self) -> None:
+        with self._project() as cfg:
+            self._killed_run(cfg)
+            self.m.saved_path(cfg).unlink()
+            self.assertIn("--restore", self._refused())
+            self.assertEqual(self.m.main(["--restore"]), 0)
+            self.assertEqual(self.m.read_block(cfg), "only_mutate = []\n")
 
-    def test_a_named_file_outside_the_project_is_refused(self) -> None:
-        with self._project('source_paths = ["."]', files=self.CACHE):
-            for name in ("src/../../a.py", str(Path("src/a.py").resolve())):
-                with self.subTest(name=name):
-                    self.assertIn("not a plain path", self._refused(name))
+    def test_no_room_for_a_cache_is_exit_2(self) -> None:
+        full = mock.Mock(side_effect=OSError("no space left"))
+        with self._project(), mock.patch.object(self.m.tempfile, "TemporaryDirectory", full):
+            self.assertIn("no space left", self._refused())
 
-    def test_a_cache_that_cannot_be_cleared_is_exit_2(self) -> None:
+    def test_the_change_of_each_unkilled_mutant_is_shown_up_to_a_limit(self) -> None:
+        limit = self.m.SHOWN_MUTANTS
+        names = [f"pkg.a.x__mutmut_{i}" for i in range(limit + 3)]
+        results = "".join(f"    {n}: survived\n" for n in names)
+        results += "    pkg.a.y__mutmut_1: caught by type check\n"
+        shown: list[str] = []
+
+        def fake_run(cmd: list[str], **_: object) -> subprocess.CompletedProcess[str]:
+            if cmd[-2] == "show":
+                shown.append(cmd[-1])
+                return subprocess.CompletedProcess(cmd, cmd[-1] == names[1], "a diff\n", "")
+            return subprocess.CompletedProcess(cmd, 0, results, "")
+
+        out = io.StringIO()
         with (
-            self._project(files=self.CACHE),
-            mock.patch.object(self.m.Path, "unlink", side_effect=OSError("read-only")),
-            contextlib.redirect_stderr(io.StringIO()) as err,
+            mock.patch.object(self.m.subprocess, "run", fake_run),
+            contextlib.redirect_stdout(out),
         ):
-            self.assertFalse(self.m._clear_cache(Path("pyproject.toml"), ["src/a.py"]))
-            self.assertIn("cannot clear", err.getvalue())
+            self.m._mutmut_and_gate(None)
+        self.assertEqual(shown, names[:limit])
+        self.assertEqual(out.getvalue().count("a diff"), limit - 1)
+        self.assertIn(f"cannot show {names[1]}", out.getvalue())
+        self.assertIn("3 more unkilled mutants", out.getvalue())
 
     def _killed_run(self, cfg: Path) -> None:
         """The state SIGKILL leaves behind: the copy saved, the block filled."""
         self.m._save_original(cfg, self.m.read_block(cfg))
-        self.m.write_block(cfg, 'only_mutate = ["src/a.py"]\n')
+        filled = f'{self.m.FILLED}mutants_dir = "/gone"\nonly_mutate = ["src/a.py"]\n'
+        self.m.write_block(cfg, filled)
 
     def test_restore_is_byte_identical_for_every_kind_of_block(self) -> None:
         bodies = ("", "# mine\n", "only_mutate = []\n", 'only_mutate = ["src/kept.py"]\n')
@@ -1859,6 +1857,7 @@ class MutmutDiffCli(NeedsUv):
                 second = self.gate(d, "src/pkg/b.py")
                 self.assertEqual(second.returncode, 1, second.stdout + second.stderr)
                 self.assertRegex(second.stdout, r"pkg\.b\.\S+: survived")
+                self.assertRegex(second.stdout, r"(?m)^-    return x \+ y$")  # the change
                 self.assertIn("mutmut-diff: no tests: 0", second.stdout)
                 self.assertNotIn("pkg.a.", second.stdout)
 
@@ -1883,8 +1882,8 @@ class MutmutDiffCli(NeedsUv):
         r = self.gate(d, "src/pkg/a[1].py")
         self.assertEqual(r.returncode, 1, r.stdout + r.stderr)  # is_pos has no test
         self.assertIn("pkg.a[1].", r.stdout)
-        self.assertIn("mutmut", (d / "mutants/src/pkg/a[1].py").read_text())
-        self.assertNotIn("mutmut", (d / "mutants/src/pkg/a1.py").read_text())
+        self.assertNotIn("pkg.a1.", r.stdout)
+        self.assertFalse((d / "mutants").exists())
 
     def test_an_untested_file_fails_the_zero_survivor_gate(self) -> None:
         """A fully killed, covered file plus a file no test reaches: --max-survivors 0 must

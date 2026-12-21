@@ -55,13 +55,14 @@ compare it with `git diff pyproject.toml`, then delete it by hand. It also refus
 anything outside the block changed since the interrupted run (you switched branch, or edited
 a setting), because the saved selection belongs to the old file: so restore before you do
 either, or set the block by hand and delete the copy. With no saved copy it
-empties only a block that `--write` filled: a selection of your own is left as it is.
+empties only a block this script filled: a selection of your own is left as it is.
 
-`--run` first removes mutmut's cached statistics and its cached files for the selected
-sources (in `mutants/`), because mutmut does not notice a new selection. So a second run
-in the same checkout tests every selected mutant again. It removes nothing, and exits 2,
-unless that directory is a real one directly in the project, apart from the source and test
-directories, with no symlink on the way and nothing git tracks, and the files are mutmut's.
+`--run` gives mutmut a new, private cache directory each time and removes it afterwards,
+because mutmut does not notice a new selection and would reuse stale results. It never
+touches `mutants/`, and it refuses a `mutants_dir` setting. `mutmut show` has nothing to
+read after such a run, so the run prints the changes itself. The directory is under
+`TMPDIR`: if your tests look for the repository above them, point `TMPDIR` into it, at a
+directory git ignores and outside `source_paths`.
 
 Run the `mutation` command with the Hypothesis profile set, so property tests are
 small and repeatable under mutmut:

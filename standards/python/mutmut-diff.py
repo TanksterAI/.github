@@ -40,9 +40,11 @@ An edit made to the config by its owner in the moment between the script's read
 and its replace is not protected, so keep the config idle while a run goes.
 
 `--run` puts back only the managed block, never the rest of the file, so edits
-made to other tables while mutmut runs are kept. Before mutmut runs it removes
-mutmut's cached statistics and its cached files for the selection, because mutmut
-does not notice a new selection and would reuse them.
+made to other tables while mutmut runs are kept. It gives mutmut a new, private
+cache directory (under TMPDIR) and removes it afterwards, because mutmut does not
+notice a new selection and would reuse stale results. `mutants/` is never touched.
+It prints the change each unkilled mutant makes, up to a limit, since `mutmut show`
+has no cache to read afterwards.
 Needs Python 3.11 or newer (tomllib) and git. Standard library only.
 """
 
@@ -52,7 +54,6 @@ import argparse
 import contextlib
 import fnmatch
 import hashlib
-import json
 import os
 import re
 import shutil
@@ -71,8 +72,8 @@ EXIT_NOTHING = 3
 LOCK_SUFFIX = ".mutmut-diff.lock"
 TMP_SUFFIX = ".mutmut-diff.tmp"
 SAVED_SUFFIX = ".mutmut-diff.saved"
-# Marks a block --write filled, so --restore empties only what the script itself put there.
-FILLED = "# filled by mutmut-diff --write; --restore empties it\n"
+# Marks a block the script filled, so --restore empties only what the script itself put there.
+FILLED = "# filled by mutmut-diff; --restore empties it\n"
 EMPTY = "only_mutate = []\n"
 # First line of a saved selection: the hash ties it to the config it was taken from.
 SAVED_HEADER = "# mutmut-diff saved block; sha256 of the rest of the config: "
@@ -85,6 +86,8 @@ _BLOCK = re.compile(
 # counts, the named ones ("survived": it got past the tests; "no tests": no test reaches it;
 # "timeout", "suspicious", "not checked": no verdict) and any other mutmut adds later.
 _RESULT_LINE = re.compile(r"^[ \t]*(\S+): ([^\n]*\S)[ \t]*$", re.M)
+PASSING_STATUSES = ("killed", "caught by type check")
+SHOWN_MUTANTS = 20
 _TEST_DIRS = frozenset({"test", "tests"})
 _TOML_ESCAPE = {'"': '\\"', "\\": "\\\\"}
 
@@ -348,13 +351,16 @@ def _find_block(path: Path, text: str) -> re.Match[str]:
         table = tomllib.loads(m["body"])
     except tomllib.TOMLDecodeError as exc:
         raise _bad_config(path, f"the managed block is not valid TOML: {exc}") from None
+    if FILLED.strip() in m["body"].splitlines():
+        table.pop("mutants_dir", None)  # a run's private cache directory
     if not _may_be_block(table):
         raise _bad_config(path, "the managed block may hold only only_mutate, a list of strings")
     return m
 
 
 def _may_be_block(table: dict[str, object]) -> bool:
-    """Whether this is all a managed block may hold: only_mutate, a list of strings, or nothing."""
+    """Whether this is all an owner's managed block may hold: only_mutate, a list of strings, or
+    nothing."""
     files = table.get("only_mutate", [])
     return (
         set(table) <= {"only_mutate"}
@@ -396,7 +402,7 @@ def count_unkilled(results_output: str) -> Counter[str]:
     count. Every other status does, so an unknown or new status fails closed.
     """
     counts = Counter(status for _name, status in _RESULT_LINE.findall(results_output))
-    for passing in ("killed", "caught by type check"):
+    for passing in PASSING_STATUSES:
         counts.pop(passing, None)
     return counts
 
@@ -518,104 +524,23 @@ def _restore(config: Path, original: str) -> bool:
     return _drop_saved(config)
 
 
-def _clear_cache(config: Path, files: list[str]) -> bool:
-    """Drop what mutmut cached about the selected files. False (and a message) on failure.
-
-    mutmut does not notice that only_mutate changed. A file selected for the first time keeps
-    the plain copy of the last run (no mutants at all) or is judged by test statistics that
-    never saw it ("no tests"). The statistics and each selected file's copy, results and line
-    index are removed together: without the statistics mutmut cannot tell that a test changed,
-    so results it kept would be stale. Everything is checked before anything is removed, and
-    whatever is not plainly mutmut's own file is refused.
-    """
-    root = _cache_root(config)
-    if not os.path.lexists(root):
-        return True
-    targets = _cache_targets(config, root, files)
-    try:
-        for target in targets:
-            target.unlink(missing_ok=True)
-    except OSError as exc:
-        print(f"mutmut-diff: cannot clear mutmut's cache: {exc}", file=sys.stderr)
-        return False
-    return True
-
-
-def _cache_root(config: Path) -> Path:
-    """mutmut's directory, only if it is a plain name in the project, apart from its code."""
-    table = _mutmut_table(config)
-    raw = table.get("mutants_dir", "mutants")
-    root = Path(raw) if isinstance(raw, str) else Path()
-    if len(root.parts) != 1 or root.is_absolute() or root.name in ("", ".."):
-        raise _bad_config(
-            config, f"mutants_dir {raw!r} must be a directory directly in the project"
+def _show(results: str) -> None:
+    """The change each unkilled mutant makes. mutmut cannot show it once its cache is gone."""
+    names = [
+        name for name, status in _RESULT_LINE.findall(results) if status not in PASSING_STATUSES
+    ]
+    for name in names[:SHOWN_MUTANTS]:
+        r = subprocess.run(  # noqa: S603
+            [sys.executable, "-m", "mutmut", "show", name],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            check=False,
         )
-    project, real = os.path.realpath("."), os.path.realpath(root)
-    # mutmut copies the tests by itself, whether or not also_copy names them.
-    copied = [*_string_list(config, table, "also_copy", []), "tests", "test"]
-    for entry in _string_list(config, table, "source_paths", ["src"]) + copied:
-        other = os.path.realpath(entry)
-        if other != project and os.path.commonpath([other, real]) in (other, real):
-            raise _bad_config(config, f"mutants_dir {raw!r} overlaps {entry!r}, which mutmut reads")
-    return root
-
-
-def _cache_targets(config: Path, root: Path, files: list[str]) -> list[Path]:
-    """The files to remove, each one checked: SystemExit for any that may not be mutmut's."""
-    if root.is_symlink() or not root.is_dir():
-        raise _cannot_clear(root, "it is not a real directory")
-    if git("--literal-pathspecs", "ls-files", "-z", "--", str(root)):
-        raise _cannot_clear(root, "git tracks files in it")
-    stats = root / "mutmut-stats.json"
-    ran = _is_cache_file(stats, "tests_by_mangled_function_name")
-    targets = [stats]
-    for name in files:
-        if Path(name).is_absolute() or ".." in Path(name).parts:
-            raise _bad_config(config, f"{name!r} is not a plain path in the project")
-        copy = root / name
-        if _through_symlink(copy):
-            raise _cannot_clear(copy, "it is, or is reached through, a symlink")
-        results = copy.with_name(copy.name + ".meta")
-        mutated = _is_cache_file(results, "exit_code_by_key")
-        spans = copy.with_name(copy.name + ".spans")
-        _is_cache_file(spans, "spans")
-        # mutmut copies every source file on each run and mutates the selected ones. Without a
-        # sign of a run, only a copy that holds nothing the source lacks may go.
-        if copy.exists() and not (ran or mutated or _same_text(copy, Path(name))):
-            raise _cannot_clear(copy, "nothing shows that mutmut wrote it")
-        targets += [copy, results, spans]
-    return targets
-
-
-def _is_cache_file(path: Path, key: str) -> bool:
-    """Whether mutmut wrote this file. A file of that name that it did not write is refused."""
-    if not os.path.lexists(path):
-        return False
-    try:
-        if path.is_symlink() or not path.is_file():
-            raise _cannot_clear(path, "it is not a regular file")
-        data = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError) as exc:
-        raise _cannot_clear(path, f"it cannot be read as mutmut's: {exc}") from None
-    if not isinstance(data, dict) or key not in data:
-        raise _cannot_clear(path, "it is not in mutmut's format")
-    return True
-
-
-def _same_text(copy: Path, source: Path) -> bool:
-    try:
-        return copy.read_bytes() == source.read_bytes()
-    except OSError:
-        return False
-
-
-def _cannot_clear(path: Path, why: str) -> SystemExit:
-    print(
-        f"mutmut-diff: {path} may not be mutmut's cache: {why}. Nothing was removed. If it is "
-        "only mutmut's, delete the directory by hand; if not, set mutants_dir to another name.",
-        file=sys.stderr,
-    )
-    return SystemExit(EXIT_USAGE)
+        print(r.stdout if r.returncode == 0 else f"mutmut-diff: cannot show {name}")
+    if len(names) > SHOWN_MUTANTS:
+        print(f"mutmut-diff: {len(names) - SHOWN_MUTANTS} more unkilled mutants are not shown")
 
 
 def _mutmut_and_gate(max_survivors: int | None) -> int:
@@ -636,6 +561,7 @@ def _mutmut_and_gate(max_survivors: int | None) -> int:
         print(res.stderr, end="", file=sys.stderr)
         return EXIT_USAGE
     print(res.stdout, end="")
+    _show(res.stdout)
     unkilled = count_unkilled(res.stdout)
     print(f"mutmut-diff: survivors: {unkilled['survived']}")
     print(f"mutmut-diff: no tests: {unkilled['no tests']}")
@@ -657,6 +583,11 @@ def _mutmut_and_gate(max_survivors: int | None) -> int:
 def run_mutmut(config: Path, body: str, max_survivors: int | None) -> int:
     """Fill the block, run mutmut, gate, put the block back.
 
+    mutmut gets a private cache directory, removed afterwards. In a directory it has used
+    before, it does not notice that only_mutate changed: a file selected for the first time has
+    no mutants, or is judged by test statistics that never saw it ("no tests"). A fresh
+    directory has nothing stale in it, and nothing of the project's has to be deleted.
+
     Exit codes follow commands.md: 0 done, 1 gate tripped, 2 mutmut or config error. A
     failed write or restore is 2 (the restore is still attempted after a failed write, since a
     write can fail after it has replaced the file), and a failed restore is 2 even when the
@@ -669,6 +600,23 @@ def run_mutmut(config: Path, body: str, max_survivors: int | None) -> int:
     except (OSError, UnicodeDecodeError) as exc:
         print(f"mutmut-diff: cannot read the managed block in {config}: {exc}", file=sys.stderr)
         return EXIT_USAGE
+    if "mutants_dir" in _mutmut_table(config):
+        raise _bad_config(
+            config,
+            "[tool.mutmut] sets mutants_dir, but --run gives mutmut a private directory. Remove "
+            "the setting; if an interrupted run left it in the managed block, run --restore",
+        )
+    try:
+        cache = tempfile.TemporaryDirectory(prefix="mutmut-diff-", ignore_cleanup_errors=True)
+    except OSError as exc:
+        print(f"mutmut-diff: cannot create a cache directory: {exc}", file=sys.stderr)
+        return EXIT_USAGE
+    with cache:
+        filled = f"{FILLED}mutants_dir = {toml_string(cache.name)}\n{body}"
+        return _run_filled(config, original, filled, max_survivors)
+
+
+def _run_filled(config: Path, original: str, filled: str, max_survivors: int | None) -> int:
     code = EXIT_USAGE
     try:
         _save_original(config, original)
@@ -680,7 +628,7 @@ def run_mutmut(config: Path, body: str, max_survivors: int | None) -> int:
         return EXIT_USAGE
     try:
         try:
-            write_block(config, body)
+            write_block(config, filled)
         except (OSError, UnicodeDecodeError) as exc:
             # The replace is atomic, so a failure before it leaves the config as it was.
             print(
@@ -795,8 +743,6 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.run:
         with exclusive(args.config):
-            if not _clear_cache(args.config, files):
-                return EXIT_USAGE
             return run_mutmut(args.config, body, args.max_survivors)
     if args.write:
         try:
