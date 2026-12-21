@@ -51,12 +51,17 @@ in this order: check that no run is active, delete the lock file, run
 run saved it in `pyproject.toml.mutmut-diff.saved`), then check
 `git diff pyproject.toml` before committing. `--restore` refuses a saved copy it
 cannot verify (not a regular file, or not an `only_mutate` list) and changes nothing:
-compare it with `git diff pyproject.toml`, then delete it by hand. With no saved copy it
+compare it with `git diff pyproject.toml`, then delete it by hand. It also refuses when
+anything outside the block changed since the interrupted run (you switched branch, or edited
+a setting), because the saved selection belongs to the old file: so restore before you do
+either, or set the block by hand and delete the copy. With no saved copy it
 empties only a block that `--write` filled: a selection of your own is left as it is.
 
 `--run` first removes mutmut's cached statistics and its cached files for the selected
 sources (in `mutants/`), because mutmut does not notice a new selection. So a second run
-in the same checkout tests every selected mutant again.
+in the same checkout tests every selected mutant again. It removes nothing, and exits 2,
+unless that directory is a real one directly in the project, apart from the source and test
+directories, with no symlink on the way and nothing git tracks, and the files are mutmut's.
 
 Run the `mutation` command with the Hypothesis profile set, so property tests are
 small and repeatable under mutmut:

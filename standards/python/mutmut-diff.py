@@ -51,6 +51,8 @@ from __future__ import annotations
 import argparse
 import contextlib
 import fnmatch
+import hashlib
+import json
 import os
 import re
 import shutil
@@ -72,6 +74,8 @@ SAVED_SUFFIX = ".mutmut-diff.saved"
 # Marks a block --write filled, so --restore empties only what the script itself put there.
 FILLED = "# filled by mutmut-diff --write; --restore empties it\n"
 EMPTY = "only_mutate = []\n"
+# First line of a saved selection: the hash ties it to the config it was taken from.
+SAVED_HEADER = "# mutmut-diff saved block; sha256 of the rest of the config: "
 _BLOCK = re.compile(
     rf"(?P<begin>^{re.escape(BEGIN)}[^\n]*\n)(?P<body>.*?)(?P<end>^{re.escape(END)}[^\n]*$)",
     re.S | re.M,
@@ -344,15 +348,16 @@ def _find_block(path: Path, text: str) -> re.Match[str]:
         table = tomllib.loads(m["body"])
     except tomllib.TOMLDecodeError as exc:
         raise _bad_config(path, f"the managed block is not valid TOML: {exc}") from None
-    if not _is_selection(table | {"only_mutate": table.get("only_mutate", [])}):
+    if not _may_be_block(table):
         raise _bad_config(path, "the managed block may hold only only_mutate, a list of strings")
     return m
 
 
-def _is_selection(table: dict[str, object]) -> bool:
-    files = table.get("only_mutate")
+def _may_be_block(table: dict[str, object]) -> bool:
+    """Whether this is all a managed block may hold: only_mutate, a list of strings, or nothing."""
+    files = table.get("only_mutate", [])
     return (
-        set(table) == {"only_mutate"}
+        set(table) <= {"only_mutate"}
         and isinstance(files, list)
         and all(isinstance(f, str) for f in files)
     )
@@ -410,19 +415,30 @@ def saved_path(config: Path) -> Path:
     return config.with_name(config.name + SAVED_SUFFIX)
 
 
+def _rest_hash(config: Path) -> str:
+    """Identifies the config an original selection came from: all of it but the block's body."""
+    text = _read_exact(config)
+    m = _find_block(config, text)
+    rest = text[: m.start("body")] + text[m.end("body") :]
+    return hashlib.sha256(rest.encode("utf-8")).hexdigest()
+
+
+def _saved_text(config: Path, original: str) -> str:
+    return f"{SAVED_HEADER}{_rest_hash(config)}\n{original}"
+
+
 def _save_original(config: Path, original: str) -> None:
     """Keep the block as it was, so --restore can put it back after an interrupted --run.
 
     The copy is written beside its final name and then hard-linked to it, so it appears
     complete or not at all, and a file or symlink already at that name makes this fail.
     """
-    if "only_mutate" not in tomllib.loads(original):
-        original += EMPTY
+    text = _saved_text(config, original)
     fd, name = tempfile.mkstemp(dir=config.parent, prefix=config.name + ".", suffix=TMP_SUFFIX)
     tmp = Path(name)
     try:
-        with os.fdopen(fd, "w", encoding="utf-8") as handle:
-            handle.write(original)
+        with os.fdopen(fd, "w", encoding="utf-8", newline="") as handle:
+            handle.write(text)
         os.link(tmp, saved_path(config))
     except FileExistsError:
         _refuse_pending(config)
@@ -444,7 +460,8 @@ def _saved_selection(config: Path) -> str | None:
     """The block an interrupted run saved, or None when there is none.
 
     The text goes into a tracked file, so anything but a regular file holding only an
-    `only_mutate` list of strings is refused, and the config is left as it is.
+    `only_mutate` list of strings is refused, and the config is left as it is. So is a copy
+    taken from another version of the config (a branch switched since, for example).
     """
     saved = saved_path(config)
     if not os.path.lexists(saved):
@@ -452,12 +469,19 @@ def _saved_selection(config: Path) -> str | None:
     if saved.is_symlink() or not saved.is_file():
         raise _bad_config(saved, "not a regular file: refusing to restore from it")
     try:
-        text = saved.read_text(encoding="utf-8")
+        header, _, text = _read_exact(saved).partition("\n")
         table = tomllib.loads(text)
     except (tomllib.TOMLDecodeError, UnicodeDecodeError) as exc:
         raise _bad_config(saved, f"not a saved selection, so nothing was changed: {exc}") from None
-    if not _is_selection(table) or not text.endswith("\n"):
+    whole = text == "" or text.endswith("\n")
+    if not header.startswith(SAVED_HEADER) or not whole or not _may_be_block(table):
         raise _bad_config(saved, "not a saved selection, so nothing was changed")
+    if header != SAVED_HEADER + _rest_hash(config):
+        raise _bad_config(
+            config,
+            "changed outside the managed block since the interrupted run (another branch, or an "
+            f"edit), so nothing was changed. Set the block by hand from {saved}, then delete it",
+        )
     return text
 
 
@@ -501,20 +525,13 @@ def _clear_cache(config: Path, files: list[str]) -> bool:
     the plain copy of the last run (no mutants at all) or is judged by test statistics that
     never saw it ("no tests"). The statistics and each selected file's copy, results and line
     index are removed together: without the statistics mutmut cannot tell that a test changed,
-    so results it kept would be stale. Nothing else in its directory is touched.
+    so results it kept would be stale. Everything is checked before anything is removed, and
+    whatever is not plainly mutmut's own file is refused.
     """
-    raw = _mutmut_table(config).get("mutants_dir", "mutants")
-    if not isinstance(raw, str) or not raw.strip():
-        raise _bad_config(config, "[tool.mutmut] mutants_dir must be a path")
-    root = Path(raw)
-    if Path.cwd().resolve().is_relative_to(root.resolve()):
-        raise _bad_config(config, f"mutants_dir {root} holds the project itself")
-    targets = [root / "mutmut-stats.json"]
-    for name in files:
-        copy = root / name
-        if copy.exists() and Path(name).exists() and copy.samefile(name):
-            raise _bad_config(config, f"{copy} is the source file itself, not mutmut's copy")
-        targets += [copy, *(copy.with_name(copy.name + end) for end in (".meta", ".spans"))]
+    root = _cache_root(config)
+    if not os.path.lexists(root):
+        return True
+    targets = _cache_targets(config, root, files)
     try:
         for target in targets:
             target.unlink(missing_ok=True)
@@ -522,6 +539,83 @@ def _clear_cache(config: Path, files: list[str]) -> bool:
         print(f"mutmut-diff: cannot clear mutmut's cache: {exc}", file=sys.stderr)
         return False
     return True
+
+
+def _cache_root(config: Path) -> Path:
+    """mutmut's directory, only if it is a plain name in the project, apart from its code."""
+    table = _mutmut_table(config)
+    raw = table.get("mutants_dir", "mutants")
+    root = Path(raw) if isinstance(raw, str) else Path()
+    if len(root.parts) != 1 or root.is_absolute() or root.name in ("", ".."):
+        raise _bad_config(
+            config, f"mutants_dir {raw!r} must be a directory directly in the project"
+        )
+    project, real = os.path.realpath("."), os.path.realpath(root)
+    # mutmut copies the tests by itself, whether or not also_copy names them.
+    copied = [*_string_list(config, table, "also_copy", []), "tests", "test"]
+    for entry in _string_list(config, table, "source_paths", ["src"]) + copied:
+        other = os.path.realpath(entry)
+        if other != project and os.path.commonpath([other, real]) in (other, real):
+            raise _bad_config(config, f"mutants_dir {raw!r} overlaps {entry!r}, which mutmut reads")
+    return root
+
+
+def _cache_targets(config: Path, root: Path, files: list[str]) -> list[Path]:
+    """The files to remove, each one checked: SystemExit for any that may not be mutmut's."""
+    if root.is_symlink() or not root.is_dir():
+        raise _cannot_clear(root, "it is not a real directory")
+    if git("--literal-pathspecs", "ls-files", "-z", "--", str(root)):
+        raise _cannot_clear(root, "git tracks files in it")
+    stats = root / "mutmut-stats.json"
+    ran = _is_cache_file(stats, "tests_by_mangled_function_name")
+    targets = [stats]
+    for name in files:
+        if Path(name).is_absolute() or ".." in Path(name).parts:
+            raise _bad_config(config, f"{name!r} is not a plain path in the project")
+        copy = root / name
+        if _through_symlink(copy):
+            raise _cannot_clear(copy, "it is, or is reached through, a symlink")
+        results = copy.with_name(copy.name + ".meta")
+        mutated = _is_cache_file(results, "exit_code_by_key")
+        spans = copy.with_name(copy.name + ".spans")
+        _is_cache_file(spans, "spans")
+        # mutmut copies every source file on each run and mutates the selected ones. Without a
+        # sign of a run, only a copy that holds nothing the source lacks may go.
+        if copy.exists() and not (ran or mutated or _same_text(copy, Path(name))):
+            raise _cannot_clear(copy, "nothing shows that mutmut wrote it")
+        targets += [copy, results, spans]
+    return targets
+
+
+def _is_cache_file(path: Path, key: str) -> bool:
+    """Whether mutmut wrote this file. A file of that name that it did not write is refused."""
+    if not os.path.lexists(path):
+        return False
+    try:
+        if path.is_symlink() or not path.is_file():
+            raise _cannot_clear(path, "it is not a regular file")
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        raise _cannot_clear(path, f"it cannot be read as mutmut's: {exc}") from None
+    if not isinstance(data, dict) or key not in data:
+        raise _cannot_clear(path, "it is not in mutmut's format")
+    return True
+
+
+def _same_text(copy: Path, source: Path) -> bool:
+    try:
+        return copy.read_bytes() == source.read_bytes()
+    except OSError:
+        return False
+
+
+def _cannot_clear(path: Path, why: str) -> SystemExit:
+    print(
+        f"mutmut-diff: {path} may not be mutmut's cache: {why}. Nothing was removed. If it is "
+        "only mutmut's, delete the directory by hand; if not, set mutants_dir to another name.",
+        file=sys.stderr,
+    )
+    return SystemExit(EXIT_USAGE)
 
 
 def _mutmut_and_gate(max_survivors: int | None) -> int:
