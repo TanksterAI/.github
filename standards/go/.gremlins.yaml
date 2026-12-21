@@ -1,0 +1,16 @@
+# Mutation testing is slow: it rebuilds and re-tests once per mutant. It runs on
+# the diff locally and nightly on everything, never on every pull request.
+# Copy to the repo root.
+unleash:
+  workers: 2
+  timeout-coefficient: 3
+  # Efficacy is killed mutants over killed plus lived ones. Each repo sets its own
+  # floor and only ever raises it.
+  threshold:
+    efficacy: 0
+    mutant-coverage: 0
+  exclude-files:
+    - "(^|/)testdata/"
+    - "(^|/)mocks?/"
+    - "\\.pb\\.go$"
+    - "_generated\\.go$"
