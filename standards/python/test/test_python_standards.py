@@ -695,9 +695,61 @@ class MutmutDiffUnit(unittest.TestCase):
             cfg = self._config(tmp)
             saved = self.m.saved_path(cfg)
             saved.write_text("only_mutate = []\n", encoding="utf-8")
-            with self.assertRaises(SystemExit) as caught:
-                self.m._save_original(cfg, "only_mutate = []\n")
-            self.assertIn("--restore", str(caught.exception))
+            before = cfg.read_text(encoding="utf-8")
+            err = io.StringIO()
+            with (
+                mock.patch.object(self.m.subprocess, "run", side_effect=AssertionError("ran")),
+                contextlib.redirect_stderr(err),
+                self.assertRaises(SystemExit) as caught,
+            ):
+                self.m.run_mutmut(cfg, 'only_mutate = ["src/a.py"]\n', None)
+            # Exit 1 is the survivor gate's code; a refused run must not look like it.
+            self.assertEqual(caught.exception.code, 2)
+            self.assertIn("--restore", err.getvalue())
+            self.assertEqual(cfg.read_text(encoding="utf-8"), before)
+            self.assertTrue(saved.exists())
+
+    def test_a_copy_that_cannot_be_written_is_removed_and_is_exit_2(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg = self._config(tmp)
+            before = cfg.read_text(encoding="utf-8")
+            real = os.fdopen
+
+            def full_disk(fd: int, *args: object, **kwargs: object) -> object:
+                handle = real(fd, *args, **kwargs)
+                handle.write = mock.Mock(side_effect=OSError("no space left"))
+                return handle
+
+            err = io.StringIO()
+            with (
+                mock.patch.object(self.m.os, "fdopen", full_disk),
+                mock.patch.object(self.m.subprocess, "run", side_effect=AssertionError("ran")),
+                contextlib.redirect_stderr(err),
+            ):
+                code = self.m.run_mutmut(cfg, 'only_mutate = ["src/a.py"]\n', None)
+            self.assertEqual(code, 2)
+            self.assertIn("no space left", err.getvalue())
+            self.assertFalse(self.m.saved_path(cfg).exists())
+            self.assertEqual(cfg.read_text(encoding="utf-8"), before)
+
+    def test_restore_ignores_an_empty_copy(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg = self._config(tmp)
+            self.m.saved_path(cfg).write_text("", encoding="utf-8")
+            self.assertEqual(self.m.main(["--restore", "--config", str(cfg)]), 0)
+            self.assertIn("only_mutate = []", cfg.read_text(encoding="utf-8"))
+            self.assertFalse(self.m.saved_path(cfg).exists())
+
+    def test_a_missing_git_is_exit_2_not_the_gate_code(self) -> None:
+        err = io.StringIO()
+        with (
+            mock.patch.object(self.m.subprocess, "run", side_effect=FileNotFoundError("git")),
+            contextlib.redirect_stderr(err),
+            self.assertRaises(SystemExit) as caught,
+        ):
+            self.m.git("status")
+        self.assertEqual(caught.exception.code, 2)
+        self.assertIn("cannot run git", err.getvalue())
 
     def test_write_that_fails_is_exit_2_with_no_traceback_and_no_lock_left(self) -> None:
         """--write: a failed write is a message and exit 2, the config is as it was, and the

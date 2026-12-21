@@ -160,11 +160,15 @@ def render_only_mutate(files: list[str]) -> str:
 
 
 def git(*args: str) -> bytes:
-    r = subprocess.run(  # noqa: S603
-        ["git", *args],  # noqa: S607
-        capture_output=True,
-        check=False,
-    )
+    try:
+        r = subprocess.run(  # noqa: S603
+            ["git", *args],  # noqa: S607
+            capture_output=True,
+            check=False,
+        )
+    except OSError as exc:
+        print(f"mutmut-diff: cannot run git: {exc}", file=sys.stderr)
+        raise SystemExit(EXIT_USAGE) from None
     if r.returncode != 0:
         err = r.stderr.decode("utf-8", errors="replace").strip()
         print(f"mutmut-diff: git {' '.join(args)} failed: {err}", file=sys.stderr)
@@ -355,12 +359,20 @@ def _save_original(config: Path, original: str) -> None:
     try:
         fd = os.open(saved_path(config), os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
     except FileExistsError:
-        raise SystemExit(
+        print(
             f"mutmut-diff: {saved_path(config)} exists: an interrupted run left the original "
-            "selection there. Run --restore to put it back first."
-        ) from None
-    with os.fdopen(fd, "w", encoding="utf-8") as handle:
-        handle.write(original)
+            "selection there. Run --restore to put it back first.",
+            file=sys.stderr,
+        )
+        raise SystemExit(EXIT_USAGE) from None
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(original)
+    except OSError:
+        # A partial copy would be put back over the config by a later --restore.
+        with contextlib.suppress(FileNotFoundError):
+            saved_path(config).unlink()
+        raise
 
 
 def _restore(config: Path, original: str) -> bool:
@@ -509,7 +521,9 @@ def main(argv: list[str] | None = None) -> int:
             with exclusive(args.config):
                 # An interrupted run's saved selection is put back; without one the block is emptied.
                 saved = saved_path(args.config)
-                body = saved.read_text(encoding="utf-8") if saved.is_file() else "only_mutate = []\n"
+                body = saved.read_text(encoding="utf-8") if saved.is_file() else ""
+                # Empty means the run died before it wrote its copy, so the config was not filled.
+                body = body or "only_mutate = []\n"
                 write_block(args.config, body)
                 with contextlib.suppress(FileNotFoundError):
                     saved.unlink()

@@ -50,8 +50,8 @@ Versions were checked against PyPI on 19 December 2026.
 3. **Copy three files.** `mutmut-diff.py` to `scripts/mutmut-diff.py`,
    `hypothesis_conftest.py` to `tests/conftest.py`, and `hypothesis_example_test.py`
    to `tests/test_properties.py` (then replace the example function with your own
-   code). Add `mutants/`, `*.mutmut-diff.lock` and `*.mutmut-diff.tmp` to
-   `.gitignore`.
+   code). Add `mutants/`, `*.mutmut-diff.lock`, `*.mutmut-diff.tmp` and
+   `*.mutmut-diff.saved` to `.gitignore`.
 4. **Run the baseline once and fix what it finds**, in this order: `format-check`,
    `lint`, `typecheck`, `test`, `coverage`. See `commands.md`.
 5. **Set the coverage floor to today's number**, not the 80 in the fragment, if the
