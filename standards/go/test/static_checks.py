@@ -141,8 +141,13 @@ for path in files:
     if path.suffix == ".md":
         check(f"{rel} has no code block holding config (config is not kept in Markdown)", not re.search(r"```\s*(?:toml|ya?ml)", path.read_text()))
 
+# One definition of the exact-shape allowlist: the `not` regex of the ast-grep rule.
+ticket_rule = (LINT / "ast-grep" / "go" / "rules" / "comment-ticket-id.yml").read_text()
+allow = re.search(r"not:\s*\n\s*regex:\s*'([^']+)'", ticket_rule)
+check("comment-ticket-id rule carries its exact-shape allowlist", allow is not None)
+allowlist = re.compile(allow.group(1)) if allow else re.compile(r"(?!)")
 for path in files:
     text = path.read_text()
-    check(f"{path.relative_to(ROOT)} has no ticket IDs", not re.search(r"\b[A-Z]{2,6}-\d{1,5}\b", re.sub(r"\b(BSD-\d|MPL-\d|UTF-8|SHA-256)", "", text)), "ticket-like id")
+    check(f"{path.relative_to(ROOT)} has no ticket IDs", not re.search(r"\b[A-Z]{2,6}-\d{1,5}\b", allowlist.sub("", text)), "ticket-like id")
 
 sys.exit(1 if failures else 0)
