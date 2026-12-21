@@ -1,0 +1,51 @@
+id: test-without-assert
+language: go
+severity: error
+message: A test that asserts nothing. Add the check that fails when the code is wrong.
+note: >-
+  The receiver is a meta-variable, so any name counts (t, tb, tt, or a *testing.T passed
+  under another name); a call of any receiver's Error, Fatal or Fail counts, and so does
+  assert or require. A method whose name starts with Test counts too, though go test
+  runs only top-level functions. Ast-grep cannot check the receiver's type. The exact
+  signature func TestMain(<any name> *testing.M) is exempt: it is the package's test hook,
+  which runs m.Run() rather than asserting. An assertion made in a helper that the test
+  calls does not count: the test is flagged, so put the check in the test itself. Known
+  limit: a discarded result such as `_ = fmt.Errorf(...)` or `_ = err.Error()` counts as a
+  check, so a test that only does that is not flagged.
+files:
+  - '**/*_test.go'
+rule:
+  any:
+    - kind: function_declaration
+    - kind: method_declaration
+  regex: '^func (\([^)]*\)\s*)?Test'
+  not:
+    any:
+      - regex: '^func TestMain\(\w+ \*testing\.M\)'
+      - has:
+          stopBy: end
+          any:
+            - pattern:
+                context: 'func f() { $T.Error($$$) }'
+                selector: call_expression
+            - pattern:
+                context: 'func f() { $T.Errorf($$$) }'
+                selector: call_expression
+            - pattern:
+                context: 'func f() { $T.Fatal($$$) }'
+                selector: call_expression
+            - pattern:
+                context: 'func f() { $T.Fatalf($$$) }'
+                selector: call_expression
+            - pattern:
+                context: 'func f() { $T.Fail() }'
+                selector: call_expression
+            - pattern:
+                context: 'func f() { $T.FailNow() }'
+                selector: call_expression
+            - pattern:
+                context: 'func f() { assert.$F($$$) }'
+                selector: call_expression
+            - pattern:
+                context: 'func f() { require.$F($$$) }'
+                selector: call_expression

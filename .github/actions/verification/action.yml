@@ -1,0 +1,69 @@
+name: verification
+description: >-
+  Deterministic checks on a pull request's diff, from git alone (no model, no
+  network): the risk tier, set from the paths it touches, and test integrity
+  (tests switched off, assertions removed, test files deleted, snapshots or
+  fixtures changed). Shadow by default: it reports and passes. With enforce
+  true, test-integrity findings fail the step; the risk tier never fails it
+  and is left to a person or a ruleset to act on. The repository's policy
+  (.github/verification.json) is always read from the base commit, so a pull
+  request cannot change the rules it is judged by.
+  Needs the repository checked out with enough history to find the merge base
+  (actions/checkout with fetch-depth 0). The rules live in verify.py next to
+  this file; tests/verification runs them against real git repositories.
+
+inputs:
+  base:
+    description: Base commit (the pull request's base SHA).
+    required: true
+  head:
+    description: Head commit (the pull request's head SHA).
+    required: true
+  enforce:
+    description: >-
+      true (or yes, 1, in any case) fails the step on test-integrity findings;
+      anything else reports only.
+    default: "false"
+  raise-to:
+    description: >-
+      Empty, or high: a reviewer raising the tier. A tier is never lowered.
+    default: ""
+
+outputs:
+  tier:
+    description: low or high.
+    value: ${{ steps.tier.outputs.tier }}
+  integrity-findings:
+    description: How many test-integrity findings there were.
+    value: ${{ steps.integrity.outputs.findings }}
+
+runs:
+  using: composite
+  steps:
+    - name: Risk tier
+      id: tier
+      shell: bash
+      run: |
+        set -euo pipefail
+        args=(risk-tier --base "${BASE}" --head "${HEAD_SHA}")
+        if [ -n "${RAISE_TO}" ]; then args+=(--raise-to "${RAISE_TO}"); fi
+        python3 "${ACTION_PATH}/verify.py" "${args[@]}"
+      env:
+        ACTION_PATH: ${{ github.action_path }}
+        BASE: ${{ inputs.base }}
+        HEAD_SHA: ${{ inputs.head }}
+        RAISE_TO: ${{ inputs.raise-to }}
+
+    - name: Test integrity
+      id: integrity
+      shell: bash
+      run: |
+        set -euo pipefail
+        args=(test-integrity --base "${BASE}" --head "${HEAD_SHA}")
+        case "${ENFORCE,,}" in true|yes|1) args+=(--enforce) ;; esac
+        python3 "${ACTION_PATH}/verify.py" "${args[@]}"
+      env:
+        ACTION_PATH: ${{ github.action_path }}
+        BASE: ${{ inputs.base }}
+        HEAD_SHA: ${{ inputs.head }}
+        ENFORCE: ${{ inputs.enforce }}

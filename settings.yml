@@ -2,7 +2,7 @@
 #
 # Applied to every non-archived repository by
 # .github/workflows/repo-settings-reconcile.yml -- on a push to this file,
-# nightly, and on demand.
+# weekly (Monday), and on demand.
 #
 # The shape here is deliberately the one github-community-projects/safe-settings
 # consumes. If this org ever outgrows sixty lines of bash, this file migrates
@@ -67,6 +67,26 @@ maintenance:
   #
   # Off by default. Turn it on deliberately, and watch one dry run first.
   prune_merged_branches: false
+
+rulesets:
+  # Applied by the `rulesets` job in repo-settings-reconcile.yml to the
+  # repository-level ruleset of this name in every repository.
+  review_gate:
+    name: review-gate
+    # 0, decided by Rishi on 2026-10-09. This org has one human, and GitHub
+    # never lets the author approve their own pull request, so 1 could never
+    # be met and every merge needed a bypass -- and a bypass skips EVERY rule.
+    # With 0, the rules that actually gate a merge stay enforced: the
+    # review status check, every review thread resolved, squash only, no
+    # deletion and no force-push. Those are not managed here and are written
+    # back exactly as read.
+    required_approving_review_count: 0
+    # false, decided by Rishi on 2026-11-28. The Tankster AI reviewer keeps its
+    # own review current, incrementally, the way CodeRabbit does, so no
+    # repository should also use GitHub's dismissal. With it on, GitHub wipes
+    # the reviewer's approval seconds after it is posted ("The merge-base
+    # changed after approval") even when the base branch has not moved.
+    dismiss_stale_reviews_on_push: false
 
 # Version updates are deliberately absent, and no dependabot.yml is shipped:
 # that would duplicate Renovate outright and put two changelogs on every bump.

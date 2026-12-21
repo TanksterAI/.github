@@ -1,0 +1,41 @@
+name: node-stable
+description: >-
+  The newest stable Node release: the highest version in
+  nodejs.org/dist/index.json with no pre-release suffix, compared as numbers.
+  Never a pre-release, and never an older line. Its LTS status plays no part:
+  while the newest major has only pre-releases, the newest stable release
+  belongs to a line that is already LTS (v26 on 4 Dec 2026), and that release
+  is still the one taken.
+  Fails when no stable release can be found or the index cannot be read.
+  Pass its output to actions/setup-node.
+  The one copy of this rule; tests/node-current runs it.
+
+outputs:
+  version:
+    description: The version without its "v", e.g. 26.3.1.
+    value: ${{ steps.resolve.outputs.version }}
+
+runs:
+  using: composite
+  steps:
+    - name: Resolve the latest stable Node
+      id: resolve
+      shell: bash
+      run: |
+        set -euo pipefail
+        # "current" means the newest stable release: the highest version with no
+        # pre-release suffix, whatever its LTS status. setup-node's own `current` took
+        # v27.0.0-alpha.0.2.0 on 4 Dec 2026, and an LTS patch can be published
+        # after a Current release, so neither its alias nor the first entry will do.
+        command -v jq >/dev/null || { echo "::error title=Node::jq is needed to pick the latest stable Node"; exit 1; }
+        if ! index="$(curl -fsSL --retry 3 --max-time 60 https://nodejs.org/dist/index.json)"; then
+          echo "::error title=Node::could not read nodejs.org/dist/index.json"
+          exit 1
+        fi
+        version="$(jq -r '[.[].version | select(test("^v[0-9]+\\.[0-9]+\\.[0-9]+$")) | ltrimstr("v") | split(".") | map(tonumber)] | max // empty | map(tostring) | join(".")' <<< "${index}")"
+        if [ -z "${version}" ]; then
+          echo "::error title=Node::no stable release found in nodejs.org/dist/index.json"
+          exit 1
+        fi
+        echo "Latest stable Node: ${version}"
+        echo "version=${version}" >> "$GITHUB_OUTPUT"
