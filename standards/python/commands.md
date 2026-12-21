@@ -22,6 +22,9 @@ tested against a fixture project (`test/test_python_standards.py`).
 | `ast` | the ast-grep rules Ruff cannot express (comments, test hygiene, escapes) | a rule finds a match |
 | `ratchet` | WARN-level complexity counted per rule and never allowed to rise | a count rose, or the count could not be read |
 
+The `mutation` command runs a script rather than a module, so its runner is the
+interpreter: run through the lock file in a uv repo, plain `python` in a pip repo.
+
 ## Which command runs where
 
 | Moment | Commands | Notes |
@@ -31,13 +34,21 @@ tested against a fixture project (`test/test_python_standards.py`).
 | full check | everything above plus `coverage`, `ratchet` and `mutation` | `mutation` is the slow tier |
 | pull request, scheduled | `mutation` on the diff | no changed source file is a pass, not a failure |
 
-`mutation` needs a full git history to diff against: fetch with full depth, or
-fetch the base branch first. The mutation tool's selection of tests is best on a
+`mutation` needs the full git history to diff against. Check out with full depth.
+In a clone that is already shallow, unshallow it; fetching the base branch alone
+does not give the merge base. The mutation tool's selection of tests is best on a
 newer interpreter than the floor; the floor is enough to run it.
 
-If a mutation run is killed outright, the block that holds the changed files stays
-filled in the working tree. The restore mode of the helper empties it; check the
-diff of the config file before committing.
+If a mutation run is killed outright (SIGKILL, power loss), the managed block stays
+filled in the working tree. The killed run also leaves its lock file,
+`pyproject.toml.mutmut-diff.lock`, and every write refuses while it exists.
+Recover in this order: check that no run is active, delete the lock file, run
+`python scripts/mutmut-diff.py --restore` to put the block back as it was (the
+killed run saved it in `pyproject.toml.mutmut-diff.saved`), then check the diff of
+the config file before committing.
+
+Run `mutation` with the `HYPOTHESIS_PROFILE` environment variable set to
+`mutation`, so property tests are small and repeatable under mutmut.
 
 Pins are in `versions.toml`, and the bumps are taken by the repo's dependency
 updater. Exit codes of the helper are documented in its own docstring.

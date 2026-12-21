@@ -4,6 +4,7 @@ severity: error
 message: A sleep in a test. Wait on the condition, or inject a fake clock.
 files:
   - '**/tests/**'
+  - '**/test/**'
   - '**/test_*.py'
   - '**/*_test.py'
   - '**/conftest.py'
@@ -11,3 +12,7 @@ rule:
   any:
     - pattern: time.sleep($$$)
     - pattern: asyncio.sleep($$$)
+    - pattern: anyio.sleep($$$)
+    - pattern: trio.sleep($$$)
+    - kind: import_from_statement
+      regex: '^from\s+(?:time|asyncio|anyio|trio)\s+import\b[\s\S]*\bsleep\b'

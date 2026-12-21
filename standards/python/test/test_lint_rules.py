@@ -117,7 +117,7 @@ def case_files(kind: str) -> tuple[list[Path], list[Path]]:
 
 def case_target(path: Path, prefix: str) -> str:
     """bad_ERA001.py -> ERA001; bad_ignore-needs-reason-noqa.py -> ignore-needs-reason."""
-    stem = path.stem[len(prefix) :]
+    stem = path.stem[len(prefix) :].split("--")[0]
     return re.sub(r"-(?:noqa|call|codeless|codeless-colon|nosec|pylint|pragma|mypy|ast-grep|import|alias|unittest|param)$", "", stem)
 
 
@@ -300,6 +300,7 @@ class MypyRules(unittest.TestCase):
 
     def test_every_good_sample_passes_strict(self) -> None:
         _, good = case_files("mypy")
+        self.assertTrue(good)
         for path in good:
             with self.subTest(sample=path.name):
                 rc, codes = self.codes(path.name)
@@ -340,6 +341,42 @@ class AstGrepRules(unittest.TestCase):
         for path in bad:
             with self.subTest(sample=self.rel(path)):
                 self.assertIn(case_target(path, "bad_"), self.findings.get(self.rel(path), set()))
+
+    def test_every_line_of_a_multi_case_sample_fires(self) -> None:
+        """One firing line would otherwise hide the rest of the sample."""
+        expected = {
+            "bad_comment-ticket-id--each.py": 9,
+            "bad_comment-banner--each.py": 2,
+            "bad_ignore-needs-reason--each.py": 10,
+            "bad_except-swallowed--each.py": 4,
+            "bad_cast-any--each.py": 3,
+            "tests/bad_test-sleep--each.py": 4,
+            "tests/bad_test-wall-clock--each.py": 5,
+            "tests/bad_test-without-assert--each.py": 3,
+        }
+        shipped = {self.rel(p) for p in case_files("ast-grep")[0] if p.stem.endswith("--each")}
+        self.assertEqual(shipped, set(expected))
+        for name, count in expected.items():
+            rule = case_target(CASES / "ast-grep" / name, "bad_")
+            with self.subTest(sample=name):
+                r = sh([tool("ast-grep"), "scan", "--json=compact", name], self.dir)
+                lines = {
+                    i["range"]["start"]["line"]
+                    for i in json.loads(r.stdout or "[]")
+                    if i["ruleId"] == rule
+                }
+                self.assertEqual(len(lines), count, sorted(lines))
+
+    def test_the_comment_rules_match_the_go_definitions(self) -> None:
+        for name in ("comment-banner", "comment-ticket-id"):
+            with self.subTest(rule=name):
+                rules = [
+                    (LINT / "ast-grep" / lang / "rules" / f"{name}.yml")
+                    .read_text(encoding="utf-8")
+                    .split("\nrule:\n", 1)[1]
+                    for lang in ("go", "python")
+                ]
+                self.assertEqual(*rules)
 
     def test_every_good_sample_does_not_fire_its_rule(self) -> None:
         _, good = case_files("ast-grep")
@@ -503,6 +540,7 @@ class DogfoodOnShippedFiles(unittest.TestCase):
         files = [
             NEW_STD / "mutmut-diff.py",
             NEW_STD / "hypothesis_example_test.py",
+            NEW_STD / "hypothesis_conftest.py",
             LINT / "ratchet.py",
         ]
         for f in files:

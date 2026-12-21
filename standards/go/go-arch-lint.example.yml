@@ -1,0 +1,18 @@
+# Layer boundaries, as the compiler cannot see them. Copy to .go-arch-lint.yml in
+# a repo that has layers, rename the components, and run the arch command.
+# depguard (in .golangci.yml) covers a package that must never be imported;
+# this covers which of your own components may depend on which.
+version: 3
+workdir: internal
+allow:
+  depOnAnyVendor: true
+components:
+  core: { in: core }
+  infra: { in: infra }
+deps:
+  core:
+    anyVendorDeps: true
+  infra:
+    mayDependOn:
+      - core
+    anyVendorDeps: true

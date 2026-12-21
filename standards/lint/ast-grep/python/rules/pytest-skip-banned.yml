@@ -4,6 +4,7 @@ severity: error
 message: "A skip, xfail or importorskip in a test. A test that does not run is a gap nothing reports: fix it, or delete it in its own change."
 files:
   - '**/tests/**'
+  - '**/test/**'
   - '**/test_*.py'
   - '**/*_test.py'
   - '**/conftest.py'

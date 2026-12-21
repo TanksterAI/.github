@@ -2,9 +2,14 @@ id: ignore-needs-reason
 language: python
 severity: error
 message: A type, lint, security or coverage suppression must name what it silences and give a written reason after a second comment marker.
-note: 'Write: "# type: ignore[code]  # reason: why", "# noqa: CODE  # reason: why", "# nosec B404  # reason: why", "# pylint: disable=name  # reason: why", "# pragma: no cover  # reason: why", "# mypy: ignore-errors  # reason: why", or "# ast-grep-ignore: rule-id  # reason: why".'
+note: >-
+  Write the marker with what it silences, then "# reason: why". For example
+  "# noqa: CODE  # reason: why", "# type: ignore[code]  # reason: why",
+  "# ruff: ignore[CODE]  # reason: why", "# nosec B404  # reason: why",
+  "# pylint: disable=name  # reason: why", "# pragma: no cover  # reason: why" or
+  "# ast-grep-ignore: rule-id  # reason: why".
 rule:
   kind: comment
-  regex: '(?:type:\s*ignore|noqa|nosec|pylint:\s*disable|pragma:\s*no\s*cover|mypy:\s*ignore-errors|ast-grep-ignore)'
+  regex: '(?i:noqa)|(?:type|pyright|ty):\s*ignore|nosec|pylint:\s*disable|pragma:\s*no\s*cover|mypy:\s*(?:ignore-errors|disable-error-code)|ruff:\s*(?:ignore|disable|file-ignore)|ast-grep-ignore'
   not:
-    regex: '^#\s*(?:type:\s*ignore\[[^\]]+\]|noqa:\s*[A-Z]+[0-9]+(?:\s*,\s*[A-Z]+[0-9]+)*|nosec\s+B[0-9]+|pylint:\s*disable=[\w-]+|pragma:\s*no\s*cover|mypy:\s*ignore-errors|ast-grep-ignore:\s*[\w-]+)\s+#\s*reason:\s*\S'
+    regex: '^#\s*(?:(?:type|pyright|ty):\s*ignore\[[^\]]+\]|(?:(?:ruff|flake8):\s*)?(?i:noqa):\s*[A-Z]+[0-9]+(?:\s*,\s*[A-Z]+[0-9]+)*|ruff:\s*(?:ignore|disable|file-ignore)\[[^\]]+\]|nosec\s+B[0-9]+|pylint:\s*disable=[\w-]+(?:\s*,\s*[\w-]+)*|pragma:\s*no\s*cover|mypy:\s*ignore-errors|mypy:\s*disable-error-code=[\w-]+(?:\s*,\s*[\w-]+)*|ast-grep-ignore:\s*[\w-]+)\s+#\s*reason:\s*\S'

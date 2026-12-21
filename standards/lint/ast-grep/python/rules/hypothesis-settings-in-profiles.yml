@@ -4,8 +4,10 @@ severity: error
 message: Hypothesis settings belong in a registered profile (settings.register_profile), not on one test.
 files:
   - '**/tests/**'
+  - '**/test/**'
   - '**/test_*.py'
   - '**/*_test.py'
+  - '**/conftest.py'
 rule:
   kind: decorator
   pattern: '@settings($$$)'

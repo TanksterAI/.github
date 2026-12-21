@@ -4,13 +4,20 @@ severity: error
 message: Real time in a test. Pass the time in, or freeze it.
 files:
   - '**/tests/**'
+  - '**/test/**'
   - '**/test_*.py'
   - '**/*_test.py'
   - '**/conftest.py'
 rule:
   any:
     - pattern: time.time()
+    - pattern: time.time_ns()
     - pattern: time.monotonic()
+    - pattern: time.perf_counter()
     - pattern: datetime.now($$$)
     - pattern: datetime.datetime.now($$$)
     - pattern: datetime.today()
+    - pattern: datetime.utcnow()
+    - pattern: date.today()
+    - kind: import_from_statement
+      regex: '^from\s+time\s+import\b[\s\S]*\b(?:time|time_ns|monotonic|perf_counter)\b'

@@ -17,14 +17,18 @@ typecheck = "{run} mypy"
 test = "{run} pytest"
 coverage = "{run} pytest --cov --cov-report=term-missing"
 # Mutation tests only the diff against BASE (see mutmut-diff.py for the exit codes).
-mutation = "{run} python scripts/mutmut-diff.py --base origin/main --run"
+# {script} runs a script: `uv run --frozen python` in a uv repo, `python` in a pip repo.
+mutation = "{script} scripts/mutmut-diff.py --base origin/main --run"
 # Architecture contracts in [tool.importlinter]; the source root is on the path.
 imports = "PYTHONPATH=src {bin} lint-imports"
 # Code nothing uses; settings in [tool.vulture].
 deadcode = "{bin} vulture"
 # Comment, test-hygiene and nesting rules Ruff cannot express (ast-grep).
-ast = "{bin} ast-grep scan --config ${AST_GREP_CONFIG:-.ast-grep/python/sgconfig.yml} ."
+# A suppression with no rule id, or one naming the rule that polices
+# suppressions, silences that rule on its own line, so grep catches those two.
+# grep exits 1 for "no match"; a match or a grep error fails the command.
+ast = "{bin} ast-grep scan --config ${AST_GREP_CONFIG:-.ast-grep/python/sgconfig.yml} . && { grep -rnE --include='*.py' --exclude-dir=.venv --exclude-dir=mutants --exclude-dir=node_modules '#[[:space:]]*ast-grep-ignore([[:space:]]*$|[[:space:]]*[^:[:space:]]|[[:space:]]*:[^#]*ignore-needs-reason)' .; test $? -eq 1; }"
 # WARN-level rules: counted per rule, never allowed to rise (lint/ratchet.py).
 # The report is a file, not a pipe, so a non-zero exit from the tool stops the
 # command (a pipe would hide it: plain POSIX sh has no pipefail).
-ratchet = "{run} ruff check --config ruff-ratchet.toml --output-format json --exit-zero . > \"${TMPDIR:-/tmp}/ratchet-report.json\" && python3 scripts/ratchet.py --format ruff --baseline ratchet-baseline.json < \"${TMPDIR:-/tmp}/ratchet-report.json\""
+ratchet = "report=$(mktemp \"${TMPDIR:-/tmp}/ratchet-report.XXXXXX\") && {run} ruff check --config ruff-ratchet.toml --output-format json --exit-zero . > \"$report\" && python3 scripts/ratchet.py --format ruff --baseline ratchet-baseline.json < \"$report\"; status=$?; rm -f \"$report\"; exit $status"
