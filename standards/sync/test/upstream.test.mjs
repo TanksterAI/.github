@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { readdirSync, readFileSync, lstatSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
-import { FIXTURES, REAL_STANDARDS, exists, makeStandards, makeTarget, put, read, realStandards, rewriteManifest, run, snapshot, upstreamEntries, upstreamMissing } from "./helpers.mjs";
+import { FIXTURES, REAL_STANDARDS, exists, headFile, isOwnDoc, makeStandards, makeTarget, put, read, realStandards, rewriteManifest, run, snapshot, upstreamEntries, upstreamMissing } from "./helpers.mjs";
 
 const json = (root, rel) => JSON.parse(readFileSync(join(root, rel), "utf8"));
 const MANIFEST = json(REAL_STANDARDS, "sync/manifest.json");
@@ -118,7 +118,9 @@ test("the lefthook file has one owner: the check script's own file, for every la
 test("the shipped lefthook file calls the one check script, --fast before a commit and --full before a push", () => {
   const y = readFileSync(join(FIXTURES, "check", "lefthook.yml"), "utf8");
   assert.match(y, /pre-commit:[\s\S]*node standards\/check\/check\.mjs --fast[\s\S]*pre-push:[\s\S]*node standards\/check\/check\.mjs --full/);
-  if (upstreamMissing().length === 0) assert.equal(readFileSync(join(REAL_STANDARDS, "check", "lefthook.yml"), "utf8"), y, "fixture is pinned to the real file");
+  const real = headFile("check/lefthook.yml");
+  if (real !== null) assert.equal(real.toString("utf8"), y, "fixture is pinned to the real file");
+  else assert.ok(!process.env.REQUIRE_HEADS, "the real lefthook file cannot be read");
 });
 
 // ---- 3. the seed against the schema ------------------------------------------------------------
@@ -153,9 +155,13 @@ function validate(schema, v, at = "$") {
 
 const SCHEMA = json(FIXTURES, "check/quality.schema.json");
 
-test("the schema fixture is the real one when the real one is present", () => {
-  if (upstreamMissing().length > 0) return;
-  assert.deepEqual(json(REAL_STANDARDS, "check/quality.schema.json"), SCHEMA);
+test("the schema fixture is the real one when the real one can be read", (t) => {
+  const real = headFile("check/quality.schema.json");
+  if (real === null) {
+    assert.ok(!process.env.REQUIRE_HEADS, "the real schema cannot be read");
+    return t.skip("check/quality.schema.json is not reachable from this checkout");
+  }
+  assert.deepEqual(JSON.parse(real.toString("utf8")), SCHEMA);
 });
 
 test("the schema validator rejects what the schema forbids", () => {
@@ -194,11 +200,9 @@ const walkMd = (dir, out = []) => {
   }
   return out;
 };
-// The documents of the sync and the template, which describe these files and so must point at them.
-const OWN_DOCS = ["standards/sync/", "standards/template/", "docs/standards-github-app.md"];
 const markdown = () => [...walkMd(join(ROOT, "standards")), ...walkMd(join(ROOT, "docs"))]
   .map((p) => ({ rel: p.slice(ROOT.length + 1), text: readFileSync(p, "utf8") }))
-  .filter((f) => OWN_DOCS.some((own) => (own.endsWith("/") ? f.rel.startsWith(own) : f.rel === own)));
+  .filter((f) => isOwnDoc(f.rel));
 
 test("the App permissions are in one config file, with a reason for each", () => {
   const cfg = json(REAL_STANDARDS, "sync/app-permissions.json");

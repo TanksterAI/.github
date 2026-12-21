@@ -1,32 +1,54 @@
-# Repo-owned settings: written once, then yours. The sync never updates this region.
-# Every table here has at least one line that depends on your repository.
+# Tankster AI Python baseline, repo-owned tables: the seed a repo starts from.
+# These tables hold keys that differ per repo (paths, package names). Copy them
+# into pyproject.toml once, then edit them freely; they are not kept in step
+# with this file afterwards. The standard tables are in pyproject.fragment.toml.
+# Every table is in exactly one of the two files. README.md has the adoption steps.
 
+# --- Ruff ---------------------------------------------------------------------
 [tool.ruff]
 target-version = "py311"
 line-length = 100
-src = ["src", "tests"]                    # repo-specific: your import roots
+src = ["src", "tests"]
 
 [tool.ruff.lint.isort]
-known-first-party = []                    # repo-specific: your package names
+known-first-party = []
 
+# --- mypy: the one typecheck gate (strict by default) -------------------------
+# ty 1.5.0 may run next to it as advisory only. Never gate on two checkers.
 [tool.mypy]
 python_version = "3.11"
-files = ["src", "tests"]                  # repo-specific: what to check
+files = ["src", "tests"]
 strict = true
+warn_unreachable = true
+show_error_codes = true
+enable_error_code = [
+  "ignore-without-code",                  # a bare "type: ignore" must name the error
+  "redundant-expr",
+  "truthy-bool",
+  "possibly-undefined",
+]
 
+# --- pytest 9 (native [tool.pytest] table) ------------------------------------
 [tool.pytest]
 minversion = "9.0"
 testpaths = ["tests"]
-pythonpath = ["src"]                      # repo-specific: drop if the package is installed
+pythonpath = ["src"]
 addopts = ["-ra"]
+# strict = strict_config + strict_markers + strict_xfail + strict_parametrization_ids:
+# an unknown option or unregistered marker is an error, an unexpected xpass fails.
 strict = true
 
+# --- coverage.py: where it measures -------------------------------------------
 [tool.coverage.run]
-source = ["src"]                          # repo-specific
+source = ["src"]
 branch = true
 
+# --- mutmut 3: mutation testing on the diff -----------------------------------
+# `mutmut run` alone mutates every file under source_paths (the full run).
+# mutmut-diff.py fills the managed block below with the files a branch changed,
+# so a pull request mutates only its own code. Leave the block empty in git.
 [tool.mutmut]
-source_paths = ["src"]                    # repo-specific
+source_paths = ["src"]
 do_not_mutate = []
 # >>> mutmut-diff (managed by mutmut-diff.py; keep empty in git)
 only_mutate = []

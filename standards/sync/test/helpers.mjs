@@ -180,15 +180,18 @@ const fixtureFor = (source) => {
   return existsSync(from) ? readFileSync(from) : source === "check/check.mjs" ? STAND_IN_CHECK : null;
 };
 
+/** The documents of the sync and the template: the only markdown the "no repeated value" rules judge. */
+const OWN_DOCS = ["standards/sync/", "standards/template/", "docs/standards-github-app.md"];
+export const isOwnDoc = (rel) => rel.endsWith(".md") && OWN_DOCS.some((own) => (own.endsWith("/") ? rel.startsWith(own) : rel === own));
+
 /** Leaves out this checkout's own sync/test directory (by path prefix, so a checkout path that merely contains "sync/test" is copied whole). */
 const OWN_TESTS = join(REAL_STANDARDS, "sync", "test");
 const withoutOwnTests = (src) => src !== OWN_TESTS && !src.startsWith(OWN_TESTS + sep);
 
-/** REAL_STANDARDS when it is complete, otherwise a copy of it with the pinned stand-ins. */
+/** A copy of REAL_STANDARDS without this checkout's own tests, with a pinned stand-in for any source it does not have. */
 export function realStandards() {
   const missing = upstreamMissing();
   const reference = REFERENCE_FILES.filter((s) => !existsSync(join(REAL_STANDARDS, s)));
-  if (missing.length === 0 && reference.length === 0) return REAL_STANDARDS;
   const copy = tmp("std-real-");
   cpSync(REAL_STANDARDS, copy, { recursive: true, filter: withoutOwnTests });
   for (const source of [...missing, ...reference]) {

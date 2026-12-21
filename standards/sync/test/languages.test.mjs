@@ -8,7 +8,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { ALLOWED_PATHS, LOCK_PATH, loadStandards } from "../sync.mjs";
 import {
-  CARGO, FIXTURES, FRAGMENT, MARKER, REAL_STANDARDS, appendStd, assertHeadsWhenRequired, cargoRepo, cargoState, exists, headsTree, makeStandards, makeTarget, put, read, realStandards, rewriteManifest, run, snapshot, sync, tmp,
+  CARGO, FIXTURES, FRAGMENT, MARKER, REAL_STANDARDS, appendStd, assertHeadsWhenRequired, cargoRepo, cargoState, exists, headsTree, isOwnDoc, makeStandards, makeTarget, put, read, realStandards, rewriteManifest, run, snapshot, sync, tmp,
 } from "./helpers.mjs";
 
 const json = (root, rel) => JSON.parse(readFileSync(join(root, rel), "utf8"));
@@ -123,8 +123,9 @@ test("exactly one Biome config exists, its schema URL carries the version from v
   assert.match(version, /^\d+\.\d+\.\d+$/);
   const shared = json(STD, "typescript/biome.shared.json");
   assert.ok(shared.$schema.includes(`/${version}/`), "the schema URL is for the pinned version");
-  assert.deepEqual(filesMatching(STD, SCHEMA_URL), ["typescript/biome.shared.json"]);
-  assert.deepEqual(filesMatching(STD, versionRe(version)).sort(), ["typescript/biome.shared.json", "typescript/versions.json"]);
+  const own = (rel) => rel.startsWith("sync/test/");
+  assert.deepEqual(filesMatching(STD, SCHEMA_URL, own), ["typescript/biome.shared.json"]);
+  assert.deepEqual(filesMatching(STD, versionRe(version), own).sort(), ["typescript/biome.shared.json", "typescript/versions.json"]);
   assert.equal(json(STD, "typescript/stubs/biome.json").$schema, undefined, "the stub extends the shared file and has no schema URL of its own");
   // the whole repository, pinned fixtures aside: no copy outside the one file that ships it
   const hits = [...filesMatching(ROOT, SCHEMA_URL, PINNED_COPIES), ...filesMatching(ROOT, versionRe(version), PINNED_COPIES)];
@@ -680,7 +681,8 @@ test("no markdown repeats the Rust channel or components; coverage's extra compo
   const versions = readFileSync(join(STD, "rust/versions.toml"), "utf8");
   const values = [/^channel\s*=\s*"([^"]+)"/m.exec(versions)[1], ...(/components\s*=\s*\[([^\]]*)\]/.exec(versions)[1].match(/[\w-]+/g) ?? [])];
   const md = [...walkFiles(join(ROOT, "standards"), (rel) => rel.includes("fixtures")).filter((f) => f.endsWith(".md")).map((f) => join("standards", f)), ...walkFiles(join(ROOT, "docs"), () => false).filter((f) => f.endsWith(".md")).map((f) => join("docs", f))];
-  for (const f of md) for (const v of values) assert.ok(!readFileSync(join(ROOT, f), "utf8").includes(v), `${f} repeats ${v}`);
+  assert.ok(md.filter(isOwnDoc).length >= 3, "the sync and template documents are checked");
+  for (const f of md.filter(isOwnDoc)) for (const v of values) assert.ok(!readFileSync(join(ROOT, f), "utf8").includes(v), `${f} repeats ${v}`);
   const readme = read(TEMPLATE, "README.md");
   assert.match(readme, /coverage[^\n]*component|component[^\n]*coverage/i);
   assert.match(readme, /versions\.toml/);

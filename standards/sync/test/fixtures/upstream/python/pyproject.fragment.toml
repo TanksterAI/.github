@@ -1,20 +1,29 @@
-# Tankster AI Python baseline: the tables the standards own. The sync keeps this block current;
-# do not edit it. Settings of your own are in the repo-owned region next to it
-# (pyproject.repo.toml): edit those freely.
+# Tankster AI Python baseline: the standard tool tables every Python repo carries
+# in its pyproject.toml, identical everywhere. Repos do not edit them.
+# Tables whose keys differ per repo are in pyproject.repo.toml, which a repo
+# owns once it has been seeded. README.md has the adoption steps.
+#
+# Tool pins live in the repo's own dev dependency group (see README.md); this
+# file configures the tools, it does not install them. Python floor: 3.11.
 
-# --- Ruff: lint rules and format -----------------------------------------------
+# --- Ruff: lint and format (replaces black, flake8, isort, pyupgrade) --------
 [tool.ruff.lint]
+# E/W pycodestyle, F pyflakes, I isort, UP pyupgrade, B bugbear, SIM simplify,
+# RUF ruff-specific, S bandit, PT pytest style, C4 comprehensions.
+# ANN and D are left off on purpose: mypy --strict already requires annotations.
 select = ["E", "F", "W", "I", "UP", "B", "SIM", "RUF", "S", "PT", "C4"]
 
 [tool.ruff.lint.per-file-ignores]
-"tests/**" = ["S101"]
+"tests/**" = ["S101"]                     # assert is how pytest tests are written
 "**/*_test.py" = ["S101"]
 
 [tool.ruff.format]
 docstring-code-format = true
 
-# --- coverage.py: the report floor ---------------------------------------------
+# --- coverage.py (driven by pytest-cov: `pytest --cov`) -----------------------
 [tool.coverage.report]
+# Starting floor for a new repo. An existing repo sets its current number here
+# and only ever raises it.
 fail_under = 80
 show_missing = true
 skip_covered = true
