@@ -26,11 +26,25 @@ document: link to the file instead.
 
 - `mutation-diff` exits 0 when every mutant was caught, 2 when some survived
   (a test is missing), 3 on timeouts and 4 when the unmutated tests already
-  fail. A diff that changes only tests runs no mutants. The diff runs from the
+  fail. A diff that changes only tests runs no mutants.
+  It also exits 0 when production code changed but nothing in it can be
+  mutated (a comment or a type definition); it then prints a `WARNING` that
+  nothing was tested. Read that as untested, not as passed.
+  It also exits 0 when production code changed but nothing in it can be
+  mutated (a comment or a type definition); it then prints a `WARNING` that
+  nothing was tested. Read that as untested, not as passed. The diff runs from the
   merge base to the working tree, so uncommitted edits to tracked files count;
   a brand-new file counts once it is staged with `git add -N`. It is written
   to a temporary directory, never into the repository. `mutation-diff` is the fast check,
   not a replacement for the nightly full run.
+- The mutation tool writes its results to `mutants.out*/` and the coverage
+  command writes `lcov.info`, both in the workspace root: keep them ignored.
+- `test-doc` needs a library target somewhere in the scope: in a repo of
+  binaries only it fails, so leave it out there.
+- The mutation tool writes its results to `mutants.out*/` and the coverage
+  command writes `lcov.info`, both in the workspace root: keep them ignored.
+- `test-doc` needs a library target somewhere in the scope: in a repo of
+  binaries only it fails, so leave it out there.
 - Parallelism for mutation runs is a command-line flag only (cargo-mutants has
   no config key for it); keep it low, see the command.
 - Commit the `proptest-regressions/` files proptest writes: each is a failing

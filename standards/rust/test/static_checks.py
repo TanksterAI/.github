@@ -43,6 +43,8 @@ check("deny.toml has no [advisories] table (osv-scanner covers advisories)", "ad
 check("deny.toml denies unknown registries and git sources", deny["sources"]["unknown-registry"] == "deny" and deny["sources"]["unknown-git"] == "deny")
 check("deny.toml denies wildcard version requirements", deny["bans"]["wildcards"] == "deny")
 check("deny.toml has a licence allow-list", len(deny["licenses"]["allow"]) > 0)
+check("deny.toml checks every feature's dependencies", deny.get("graph", {}).get("all-features") is True)
+check("deny.toml needs a confident licence match", deny["licenses"].get("confidence-threshold", 0) >= 0.9)
 check("deny.toml ignores private crates (publish = false crates carry no licence field)", deny["licenses"].get("private", {}).get("ignore") is True)
 check("deny.toml allows no copyleft licence (permissive only)", not [x for x in deny["licenses"]["allow"] if re.match(r"(A?L?GPL|MPL|EPL|CDDL|OSL|EUPL)", x)])
 check("ships no rust-toolchain.toml (it would override rust-ci's toolchain input)", not (ROOT / "rust-toolchain.toml").exists())
@@ -50,6 +52,10 @@ check("ships no rust-toolchain.toml (it would override rust-ci's toolchain input
 mutants = load("mutants.toml")
 check("mutants.toml has no `jobs` key (jobs is CLI-only: -j)", "jobs" not in mutants)
 check("mutants.toml uses nextest", mutants.get("test_tool") == "nextest")
+check("mutants.toml runs the mutants nextest profile", "--profile=mutants" in mutants.get("additional_cargo_test_args", []))
+check("mutants.toml never mutates tests, benches or build scripts", {"tests/**", "**/tests/**", "benches/**", "build.rs"} <= set(mutants.get("exclude_globs", [])))
+check("mutants.toml skips only logging calls", set(mutants.get("skip_calls", [])) <= {"debug", "trace", "info"})
+check("mutants.toml bounds each mutant's test run", mutants.get("timeout_multiplier", 0) >= 1 and mutants.get("minimum_test_timeout", 0) > 0)
 
 lints = load("lints.fragment.toml")["workspace"]["lints"]
 # deny, not forbid: forbid cannot be lifted for one site, and the allow-list file is the gate.
@@ -77,6 +83,11 @@ check("clippy.toml allows unwrap/expect/panic in tests", all(clippy.get(k) is Tr
 nextest = load("nextest.toml")
 check("nextest.toml pins nextest-version", nextest.get("nextest-version") == VERSIONS["tools"]["cargo-nextest"])
 check("nextest.toml has ci and mutants profiles", {"ci", "mutants"} <= set(nextest["profile"]))
+profiles = nextest["profile"]
+check("nextest.toml ci reports every failure and retries nothing", profiles["ci"].get("fail-fast") is False and profiles["ci"].get("retries") == 0)
+check("nextest.toml mutants stops at the first failure and retries nothing", profiles["mutants"].get("fail-fast") is True and profiles["mutants"].get("retries") == 0)
+for name in ["default", "ci", "mutants"]:
+    check(f"nextest.toml {name} kills a hung test", profiles.get(name, {}).get("slow-timeout", {}).get("terminate-after", 0) > 0)
 
 fmt = load("rustfmt.toml")
 check("rustfmt.toml sets no nightly-only option", not {"imports_granularity", "group_imports", "wrap_comments", "format_code_in_doc_comments"} & set(fmt))

@@ -133,6 +133,7 @@ LIB
   cp "$STD/nextest.toml" "$d/.config/nextest.toml"
   mkdir -p "$d/.cargo" && cp "$STD/mutants.toml" "$d/.cargo/mutants.toml"
   cp "$STD/proptest_example.rs" "$d/crates/fixture/tests/proptest_example.rs"
+  printf 'target/\nmutants.out*/\nlcov.info\n' > "$d/.gitignore"
   (cd "$d" && git init -q -b main && git config user.email t@example.invalid && git config user.name fixture && git add -A && git commit -q -m fixture)
 }
 
@@ -191,6 +192,35 @@ if [ "$lint_code" = 0 ]; then
   case "$lint_out" in *"skipped="*) skipped "some lint rule tests" "a tool is missing (see the skip reasons above)";; *) ok "lint rules fire on bad samples and stay silent on good ones";; esac
 else bad "lint rules fire on bad samples and stay silent on good ones" "$lint_out"; fi
 
+# A root package with a member: only here does the command's scope matter, since
+# a virtual workspace covers its members anyway. The root has a feature, so
+# members, features and targets are each proven on their own.
+build_rooted() { # build_rooted NAME
+  local d="$WORK/$1"
+  rm -rf "$d"; cp -r "$FX" "$d"; rm -rf "$d/target"; mkdir -p "$d/src"
+  printf '\n[package]\nname = "rooted"\nversion.workspace = true\nedition.workspace = true\npublish.workspace = true\n\n[features]\nextra = []\n\n[lints]\nworkspace = true\n' >> "$d/Cargo.toml"
+  printf '//! Root package.\n\n/// Whether `value` is large.\npub fn large(value: i64) -> bool {\n    value > 3\n}\n\n#[cfg(test)]\nmod tests {\n    #[test]\n    fn large_from_four() {\n        assert!(super::large(4));\n        assert!(!super::large(3));\n    }\n}\n' > "$d/src/lib.rs"
+  (cd "$d" && git checkout -q main && git add Cargo.toml src && git commit -qm rooted)
+}
+build_rooted rooted
+# scoped NAME FILE TEXT COMMAND PATTERN: TEXT appended to FILE must fail COMMAND.
+scoped() {
+  local name="$1" file="$2" text="$3" command="$4" pattern="$5"
+  rm -rf "$WORK/fx-scoped"; cp -r "$WORK/rooted" "$WORK/fx-scoped"
+  mkdir -p "$(dirname "$WORK/fx-scoped/$file")"
+  printf '%s\n' "$text" >> "$WORK/fx-scoped/$file"
+  # One build directory for every scoped case, so dependencies compile once.
+  refuse "$name" "$pattern" bash -c "cd '$WORK/fx-scoped' && export CARGO_TARGET_DIR='$WORK/scoped-target' && $(cmd "$command")"
+}
+MEMBER=crates/fixture/src/lib.rs
+GATE='#[cfg(feature = "extra")]'
+UNWRAP='pub fn bad(x: Option<i64>) -> i64 { x.unwrap() }'
+echo "== scope: members, features, targets"
+scoped "lint reaches a member of a root package" "$MEMBER" "$UNWRAP" lint "crates/fixture/src/lib.rs"
+scoped "lint reaches feature-gated code" src/lib.rs "$GATE
+$UNWRAP" lint "unwrap_used"
+scoped "lint reaches targets beyond lib and tests" crates/fixture/examples/demo.rs 'fn main() { let x: Option<u8> = None; x.unwrap(); }' lint "examples/demo.rs"
+
 echo "== nextest + proptest"
 if have nextest; then
   run "nextest passes with the ci profile (unit + proptest example)" bash -c "$(cmd test)"
@@ -209,6 +239,40 @@ mod broken {
 /// ```
 pub fn documented() {}'
   refuse "test-doc command fails on a failing doctest" "doctest|documented" bash -c "cd '$WORK/fx-docfail' && $(cmd test-doc)"
+  member_test='#[cfg(test)]
+mod broken { #[test] fn broken_member() { assert_eq!(1, 2); } }'
+  gated_test="#[cfg(all(test, feature = \"extra\"))]
+mod gated { #[test] fn broken_gated() { assert_eq!(1, 2); } }"
+  member_doc='/// ```
+/// assert_eq!(1, 2);
+/// ```
+pub fn member_doc() {}'
+  scoped "test command reaches a member of a root package" "$MEMBER" "$member_test" test "broken_member"
+  scoped "test command reaches feature-gated tests" src/lib.rs "$gated_test" test "broken_gated"
+  scoped "test-doc reaches a member of a root package" "$MEMBER" "$member_doc" test-doc "member_doc"
+  scoped "test-doc reaches feature-gated doctests" src/lib.rs "$GATE
+${member_doc/member_doc/gated_doc}" test-doc "gated_doc"
+  scoped "test command does not retry a flaky test" "$MEMBER" '#[cfg(test)]
+mod flaky {
+    #[test]
+    fn fails_once() {
+        let marker = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("flaky.marker");
+        if !marker.exists() {
+            std::fs::write(&marker, "").expect("marker");
+            panic!("first run only");
+        }
+    }
+}' test "fails_once"
+  rm -rf "$WORK/fx-two"; cp -r "$FX" "$WORK/fx-two"
+  printf '#[cfg(test)]\nmod two {\n    #[test] fn first_failure() { assert_eq!(1, 2); }\n    #[test] fn second_failure() { assert_eq!(1, 2); }\n}\n' >> "$WORK/fx-two/$MEMBER"
+  out="$(cd "$WORK/fx-two" && NEXTEST_TEST_THREADS=1 bash -c "$(cmd test)" 2>&1)"
+  if printf '%s\n' "$out" | grep -q 'FAIL.*first_failure' && printf '%s\n' "$out" | grep -q 'FAIL.*second_failure'; then ok "test command reports every failure, not only the first"; else bad "test command reports every failure, not only the first" "$out"; fi
+  if have llvm-cov; then
+    scoped "coverage reaches a member of a root package" "$MEMBER" "$member_test" coverage "broken_member"
+    scoped "coverage reaches feature-gated tests" src/lib.rs "$gated_test" coverage "broken_gated"
+  else
+    skipped "coverage scope" "cargo-llvm-cov is not installed"
+  fi
   if cargo nextest list --workspace --all-features 2>&1 | grep -q 'prop_clamp_is_idempotent'; then ok "proptest example is picked up by nextest"; else bad "proptest example is picked up by nextest"; fi
 else
   skipped "nextest + proptest" "cargo-nextest is not installed"
@@ -277,6 +341,30 @@ $t"
   [ ! -e "$WORK/fx-dirty/mutants.diff" ] && ok "mutation-diff leaves no mutants.diff after a dirty-tree run" || bad "mutation-diff leaves no mutants.diff after a dirty-tree run"
   refuse "mutation-diff refuses a BASE_REF that looks like an option" "Needed a single revision" bash -c "cd '$WORK/fx-dirty' && BASE_REF=--output=injected; $(cmd mutation-diff)"
   [ -z "$(find "$WORK/fx-dirty" -name 'injected*')" ] && ok "a BASE_REF option is not passed to git" || bad "a BASE_REF option is not passed to git"
+
+  # Each case below once printed that there was nothing to mutate and exited 0.
+  # mutates NAME DIR: mutation-diff run in DIR must find mutants and not warn.
+  mutates() {
+    local name="$1" dir="$2" out code
+    out="$(cd "$dir" && BASE_REF=main bash -c "$(cmd mutation-diff)" 2>&1)"; code=$?
+    if { [ "$code" = 0 ] || [ "$code" = 2 ]; } && printf '%s\n' "$out" | grep -Eq 'Found [1-9][0-9]* mutants?' && ! printf '%s\n' "$out" | grep -q 'tested NOTHING'; then ok "$name"; else bad "$name (exit $code)" "$out"; fi
+  }
+  rm -rf "$WORK/sub"; mkdir -p "$WORK/sub"; cp -r "$FX" "$WORK/sub/rust"
+  (cd "$WORK/sub/rust" && rm -rf .git target mutants.out* && git -C .. init -q -b main && git -C .. config user.email t@example.invalid && git -C .. config user.name fixture && git checkout -q . 2>/dev/null; git add -A && git commit -qm sub && sed -i 's/value > high/value >= high/' "$MEMBER")
+  mutates "mutation-diff works for a workspace below the git root" "$WORK/sub/rust"
+  build_rooted fx-member; sed -i 's/value > high/value >= high/' "$WORK/fx-member/$MEMBER"
+  mutates "mutation-diff mutates a changed member of a root package" "$WORK/fx-member"
+  build_rooted fx-shard; rm -rf "$WORK/fx-shard/mutants.out"*
+  out="$(cd "$WORK/fx-shard" && SHARD=0/1 bash -c "$(cmd mutation-shard)" 2>&1)"
+  if grep -q '^crates/fixture/src/lib.rs' "$WORK/fx-shard/mutants.out/caught.txt" 2>/dev/null; then ok "mutation-shard mutates members of a root package"; else bad "mutation-shard mutates members of a root package" "$out"; fi
+  build_rooted fx-prefix; (cd "$WORK/fx-prefix" && git config diff.mnemonicPrefix true && sed -i 's/value > 3/value >= 4/' src/lib.rs)
+  mutates "mutation-diff ignores a git config that renames the diff prefixes" "$WORK/fx-prefix"
+  build_rooted fx-none; printf '// a comment only\n' >> "$WORK/fx-none/$MEMBER"
+  out="$(cd "$WORK/fx-none" && BASE_REF=main bash -c "$(cmd mutation-diff)" 2>&1)"; code=$?
+  if [ "$code" = 0 ] && printf '%s\n' "$out" | grep -q 'tested NOTHING' && printf '%s\n' "$out" | grep -q "^$MEMBER"; then ok "mutation-diff warns when changed production code has no mutant"; else bad "mutation-diff warns when changed production code has no mutant (exit $code)" "$out"; fi
+  build_rooted fx-tests; printf '// a comment only\n' >> "$WORK/fx-tests/crates/fixture/tests/proptest_example.rs"
+  out="$(cd "$WORK/fx-tests" && BASE_REF=main bash -c "$(cmd mutation-diff)" 2>&1)"; code=$?
+  if [ "$code" = 0 ] && ! printf '%s\n' "$out" | grep -q 'tested NOTHING'; then ok "mutation-diff does not warn for a change to tests only"; else bad "mutation-diff does not warn for a change to tests only (exit $code)" "$out"; fi
 else
   skipped "cargo-mutants" "cargo-mutants or cargo-nextest is not installed"
 fi
