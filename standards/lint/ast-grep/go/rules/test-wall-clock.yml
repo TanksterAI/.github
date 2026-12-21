@@ -2,6 +2,10 @@ id: test-wall-clock
 language: go
 severity: error
 message: Real time in a test. Pass the time in, or inject a fake clock.
+note: >-
+  Covers real-time reads (Now, Since, Until) and real-time timers (After, NewTimer,
+  Tick, NewTicker, AfterFunc). A timer that is also awaited (<-time.After) is reported
+  by this rule and by test-sleep.
 files:
   - '**/*_test.go'
 rule:
@@ -14,4 +18,19 @@ rule:
         selector: call_expression
     - pattern:
         context: 'func f() { time.Until($$$) }'
+        selector: call_expression
+    - pattern:
+        context: 'func f() { time.After($$$) }'
+        selector: call_expression
+    - pattern:
+        context: 'func f() { time.NewTimer($$$) }'
+        selector: call_expression
+    - pattern:
+        context: 'func f() { time.Tick($$$) }'
+        selector: call_expression
+    - pattern:
+        context: 'func f() { time.NewTicker($$$) }'
+        selector: call_expression
+    - pattern:
+        context: 'func f() { time.AfterFunc($$$) }'
         selector: call_expression

@@ -2,6 +2,8 @@ id: test-sleep
 language: go
 severity: error
 message: A sleep in a test. Wait on the condition, or inject a fake clock.
+note: >-
+  Covers time.Sleep and a receive from time.After, which waits in real time the same way.
 files:
   - '**/*_test.go'
 rule:
@@ -9,3 +11,6 @@ rule:
     - pattern:
         context: 'func f() { time.Sleep($$$) }'
         selector: call_expression
+    - pattern:
+        context: 'func f() { <-time.After($$$) }'
+        selector: unary_expression
