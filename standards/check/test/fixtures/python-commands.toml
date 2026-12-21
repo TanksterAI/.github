@@ -25,4 +25,6 @@ deadcode = "{bin} vulture"
 # Comment, test-hygiene and nesting rules Ruff cannot express (ast-grep).
 ast = "{bin} ast-grep scan --config ${AST_GREP_CONFIG:-.ast-grep/python/sgconfig.yml} ."
 # WARN-level rules: counted per rule, never allowed to rise (lint/ratchet.py).
-ratchet = "{run} ruff check --config ruff-ratchet.toml --output-format json --exit-zero . | python3 scripts/ratchet.py --format ruff --baseline ratchet-baseline.json"
+# The report is a file, not a pipe, so a non-zero exit from the tool stops the
+# command (a pipe would hide it: plain POSIX sh has no pipefail).
+ratchet = "{run} ruff check --config ruff-ratchet.toml --output-format json --exit-zero . > \"${TMPDIR:-/tmp}/ratchet-report.json\" && python3 scripts/ratchet.py --format ruff --baseline ratchet-baseline.json < \"${TMPDIR:-/tmp}/ratchet-report.json\""

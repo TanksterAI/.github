@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { readFileSync } from 'node:fs';
-import { makeRepo, makeTools, run, git, write, realLimits, installCheck } from './helpers.mjs';
+import { makeRepo, makeTools, run, git, write, realLimits, installCheck , unreachable } from './helpers.mjs';
 
 const check = await import(join(dirname(fileURLToPath(import.meta.url)), '..', 'check.mjs'));
 const SRC = check.DEFAULT_SOURCE_LIMIT;
@@ -37,9 +37,9 @@ test('the built-in defaults equal the org limits file (the branch, else the comm
   assert.equal(check.DEFAULT_MAX_AGE_DAYS, j.max_branch_age_days);
 });
 
-test('the committed limits.json copy equals the real file when the real one is reachable', () => {
+test('the committed limits.json copy equals the real file when the real one is reachable', (t) => {
   const { real: text } = realLimits();
-  if (text === null) return assert.ok(realLimits().text, 'the committed copy is there');
+  if (text === null) return unreachable(t, 'limits.json');
   assert.deepEqual(JSON.parse(text), JSON.parse(readFileSync(join(dirname(fileURLToPath(import.meta.url)), 'fixtures', 'limits.json'), 'utf8')));
 });
 
@@ -116,8 +116,9 @@ test('a file matching a non_source glob counts to the total only, one per group 
   const groups = Object.keys(real().non_source);
   assert.deepEqual(groups.sort(), ['docs', 'fixtures', 'generated', 'lockfiles', 'snapshots', 'tests']);
   write(dir, 'tests/t.ts', lines(5)); write(dir, 'fixtures/f.json', lines(5)); write(dir, 'a.snapshot', lines(5));
-  write(dir, 'NOTES.md', lines(5)); write(dir, 'api.gen.ts', lines(5)); write(dir, 'src/real.ts', lines(7)); commit(dir);
-  assert.match(sa(dir).all, /ok 7\/400 source lines.*32\/2000 total/);
+  write(dir, 'NOTES.md', lines(5)); write(dir, 'api.gen.ts', `// @generated\n${lines(5)}`); write(dir, 'src/real.ts', lines(7)); commit(dir);
+  // A generated file (name and marker) counts for neither limit.
+  assert.match(sa(dir).all, /ok 7\/400 source lines.*27\/2000 total/);
 });
 
 test('counts uncommitted and untracked work too (the running diff)', () => {

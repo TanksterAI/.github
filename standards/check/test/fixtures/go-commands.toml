@@ -15,10 +15,11 @@ mutation-diff = "gremlins unleash --diff \"${BASE_REF:-origin/main}\" ./..."
 # Nightly. Mutation efficacy gates come from .gremlins.yaml.
 mutation = "gremlins unleash ./..."
 # Comment, test-hygiene rules the linters cannot express (ast-grep). AST_GREP_CONFIG
-# is the sgconfig.yml of the Go rules; the sync puts it at the default below.
-ast = "ast-grep scan --config ${AST_GREP_CONFIG:-.ast-grep/go/sgconfig.yml} ."
+# names the sgconfig.yml of the Go rules. Unset, it is the sync's copy at
+# .ast-grep/go/ when the repo has one, and this repo's shipped copy otherwise.
+ast = "ast-grep scan --config ${AST_GREP_CONFIG:-$(if [ -f .ast-grep/go/sgconfig.yml ]; then echo .ast-grep/go/sgconfig.yml; else echo standards/lint/ast-grep/go/sgconfig.yml; fi)} ."
 # WARN-level rules (complexity, nesting, length) are in their own config, counted
 # per linter and never allowed to rise (see ../lint/ratchet.py).
-ratchet = "golangci-lint run --config .golangci-ratchet.yml --issues-exit-code 0 --output.json.path stdout --output.text.path /dev/null --show-stats=false ./... 2>/dev/null | python3 scripts/ratchet.py --format golangci --baseline ratchet-baseline.json"
+ratchet = "report=$(mktemp \"${TMPDIR:-/tmp}/ratchet-report.XXXXXX\") && golangci-lint run --config .golangci-ratchet.yml --issues-exit-code 0 --output.json.path stdout --output.text.path /dev/null --show-stats=false ./... > \"$report\" && python3 scripts/ratchet.py --format golangci --baseline ratchet-baseline.json < \"$report\"; status=$?; rm -f \"$report\"; exit $status"
 # Layer boundaries, for a repo that has a .go-arch-lint.yml (optional).
 arch = "go-arch-lint check --project-path ."

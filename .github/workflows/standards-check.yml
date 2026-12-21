@@ -1,0 +1,51 @@
+# Runs the proofs for the one-command check (standards/check) and the quality
+# action. REQUIRE_REAL=1 makes a file another slice owns, which cannot be read,
+# a failure: a green run means the check was compared with the real limits,
+# policy script and command files, not only with the copies in its fixtures.
+name: standards-check
+
+on:
+  pull_request:
+    paths:
+      - "standards/check/**"
+      - "standards/pr-policy/**"
+      - "standards/*/commands.toml"
+      - "standards/*/versions.toml"
+      - "standards/template/common/quality.json"
+      - ".github/actions/node-stable/**"
+      - ".github/actions/quality/**"
+      - ".github/workflows/standards-check.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  tests:
+    name: Check script tests
+    runs-on: ${{ vars.CI_RUNNER || 'ubuntu-latest' }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # Full history and every branch: the drift and parity tests read the
+          # files of slices that are not merged yet from their branches.
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Resolve the latest stable Node
+        id: node
+        uses: ./.github/actions/node-stable
+
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: ${{ steps.node.outputs.version }}
+
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: "3.x"
+
+      - name: Run the tests
+        env:
+          REQUIRE_REAL: "1"
+        run: node --test standards/check/test/*.test.mjs

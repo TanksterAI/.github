@@ -122,6 +122,26 @@ function realOrFixture(treePath, ref, gitPath, fixture) {
   return { real, text: real ?? readFileSync(join(HERE, 'fixtures', fixture), 'utf8') };
 }
 export const realLimits = () => realOrFixture('standards/pr-policy/limits.json', 'standards/trunk-xp', 'standards/pr-policy/limits.json', 'limits.json');
+export const realPolicy = () => {
+  const tree = join(REPO_ROOT, 'standards/pr-policy/pr_policy.py');
+  return existsSync(tree) ? readFileSync(tree, 'utf8') : fromGit('standards/trunk-xp', 'standards/pr-policy/pr_policy.py');
+};
+/** A file another slice owns cannot be read: a skip on a partial checkout, a failure where CI sets REQUIRE_REAL. */
+export function unreachable(t, what) {
+  if (process.env.REQUIRE_REAL) throw new Error(`REQUIRE_REAL is set but ${what} cannot be read: fetch the standards/* branches`);
+  t.skip(`${what} is not reachable from this checkout`);
+}
+/**
+ * Every value the real command or version file holds is in the fixture, unchanged. The fixture may hold more: a
+ * language lands in slices, and its later commands come from a branch that is not merged yet.
+ */
+export function fixtureCovers(fixture, real, parse) {
+  const copy = parse(fixture);
+  for (const [table, values] of Object.entries(parse(real))) {
+    for (const [key, value] of Object.entries(values)) if (copy[table]?.[key] !== value) return `[${table}] ${key}`;
+  }
+  return null;
+}
 export const realSeed = () => realOrFixture('standards/template/common/quality.json', 'standards/sync-and-template', 'standards/template/common/quality.json', 'seed-quality.json');
 
 const realLang = (lang, branch) => ({

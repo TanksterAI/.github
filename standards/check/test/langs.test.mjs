@@ -6,6 +6,8 @@ import { readdirSync, readFileSync, writeFileSync, chmodSync, mkdtempSync } from
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { makeRepo, makeTools, run, git, write, installCheck, realPython, realGo, realRust, TS_PKG } from './helpers.mjs';
+import { fixtureCovers, unreachable } from './helpers.mjs';
+import { parseTomlStrings } from '../check.mjs';
 
 const PY = { 'pyproject.toml': '[project]\nname = "x"\n', 'a.py': 'x = 1\n', '.ast-grep/python/sgconfig.yml': 'ruleDirs: []\n' };
 const GO = { 'go.mod': 'module x\n', 'a.go': 'package x\n', '.ast-grep/go/sgconfig.yml': 'ruleDirs: []\n' };
@@ -219,12 +221,12 @@ test('an unreadable base with strict_missing in the head file fails the run', ()
   assert.match(r.all, /strict_missing: the ratchet could not be verified/);
 });
 
-test('the fixtures equal the real files when the branches that own them can be read', () => {
+test('the fixtures carry every value of the real files', (t) => {
   for (const [r, f] of [[realPython(), 'python'], [realGo(), 'go'], [realRust(), 'rust']]) {
     for (const k of ['commands', 'versions']) {
-      const got = r[k];
-      assert.ok(got.text.length > 100, `${f} ${k}`);
-      if (got.real !== null) assert.equal(got.text, readFileSync(join(import.meta.dirname, 'fixtures', `${f}-${k}.toml`), 'utf8'), `${f}-${k}.toml drifted from its branch`);
+      const { real } = r[k];
+      if (real === null) return unreachable(t, `${f} ${k}`);
+      assert.equal(fixtureCovers(readFileSync(join(import.meta.dirname, 'fixtures', `${f}-${k}.toml`), 'utf8'), real, parseTomlStrings), null, `${f}-${k}.toml drifted from its branch`);
     }
   }
 });

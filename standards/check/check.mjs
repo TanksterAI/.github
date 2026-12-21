@@ -315,11 +315,13 @@ function astGrepProblem(cwd, runner, pin) {
   return problem;
 }
 
-// The ast-grep config the command names (its ${AST_GREP_CONFIG:-default}), unless the caller's environment overrides it.
-function astGrepConfig(ctx, command) {
-  if (ctx.env.AST_GREP_CONFIG) return ctx.env.AST_GREP_CONFIG;
+// The ast-grep configs the command can use: its ${AST_GREP_CONFIG:-default}, unless the caller's environment overrides
+// it. A default that is a `$(if ...; then echo a; else echo b; fi)` choice names every path it can echo.
+function astGrepConfigs(ctx, command) {
+  if (ctx.env.AST_GREP_CONFIG) return [ctx.env.AST_GREP_CONFIG];
   const m = /\$\{AST_GREP_CONFIG:-([^}]+)\}/.exec(command);
-  return m ? m[1] : null;
+  if (!m) return [];
+  return m[1].startsWith('$(') ? [...m[1].matchAll(/\becho ([^\s;)]+)/g)].map((e) => e[1]) : [m[1]];
 }
 
 /**
@@ -361,8 +363,8 @@ function tomlPlan(lang, step, ctx) {
     if (T.channel) env.RUSTUP_TOOLCHAIN = T.channel;
   }
   if (step === 'ast') {
-    const cfg = astGrepConfig(ctx, text('ast'));
-    if (cfg && !existsSync(join(cwd, cfg))) return { status: 'missing', detail: `no ast-grep config at ${cfg} (the sync puts the rules there)` };
+    const configs = astGrepConfigs(ctx, text('ast'));
+    if (configs.length && !configs.some((c) => existsSync(join(cwd, c)))) return { status: 'missing', detail: `no ast-grep config at ${configs.join(' or ')} (the sync puts the rules there)` };
   }
   if (step === 'ast' || step === 'unsafe-allowlist') {
     const problem = astGrepProblem(cwd, runner, T.astGrep);
@@ -473,10 +475,11 @@ function runCmd(cmd, cwd, env, toStderr, shown = cmd.join(' ')) {
 // Built-in fallbacks for a repository that has no org limits file (or an older one). Each is a copy of the org file's
 // value, and a test pins it to that file whenever the file can be read. The comment table has no fallback: without it
 // no language is known and every non-blank line counts as source (the conservative reading).
-export const DEFAULT_EXCLUDE = ["package-lock.json", "npm-shrinkwrap.json", "pnpm-lock.yaml", "yarn.lock", "bun.lock", "bun.lockb", "Cargo.lock", "uv.lock", "poetry.lock", "Pipfile.lock", "go.sum", "Gemfile.lock", "composer.lock", "*.lock", "/dist/", "/build/", "coverage/", ".next/", ".astro/", "__snapshots__/", "*.min.js", "*.min.css", "*.map", "*.snap", "*.generated.*", "*.pb.go", "*_pb2.py", "worker-configuration.d.ts", "vendor/", "node_modules/", "third_party/"];
-export const DEFAULT_NON_SOURCE = {"tests": ["tests/", "test/", "__tests__/", "spec/", "specs/", "e2e/", "cypress/", "*.test.*", "*.spec.*", "*.e2e-spec.*", "*.cy.*", "test_*.py", "*_test.py", "*_test.go", "*_test.rs", "conftest.py"], "fixtures": ["fixtures/", "__fixtures__/", "testdata/", "test-data/", "*.fixture.*", "*.fixtures.*"], "snapshots": ["__snapshots__/", "*.snap", "*.snapshot"], "docs": ["docs/", "*.md", "*.mdx", "*.rst", "*.txt", "*.adoc"], "generated": ["*.generated.*", "*.gen.*", "*.pb.go", "*_pb2.py", "worker-configuration.d.ts"], "lockfiles": ["package-lock.json", "npm-shrinkwrap.json", "pnpm-lock.yaml", "yarn.lock", "bun.lock", "bun.lockb", "Cargo.lock", "uv.lock", "poetry.lock", "Pipfile.lock", "go.sum", "Gemfile.lock", "composer.lock", "*.lock"]};
-export const DEFAULT_NON_SOURCE_CODE_GROUPS = ["tests", "snapshots", "generated", "lockfiles"];
+export const DEFAULT_EXCLUDE = ["package-lock.json", "npm-shrinkwrap.json", "pnpm-lock.yaml", "yarn.lock", "bun.lock", "bun.lockb", "Cargo.lock", "uv.lock", "poetry.lock", "Pipfile.lock", "go.sum", "Gemfile.lock", "composer.lock", "*.lock", "/dist/", "/build/", "coverage/", ".next/", ".astro/", "__snapshots__/", "*.min.js", "*.min.css", "*.map", "*.snap", "*.pb.go", "*_pb2.py", "worker-configuration.d.ts", "vendor/", "node_modules/", "third_party/"];
+export const DEFAULT_NON_SOURCE = {"tests": ["tests/", "test/", "__tests__/", "spec/", "specs/", "e2e/", "cypress/", "*.test.*", "*.spec.*", "*.e2e-spec.*", "*.cy.*", "test_*.py", "*_test.py", "*_test.go", "*_test.rs", "conftest.py"], "fixtures": ["fixtures/", "__fixtures__/", "testdata/", "test-data/", "*.fixture.*", "*.fixtures.*"], "snapshots": ["__snapshots__/", "*.snap", "*.snapshot"], "docs": ["docs/", "*.md", "*.mdx", "*.rst", "*.txt", "*.adoc"], "generated": ["*.pb.go", "*_pb2.py", "worker-configuration.d.ts"], "lockfiles": ["package-lock.json", "npm-shrinkwrap.json", "pnpm-lock.yaml", "yarn.lock", "bun.lock", "bun.lockb", "Cargo.lock", "uv.lock", "poetry.lock", "Pipfile.lock", "go.sum", "Gemfile.lock", "composer.lock", "*.lock"]};
+export const DEFAULT_NON_SOURCE_CODE_GROUPS = ["snapshots", "generated", "lockfiles"];
 export const DEFAULT_SOURCE_EXTENSIONS = [".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".astro", ".vue", ".svelte", ".py", ".rs", ".go", ".java", ".kt", ".rb", ".php"];
+export const DEFAULT_GENERATED_BY_MARKER = ["*.generated.*", "*.gen.*"];
 export const DEFAULT_MAX_CLASSIFY = 1000000;
 export const DEFAULT_MAX_FILES = null;
 export const DEFAULT_MAX_AGE_DAYS = 2;
@@ -484,14 +487,19 @@ const REPO_POLICY = '.github/pr-policy.json';
 const LIMITS_FILE = 'standards/pr-policy/limits.json';
 const BINARY_SNIFF_BYTES = 8000;
 const DOC_EXT = /\.(md|mdx|rst|txt|adoc)$/i;
-const TEST_PATH = /(^|\/)(tests?|__tests__|spec|specs|e2e|cypress|test[-_]?utils?|test[-_]?helpers?|testing)\/|(^|\/)[^/]*\.(test|spec|e2e-spec|cy)\.[^/]+$|(^|\/)test_[^/]*\.py$|(^|\/)[^/]*_test\.(py|go|rs)$|(^|\/)tests\.py$|(^|\/)conftest\.py$/i;
-export const isTest = (p) => TEST_PATH.test(p) && !DOC_EXT.test(p);
+// A test is a test-named file, or a file in a test directory at the repository root. A directory name deeper in the
+// tree does not make code a test (src/tests/prod.ts is source). The same two patterns as the pull request policy.
+const TEST_DIR = /^(tests?|__tests__|spec|specs|e2e|cypress)\//i;
+const TEST_NAME = /(^|\/)[^/]*\.(test|spec|e2e-spec|cy)\.[^/]+$|(^|\/)test_[^/]*\.py$|(^|\/)[^/]*_test\.(py|go|rs)$|(^|\/)tests\.py$|(^|\/)conftest\.py$/i;
+export const isTest = (p) => (TEST_DIR.test(p) || TEST_NAME.test(p)) && !DOC_EXT.test(p);
+// A file is generated when its name is in generated_by_marker AND its first bytes carry a generator's marker.
+const GENERATED_MARKER = /code generated|@generated|auto-?generated|do not edit/i;
 // What a repository's .github/pr-policy.json may set, by type; the same table as the pull request policy.
-const CONFIG_TYPES = { max_changed_lines: 'int', max_source_lines: 'int', max_changed_files: 'int', max_branch_age_days: 'number', coverage_floor: 'number|null', extra_exclude: 'list' };
+const CONFIG_TYPES = { max_changed_lines: 'int', max_source_lines: 'int', max_changed_files: 'int', max_branch_age_days: 'number', coverage_floor: 'number|null' };
 const TIGHTEN_ONLY = ['max_changed_lines', 'max_source_lines', 'max_changed_files', 'max_branch_age_days'];
-const IGNORED_KEYS = ['trunk', 'require_test_change', 'tdd_evidence', 'exempt_authors'];
+const IGNORED_KEYS = ['trunk', 'require_test_change', 'tdd_evidence', 'exempt_authors', 'extra_exclude'];
 const isNum = (v) => typeof v === 'number' && Number.isFinite(v);
-const typeOk = (kind, v) => (kind === 'int' ? Number.isInteger(v) : kind === 'number' ? isNum(v) : kind === 'number|null' ? v === null || isNum(v) : Array.isArray(v));
+const typeOk = (kind, v) => (kind === 'int' ? Number.isInteger(v) : kind === 'number' ? isNum(v) : v === null || isNum(v));
 
 /** The same small gitignore-style glob as the pull request policy: `dir/` matches a directory anywhere (and what is
  * below it, not a file of that name), a pattern with a slash (or a leading one) is anchored at the root, `*` stays in
@@ -513,6 +521,7 @@ export function globToRe(pattern) {
 const excluded = (path, res) => res.some((re) => re.test(path));
 const strings = (v) => (Array.isArray(v) ? v.filter((x) => typeof x === 'string') : []);
 
+const SPEC_FLAGS = ['regex_literals', 'raw_strings', 'heredoc'];
 const SPEC_LISTS = ['extensions', 'line', 'quotes', 'multiline_quotes', 'char_literal', 'source_first_line'];
 /** extension -> comment syntax, from the `comment_syntax` table of limits.json (the only place it is stated). */
 export function buildCommentTable(limits) {
@@ -523,7 +532,7 @@ export function buildCommentTable(limits) {
   for (const [name, spec] of Object.entries(table)) {
     if (name.startsWith('_')) continue;
     if (spec === null || typeof spec !== 'object' || Array.isArray(spec)) throw new Error(`comment_syntax.${name.slice(0, 40)} is not an object`);
-    for (const k of Object.keys(spec)) if (![...SPEC_LISTS, 'block', 'nested_block'].includes(k)) throw new Error(`comment_syntax.${name.slice(0, 40)} has an unknown key`);
+    for (const k of Object.keys(spec)) if (![...SPEC_LISTS, ...SPEC_FLAGS, 'block', 'nested_block'].includes(k)) throw new Error(`comment_syntax.${name.slice(0, 40)} has an unknown key`);
     const norm = {};
     for (const k of SPEC_LISTS) {
       const v = spec[k] ?? [];
@@ -537,30 +546,63 @@ export function buildCommentTable(limits) {
     const nested = spec.nested_block ?? false;
     if (typeof nested !== 'boolean') throw new Error(`comment_syntax.${name.slice(0, 40)}.nested_block must be true or false`);
     norm.nested_block = nested;
+    for (const k of SPEC_FLAGS) {
+      const v = spec[k] ?? false;
+      if (typeof v !== 'boolean') throw new Error(`comment_syntax.${name.slice(0, 40)}.${k} must be true or false`);
+      norm[k] = v;
+    }
     norm.multiline_quotes = [...norm.multiline_quotes].sort((a, b) => b.length - a.length);
     for (const e of norm.extensions) byExt.set(e.toLowerCase(), norm);
   }
   return byExt;
 }
 
-const CHAR_LITERAL = /'(?:\\[^']+|[^'\\])'/y;
+const CHAR_LITERAL = /'(?:\\[^']+|[^'\\])'/uy;
+const RAW_OPEN = /b?r(#*)"/y;   // r"..", r#".."#, and the byte forms br"..", br#".."#
+const HEREDOC = /<<(-?)[ \t]*(['"]?)([A-Za-z_][A-Za-z0-9_]*)\2/y;
+const REGEX_PRECEDERS = new Set('(,=:[!&|?{};+-*%<>~^');
+const REGEX_KEYWORDS = new Set(['return', 'typeof', 'case', 'do', 'else', 'in', 'of', 'void', 'yield', 'await', 'throw', 'new', 'delete', 'instanceof']);
+const at = (re, line, i) => { re.lastIndex = i; return re.exec(line); };
+
+/** Whether a slash here starts a regex literal: after an operator or keyword, not after a value. */
+function regexAllowed(tail) {
+  if (!tail || REGEX_PRECEDERS.has(tail[tail.length - 1])) return true;
+  const word = /([A-Za-z_]+)$/.exec(tail);
+  return Boolean(word && REGEX_KEYWORDS.has(word[1]));
+}
+/** Index just past the regex literal that starts at line[i], or null if it does not close on this line. */
+function regexEnd(line, i) {
+  let inClass = false;
+  for (let j = i + 1; j < line.length; j++) {
+    const c = line[j];
+    if (c === '\\') j++;
+    else if (inClass) { if (c === ']') inClass = false; }
+    else if (c === '[') inClass = true;
+    else if (c === '/') return j + 1;
+  }
+  return null;
+}
+
 /**
- * 'blank', 'comment' or 'source' for every line of a file. Blank is whitespace only; comment is a line with a comment
- * and no code; everything else is source (code with a trailing comment, a line inside a string, any line of a language
- * the table does not know). State is carried across lines (block comments, nested where the language nests them,
- * strings that span lines), so a changed line inside an unchanged block comment is a comment.
+ * 'blank', 'comment' or 'source' for every line of a file: a port of classify_text in the pull request policy, and a
+ * test runs both on the same text. Blank is whitespace only; comment is a line with a comment and no code;
+ * everything else is source (code with a trailing comment, a line inside a string, regex literal, heredoc or raw
+ * string, any line of a language the table does not know). It fails conservative: a block comment still open at the
+ * end of the file, or one opened after code on its line, makes the rest of the file source.
  */
 export function classifyText(text, spec) {
-  const lines = text.split('\n');
+  const lines = text.split('\n').map((l) => l.replace(/\r+$/, ''));
   if (lines.length && lines[lines.length - 1] === '') lines.pop();
   const kinds = [];
-  let state = null;   // { block: true, opener, closer, depth } or { str: delimiter }
+  let state = null;   // { block, opener, closer, depth, start } | { str, start, escapes } | { heredoc, dash, start }
+  let tail = '';      // recent code characters, across lines, for the regex decision
+  let uncertainFrom = null;
   for (let no = 0; no < lines.length; no++) {
-    const line = lines[no].replace(/\r+$/, '');
+    const line = lines[no];
     if (!line.trim()) { kinds.push('blank'); continue; }
     if (!spec) { kinds.push('source'); continue; }
-    let hasCode = false, hasComment = false;
     if (no === 0 && spec.source_first_line.some((p) => line.startsWith(p))) { kinds.push('source'); continue; }
+    let hasCode = false, hasComment = false;
     let i = 0;
     const n = line.length;
     while (i < n) {
@@ -569,41 +611,70 @@ export function classifyText(text, spec) {
         hasComment = true;
         const j = line.indexOf(closer, i);
         const k = spec.nested_block ? line.indexOf(opener, i) : -1;
-        if (k !== -1 && (j === -1 || k < j)) { state = { block: true, opener, closer, depth: depth + 1 }; i = k + opener.length; }
-        else if (j !== -1) { i = j + closer.length; state = depth <= 1 ? null : { block: true, opener, closer, depth: depth - 1 }; }
+        if (k !== -1 && (j === -1 || k < j)) { state = { ...state, depth: depth + 1 }; i = k + opener.length; }
+        else if (j !== -1) { i = j + closer.length; state = depth <= 1 ? null : { ...state, depth: depth - 1 }; }
         else i = n;
         continue;
       }
-      if (state) {   // inside a string that spans lines
+      if (state && state.str !== undefined) {   // inside a string that spans lines
+        const { str, escapes } = state;
         hasCode = true;
-        const delim = state.str;
         while (i < n) {
-          if (line[i] === '\\') i += 2;
-          else if (line.startsWith(delim, i)) { i += delim.length; state = null; break; }
+          if (escapes && line[i] === '\\') i += 2;
+          else if (line.startsWith(str, i)) { i += str.length; state = null; break; }
           else i++;
         }
+        if (state) i = n;
+        else if (!tail.endsWith('"')) tail += '"';
         continue;
       }
-      if (/\s/.test(line[i])) { i++; continue; }
+      if (state) {   // heredoc: every body line is data, and the terminator line is code
+        hasCode = true;
+        if ((state.dash ? line.replace(/^\t+/, '') : line) === state.heredoc) state = null;
+        i = n;
+        continue;
+      }
+      const ch = line[i];
+      if (/\s/.test(ch)) { i++; continue; }
       if (spec.line.some((p) => line.startsWith(p, i))) { hasComment = true; break; }
       const pair = spec.block.find((b) => line.startsWith(b[0], i));
-      if (pair) { hasComment = true; state = { block: true, opener: pair[0], closer: pair[1], depth: 1 }; i += pair[0].length; continue; }
+      if (pair) {
+        hasComment = true;
+        if (hasCode && uncertainFrom === null) uncertainFrom = no;   // opened after code: not sure what follows is code
+        state = { block: true, opener: pair[0], closer: pair[1], depth: 1, start: no };
+        i += pair[0].length;
+        continue;
+      }
+      if (spec.regex_literals && ch === '/' && regexAllowed(tail)) {
+        const end = regexEnd(line, i);
+        if (end !== null) { hasCode = true; tail += '"'; i = end; continue; }
+      }
+      if (spec.raw_strings && (ch === 'r' || ch === 'b') && !(i && /[\p{L}\p{N}_]/u.test(line[i - 1]))) {
+        const m = at(RAW_OPEN, line, i);
+        if (m) { hasCode = true; tail += '"'; state = { str: `"${m[1]}`, start: no, escapes: false }; i += m[0].length; continue; }
+      }
+      if (spec.heredoc && line.startsWith('<<', i)) {
+        const m = at(HEREDOC, line, i);
+        if (m) { hasCode = true; tail += 'x'; state = { heredoc: m[3], dash: m[1] === '-', start: no }; i += m[0].length; continue; }
+      }
       const delim = spec.multiline_quotes.find((d) => line.startsWith(d, i));
-      if (delim !== undefined) { hasCode = true; state = { str: delim }; i += delim.length; continue; }
-      const ch = line[i];
+      if (delim !== undefined) { hasCode = true; state = { str: delim, start: no, escapes: true }; i += delim.length; continue; }
       hasCode = true;
       if (spec.quotes.includes(ch)) {
         i++;
         while (i < n && line[i] !== ch) i += line[i] === '\\' ? 2 : 1;
         i++;
+        tail += '"';
       } else if (spec.char_literal.includes(ch)) {
-        CHAR_LITERAL.lastIndex = i;
-        const m = CHAR_LITERAL.exec(line);
-        i = m ? i + m[0].length : i + 1;
-      } else i++;
+        const m = at(CHAR_LITERAL, line, i);
+        if (m) { i += m[0].length; tail += 'x'; } else { i++; tail += ch; }
+      } else { i++; tail += ch; }
+      tail = tail.slice(-40);
     }
     kinds.push(hasCode ? 'source' : hasComment ? 'comment' : 'source');
   }
+  if (state) uncertainFrom = uncertainFrom === null ? state.start : Math.min(uncertainFrom, state.start);
+  if (uncertainFrom !== null) for (let k = uncertainFrom; k < kinds.length; k++) if (kinds[k] !== 'blank') kinds[k] = 'source';
   return kinds;
 }
 
@@ -623,8 +694,7 @@ const kindsOf = (buf, spec, maxBytes) => {
  * `non_source_code_groups`, `source_extensions`, `max_classify_bytes`, the `comment_syntax` table) first; a missing key
  * falls back to the built-in default and an explicit null means no limit. Then the repository's .github/pr-policy.json,
  * read from the BASE commit so a pull request cannot loosen the bar it is judged by (the working tree when there is no
- * base): it may only tighten the four limits (a bigger value is ignored), and extra_exclude adds globs that never hide
- * code. An unknown key or a wrong type makes the file unreadable and it is ignored.
+ * base): it may only tighten the four limits (a bigger value is ignored); it cannot exclude files. An unknown key or a wrong type makes the file unreadable and it is ignored.
  *
  * The org file comes from standards/pr-policy/limits.json next to this script, unless that copy lies inside the checked
  * repository: there it is the pull request's own, so the BASE commit's copy is read instead (the built-in defaults if
@@ -634,7 +704,7 @@ export function loadLimits(cwd, scriptDir = dirname(fileURLToPath(import.meta.ur
   const L = {
     sourceLimit: DEFAULT_SOURCE_LIMIT, totalLimit: DEFAULT_TOTAL_LIMIT, filesLimit: DEFAULT_MAX_FILES, ageDays: DEFAULT_MAX_AGE_DAYS,
     exclude: DEFAULT_EXCLUDE, nonSource: DEFAULT_NON_SOURCE, codeGroups: DEFAULT_NON_SOURCE_CODE_GROUPS, exts: DEFAULT_SOURCE_EXTENSIONS,
-    maxBytes: DEFAULT_MAX_CLASSIFY, table: new Map(),
+    maxBytes: DEFAULT_MAX_CLASSIFY, markers: DEFAULT_GENERATED_BY_MARKER, table: new Map(),
   };
   const orgInt = (j, k) => { if (k in j && j[k] !== null && !(Number.isInteger(j[k]) && j[k] > 0)) throw new Error(`bad ${k}`); };
   const adjacent = join(scriptDir, '..', 'pr-policy', 'limits.json');
@@ -664,6 +734,7 @@ export function loadLimits(cwd, scriptDir = dirname(fileURLToPath(import.meta.ur
       if (Array.isArray(j.non_source)) next.codeGroups = [...next.codeGroups, 'all'];   // an older flat list: every glob applies to any file
       if ('source_extensions' in j) { if (!Array.isArray(j.source_extensions)) throw new Error('bad source_extensions'); next.exts = strings(j.source_extensions).map((e) => e.toLowerCase()); }
       if ('max_classify_bytes' in j) { if (!Number.isInteger(j.max_classify_bytes) || j.max_classify_bytes < 0) throw new Error('bad max_classify_bytes'); next.maxBytes = j.max_classify_bytes; }
+      if ('generated_by_marker' in j) next.markers = strings(j.generated_by_marker);
       next.table = buildCommentTable(j);
       Object.assign(L, next);
       source = 'file';
@@ -673,7 +744,6 @@ export function loadLimits(cwd, scriptDir = dirname(fileURLToPath(import.meta.ur
   let override = null;
   const org = { sourceLimit: L.sourceLimit, totalLimit: L.totalLimit, filesLimit: L.filesLimit, ageDays: L.ageDays };
   const notes = [];
-  let extra = [];
   try {
     let text = null;
     if (base) text = readFromRef(cwd, base, REPO_POLICY);
@@ -682,11 +752,11 @@ export function loadLimits(cwd, scriptDir = dirname(fileURLToPath(import.meta.ur
       const r = JSON.parse(text);
       if (r === null || typeof r !== 'object' || Array.isArray(r)) throw new Error('not an object');
       for (const [k, v] of Object.entries(r)) {
+        if (k === 'extra_exclude') notes.push('extra_exclude is ignored: a repository may not hide files');
         if (k.startsWith('_') || IGNORED_KEYS.includes(k)) continue;
         const kind = CONFIG_TYPES[k];
         if (!kind || typeof v === 'boolean' || !typeOk(kind, v)) throw new Error(`bad ${k.slice(0, 40)}`);
         if (k === 'coverage_floor' && v !== null && !(v >= 0 && v <= 100)) throw new Error('bad coverage_floor');
-        if (k === 'extra_exclude' && !v.every((g) => typeof g === 'string' && g)) throw new Error('bad extra_exclude');
       }
       const target = { max_source_lines: 'sourceLimit', max_changed_lines: 'totalLimit', max_changed_files: 'filesLimit', max_branch_age_days: 'ageDays' };
       for (const k of TIGHTEN_ONLY) {
@@ -697,13 +767,12 @@ export function loadLimits(cwd, scriptDir = dirname(fileURLToPath(import.meta.ur
         else if (cur !== null && v > cur) notes.push(`${k} above the org limit; the org value applies`);
         else L[target[k]] = v;
       }
-      extra = strings(r.extra_exclude);
       override = 'applied';
     }
-  } catch { override = 'unreadable'; extra = []; Object.assign(L, org); }
+  } catch { override = 'unreadable'; Object.assign(L, org); }
   return {
     sourceLimit: L.sourceLimit, totalLimit: L.totalLimit, filesLimit: L.filesLimit, ageDays: L.ageDays,
-    exclude: L.exclude.map(globToRe), extraExclude: extra.map(globToRe),
+    exclude: L.exclude.map(globToRe), markers: L.markers.map(globToRe),
     groups: Object.entries(L.nonSource).map(([name, globs]) => ({ name, code: L.codeGroups.includes(name), res: globs.map(globToRe) })),
     exts: L.exts, maxBytes: L.maxBytes, table: L.table, source, override, notes,
   };
@@ -723,12 +792,16 @@ function hunksOf(top, mb, oldPath, path, ignoreSpace) {
   return found;
 }
 
+const isUtf8 = (buf) => { try { new TextDecoder('utf-8', { fatal: true }).decode(buf); return true; } catch { return false; } };
+/** A NUL byte near the start of bytes that are not UTF-8 text. */
+const isBinary = (buf) => buf.subarray(0, BINARY_SNIFF_BYTES).includes(0) && !isUtf8(buf);
+
 /** The size picture of the work in progress: the merge base against the working tree, plus untracked files. */
 export function measureSize(cwd, base, lim) {
   const top = git(cwd, 'rev-parse', '--show-toplevel').stdout.trim() || cwd;
   const mb = mergeBase(top, base);
   const isCode = (p) => lim.exts.some((e) => p.toLowerCase().endsWith(e));
-  const isExcluded = (p) => excluded(p, lim.exclude) || (!isCode(p) && excluded(p, lim.extraExclude));
+  const isExcluded = (p) => excluded(p, lim.exclude);
   const nonSource = (p) => { const code = isCode(p); return lim.groups.some((g) => (g.code || !code) && excluded(p, g.res)); };
   const readHead = (p) => { try { return readFileSync(join(top, p)); } catch { return null; } };
   const readBase = (p) => gitBytes(top, ['show', `${mb}:${p}`]);
@@ -746,15 +819,21 @@ export function measureSize(cwd, base, lim) {
     const buf = readHead(f);
     if (buf === null) continue;
     const n = buf.length === 0 ? 0 : buf.toString('utf8').split('\n').length - (buf[buf.length - 1] === 10 ? 1 : 0);
-    rows.push({ path: f, old: f, n, dash: false, fresh: true, binary: buf.subarray(0, BINARY_SNIFF_BYTES).includes(0) });
+    rows.push({ path: f, old: f, n, dash: false, fresh: true, binary: !isCode(f) && isBinary(buf) });
   }
+  const generated = (p) => {
+    if (!excluded(p, lim.markers)) return false;
+    const buf = readHead(p) ?? readBase(p);
+    return buf !== null && GENERATED_MARKER.test(buf.subarray(0, BINARY_SNIFF_BYTES).toString('utf8'));
+  };
   const kept = [], binary = new Set();
   for (const row of rows) {
-    if (isExcluded(row.path)) continue;
+    if (isExcluded(row.path) || generated(row.path)) continue;
     if (row.dash) {
-      // Text that a -diff attribute hides still counts; only a NUL byte near the start makes a file binary.
-      const sides = [readHead(row.path), row.old ? readBase(row.old) : null];
-      if (sides.some((b) => b && b.subarray(0, BINARY_SNIFF_BYTES).includes(0))) { row.n = 0; binary.add(row.path); }
+      // git also prints "-" for text a -diff attribute hides, or that holds a NUL: only a non-code file with a NUL
+      // that is not UTF-8 is binary and costs nothing.
+      const sides = isCode(row.path) ? [] : [readHead(row.path), row.old ? readBase(row.old) : null];
+      if (sides.some((b) => b && isBinary(b))) { row.n = 0; binary.add(row.path); }
       else row.n = hunksOf(top, mb, row.old, row.path, false).reduce((s, h) => s + h[1] + h[3], 0);
     } else if (row.binary) { row.n = 0; binary.add(row.path); }
     kept.push(row);

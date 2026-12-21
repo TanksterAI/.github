@@ -1,5 +1,5 @@
 {
-  "_comment": "Org defaults for pr_policy.py. The size rule counts hand-written source lines (max_source_lines): blank lines, whitespace-only changes and comment-only lines (per comment_syntax) do not count, and neither do files in a non_source group; anything unrecognised counts as source. The groups named in non_source_code_groups are non-source for any file, the others (docs, fixtures) only for files that are not code. max_changed_lines is a ceiling on the total of everything not under exclude, comments and blanks included. The target_ keys are the plan's goals, documented here and never enforced. A repository may only tighten a limit in .github/pr-policy.json (never switch a check off), and that file is always read from the base commit so a pull request cannot loosen the bar it is judged by. Every check is advisory until the lane is switched to enforce.",
+  "_comment": "Org defaults for pr_policy.py. The size rule counts hand-written source lines (max_source_lines): blank lines, whitespace-only changes and comment-only lines (per comment_syntax) do not count, and neither do files in a non_source group; anything unrecognised counts as source. The groups named in non_source_code_groups are non-source for any file, the others (docs, fixtures, tests) only for files that are not code. generated_by_marker names the generated-looking globs that count as generated only when the file's first lines carry a generator marker. max_changed_lines is a ceiling on the total of everything not under exclude, comments and blanks included. The target_ keys are the plan's goals, documented here and never enforced. A repository may only tighten a limit in .github/pr-policy.json (never switch a check off), and that file is always read from the base commit so a pull request cannot loosen the bar it is judged by. Every check is advisory until the lane is switched to enforce.",
   "max_source_lines": 400,
   "max_changed_lines": 2000,
   "target_source_lines": 300,
@@ -64,7 +64,6 @@
       "*.min.css",
       "*.map",
       "*.snap",
-      "*.generated.*",
       "*.pb.go",
       "*_pb2.py",
       "worker-configuration.d.ts"
@@ -116,8 +115,6 @@
       "*.adoc"
     ],
     "generated": [
-      "*.generated.*",
-      "*.gen.*",
       "*.pb.go",
       "*_pb2.py",
       "worker-configuration.d.ts"
@@ -140,10 +137,13 @@
     ]
   },
   "non_source_code_groups": [
-    "tests",
     "snapshots",
     "generated",
     "lockfiles"
+  ],
+  "generated_by_marker": [
+    "*.generated.*",
+    "*.gen.*"
   ],
   "tests_exempt": [
     "*.d.ts",
@@ -197,7 +197,8 @@
       ],
       "multiline_quotes": [
         "`"
-      ]
+      ],
+      "regex_literals": true
     },
     "python": {
       "extensions": [
@@ -237,7 +238,11 @@
       ],
       "char_literal": [
         "'"
-      ]
+      ],
+      "multiline_quotes": [
+        "\""
+      ],
+      "raw_strings": true
     },
     "go": {
       "extensions": [
@@ -278,6 +283,9 @@
       "quotes": [
         "\"",
         "'"
+      ],
+      "multiline_quotes": [
+        "\"\"\""
       ]
     },
     "kotlin": {
@@ -298,6 +306,9 @@
       "quotes": [
         "\"",
         "'"
+      ],
+      "multiline_quotes": [
+        "\"\"\""
       ]
     },
     "php": {
@@ -348,7 +359,8 @@
       ],
       "source_first_line": [
         "#!"
-      ]
+      ],
+      "heredoc": true
     },
     "yaml": {
       "extensions": [
