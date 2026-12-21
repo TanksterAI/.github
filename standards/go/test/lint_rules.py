@@ -272,6 +272,16 @@ class RatchetedRules(unittest.TestCase):
         for linter in ("cyclop", "gocognit", "nestif", "funlen"):
             self.assertIn(linter, result.stderr)
 
+    def test_a_broken_config_fails_the_command_and_says_why(self) -> None:
+        d = stage("ratchet-broken", CASES / "ratchet", ".golangci-ratchet.yml")
+        (d / "scripts").mkdir()
+        shutil.copy(LINT / "ratchet.py", d / "scripts" / "ratchet.py")
+        (d / "ratchet-baseline.json").write_text("{}", encoding="utf-8")
+        (d / ".golangci-ratchet.yml").write_text("version: [\n", encoding="utf-8")
+        result = sh(command("ratchet"), d)
+        self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertTrue(result.stderr.strip(), "a broken config must print its reason on stderr, not nothing")
+
     def counts(self) -> dict[str, int]:
         rises = re.findall(r"RISE (\S+): 0 -> (\d+)", self.ratchet({}).stderr)
         return {name: int(n) for name, n in rises}
