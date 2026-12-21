@@ -528,6 +528,40 @@ class Mutation(unittest.TestCase):
         self.assertNotIn("mocks", output)
 
 
+class MutationDiff(unittest.TestCase):
+    """The mutation-diff command tests only the lines the diff touches, so it is proven, not assumed."""
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        need("gremlins", have("gremlins"))
+        need("git", shutil.which("git") is not None)
+
+    def repo(self, name: str) -> Path:
+        d = fixture(name)
+        git = ["git", "-c", "user.name=standards", "-c", "user.email=standards@example.invalid"]
+        for argv in (["git", "init", "-q"], [*git, "add", "-A"], [*git, "commit", "-q", "-m", "fixture"]):
+            done = run(argv, d)
+            self.assertEqual(done.returncode, 0, done.stderr)
+        return d
+
+    def diff(self, d: Path) -> subprocess.CompletedProcess[str]:
+        return run(["sh", "-c", command("mutation-diff")], d, {"BASE_REF": "HEAD"})
+
+    def test_with_no_changed_lines_no_mutant_runs(self) -> None:
+        result = self.diff(self.repo("mutation-diff-none"))
+        output = result.stdout + result.stderr
+        self.assertEqual(result.returncode, 0, output)
+        self.assertIn("No mutant was tested", output)
+
+    def test_a_changed_line_is_tested(self) -> None:
+        d = self.repo("mutation-diff-line")
+        source = d / "clamp" / "clamp.go"
+        source.write_text(source.read_text(encoding="utf-8").replace("value > bounds.High", "value >= bounds.High"), encoding="utf-8")
+        result = self.diff(d)
+        output = result.stdout + result.stderr
+        self.assertNotIn("No mutant was tested", output, output)
+        self.assertIn("Test efficacy", output)
+
 class LayerBoundaries(unittest.TestCase):
     """depguard bans packages; go-arch-lint bans one of your components using another."""
 
