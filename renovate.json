@@ -5,6 +5,9 @@
   "lockFileMaintenance": {
     "automerge": false
   },
+  "vulnerabilityAlerts": {
+    "automerge": false
+  },
   "packageRules": [
     {
       "description": "Ride in one reviewed group.",
@@ -19,8 +22,13 @@
       "groupSlug": null
     },
     {
-      "description": "Nothing automerges, whatever the shared preset turns on later. Keep this rule last.",
+      "description": "Nothing automerges, whatever the shared preset turns on later. Keep this rule and the next one last.",
       "matchPackageNames": ["*"],
+      "automerge": false
+    },
+    {
+      "description": "Lock file maintenance has no package name, so the rule above cannot match it.",
+      "matchUpdateTypes": ["lockFileMaintenance"],
       "automerge": false
     }
   ]
