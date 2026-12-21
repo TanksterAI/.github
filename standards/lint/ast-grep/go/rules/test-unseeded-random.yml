@@ -2,6 +2,9 @@ id: test-unseeded-random
 language: go
 severity: error
 message: Unseeded randomness in a test. Seed a generator you own, or use a rapid generator.
+note: >-
+  The package-level functions of math/rand and math/rand/v2. A seeded generator's methods
+  (r.IntN with rand.New) are not matched.
 files:
   - '**/*_test.go'
 rule:
@@ -23,4 +26,13 @@ rule:
         selector: call_expression
     - pattern:
         context: 'func f() { rand.Perm($$$) }'
+        selector: call_expression
+    - pattern:
+        context: 'func f() { rand.IntN($$$) }'
+        selector: call_expression
+    - pattern:
+        context: 'func f() { rand.N($$$) }'
+        selector: call_expression
+    - pattern:
+        context: 'func f() { rand.Shuffle($$$) }'
         selector: call_expression
