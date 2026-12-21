@@ -4,7 +4,9 @@ severity: error
 message: A sleep in a test. Wait on the condition, or use a paused clock.
 note: >-
   Sees a full path, a name imported from std::thread or tokio::time, and a `use ... as` alias
-  in the same file. A name that reaches the test through a glob or a re-export is not seen.
+  in a scope that holds
+  the call. A name that reaches the test through a glob or a re-export is not seen. A call inside a macro's
+  arguments (assert!(..)) is not parsed, so not seen.
 utils:
   test-fn:
     follows:
@@ -19,7 +21,7 @@ utils:
   paused-clock:
     follows:
       kind: attribute_item
-      regex: 'start_paused\s*=\s*true'
+      regex: '^#\s*\[\s*(?:test_log::test\s*\(\s*)?(?:::)?tokio::test\s*\((?:[^"\]]|"(?:[^"\\]|\\.)*")*?\bstart_paused\s*=\s*true\b'
       stopBy:
         not:
           any:
@@ -36,45 +38,47 @@ rule:
           has:
             field: function
             regex: '^(?:::)?(?:std::)?thread::sleep$'
-      - all:
-          - inside:
-              stopBy: end
-              kind: source_file
-              has:
-                stopBy: end
-                kind: use_declaration
-                regex: '\bstd::thread::(?:sleep\b|\{[^}]*\bsleep\b)|\bthread::sleep\b'
-          - has:
-              stopBy: end
-              kind: call_expression
-              has:
+      - has:
+          stopBy: end
+          kind: call_expression
+          all:
+            - has:
                 field: function
                 regex: '^sleep$'
-      - all:
-          - inside:
-              stopBy: end
-              kind: source_file
-              has:
+            - inside:
                 stopBy: end
-                kind: use_as_clause
-                all:
-                  - any:
+                has:
+                  kind: use_declaration
+                  regex: '\bthread::(?:sleep\s*[;,}]|\{[^;]*\bsleep\s*[,}])'
+      - has:
+          stopBy: end
+          kind: call_expression
+          all:
+            - has:
+                field: function
+                pattern: $ALIAS
+            - inside:
+                stopBy: end
+                has:
+                  kind: use_declaration
+                  has:
+                    stopBy: end
+                    kind: use_as_clause
+                    all:
+                      - any:
+                          - has:
+                              field: path
+                              regex: '(?:^|::)thread::sleep$'
+                          - has:
+                              field: path
+                              regex: '^(?:thread::)?sleep$'
+                            inside:
+                              stopBy: end
+                              kind: scoped_use_list
+                              regex: '\bthread\b'
                       - has:
-                          field: path
-                          regex: '(?:^|::)thread::sleep$'
-                      - has:
-                          field: path
-                          regex: '^(?:thread::)?sleep$'
-                        inside:
-                          stopBy: end
-                          kind: scoped_use_list
-                          regex: '\bthread\b'
-                  - has:
-                      field: alias
-                      pattern: $ALIAS
-          - has:
-              stopBy: end
-              pattern: $ALIAS($$$)
+                          field: alias
+                          pattern: $ALIAS
       # Tokio's own clock is virtual in a test that starts paused.
       - all:
           - not:
@@ -86,42 +90,44 @@ rule:
                 has:
                   field: function
                   regex: '^(?:::)?tokio::time::sleep(?:_until)?$|^time::sleep(?:_until)?$'
-            - all:
-                - inside:
-                    stopBy: end
-                    kind: source_file
-                    has:
-                      stopBy: end
-                      kind: use_declaration
-                      regex: '\btokio::time::(?:sleep\b|\{[^}]*\bsleep\b)'
-                - has:
-                    stopBy: end
-                    kind: call_expression
-                    has:
+            - has:
+                stopBy: end
+                kind: call_expression
+                all:
+                  - has:
                       field: function
                       regex: '^sleep$'
-            - all:
-                - inside:
-                    stopBy: end
-                    kind: source_file
-                    has:
+                  - inside:
                       stopBy: end
-                      kind: use_as_clause
-                      all:
-                        - any:
+                      has:
+                        kind: use_declaration
+                        regex: '\btokio::(?:\{[^;]*\b)?time::(?:sleep\s*[;,}]|\{[^;]*\bsleep\s*[,}])'
+            - has:
+                stopBy: end
+                kind: call_expression
+                all:
+                  - has:
+                      field: function
+                      pattern: $ALIAS
+                  - inside:
+                      stopBy: end
+                      has:
+                        kind: use_declaration
+                        has:
+                          stopBy: end
+                          kind: use_as_clause
+                          all:
+                            - any:
+                                - has:
+                                    field: path
+                                    regex: '(?:^|::)time::sleep$'
+                                - has:
+                                    field: path
+                                    regex: '^(?:time::)?sleep$'
+                                  inside:
+                                    stopBy: end
+                                    kind: scoped_use_list
+                                    regex: '\btokio\b'
                             - has:
-                                field: path
-                                regex: '(?:^|::)time::sleep$'
-                            - has:
-                                field: path
-                                regex: '^(?:time::)?sleep$'
-                              inside:
-                                stopBy: end
-                                kind: scoped_use_list
-                                regex: '\btokio\b'
-                        - has:
-                            field: alias
-                            pattern: $ALIAS
-                - has:
-                    stopBy: end
-                    pattern: $ALIAS($$$)
+                                field: alias
+                                pattern: $ALIAS

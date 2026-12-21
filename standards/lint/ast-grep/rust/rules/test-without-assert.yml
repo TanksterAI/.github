@@ -20,7 +20,7 @@ utils:
   asserts-by-attribute:
     follows:
       kind: attribute_item
-      regex: 'should_panic|^#\s*\[\s*(?:\w+::)*test_case\b(?s:.)*=>'
+      regex: '^#\s*\[\s*(?:should_panic\b|cfg_attr\b[^"]*,\s*should_panic\b|(?:\w+::)*test_case\s*\((?:[^"]|"(?:[^"\\]|\\.)*")*?=>)'
       stopBy:
         not:
           any:

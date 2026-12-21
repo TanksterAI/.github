@@ -3,7 +3,9 @@ language: rust
 severity: error
 message: Real time in a test. Pass the time in, or use a paused clock.
 note: >-
-  SystemTime, Instant, chrono and time reads, including a `use ... as` alias of the type.
+  SystemTime, Instant, chrono and time reads, including a `use ... as` alias of the type, when
+  the `use` is in a scope that holds the call. Re-exports and globs are not followed. A call inside a macro's
+  arguments (assert!(..)) is not parsed, so not seen.
 utils:
   test-fn:
     follows:
@@ -18,7 +20,7 @@ utils:
   paused-clock:
     follows:
       kind: attribute_item
-      regex: 'start_paused\s*=\s*true'
+      regex: '^#\s*\[\s*(?:test_log::test\s*\(\s*)?(?:::)?tokio::test\s*\((?:[^"\]]|"(?:[^"\\]|\\.)*")*?\bstart_paused\s*=\s*true\b'
       stopBy:
         not:
           any:
@@ -35,31 +37,35 @@ rule:
           has:
             field: function
             regex: '^(?:::)?(?:std::time::)?SystemTime::now$|^(?:::)?std::time::Instant::now$|^(?:chrono::)?(?:Utc|Local)::now$|^(?:time::)?OffsetDateTime::now_(?:utc|local)$'
-      - all:
-          - inside:
-              stopBy: end
-              kind: source_file
-              has:
+      - has:
+          stopBy: end
+          kind: call_expression
+          all:
+            - has:
+                field: function
+                pattern: $ALIAS::now
+            - inside:
                 stopBy: end
-                kind: use_as_clause
-                all:
-                  - any:
+                has:
+                  kind: use_declaration
+                  has:
+                    stopBy: end
+                    kind: use_as_clause
+                    all:
+                      - any:
+                          - has:
+                              field: path
+                              regex: '(?:^|::)(?:std::time::(?:SystemTime|Instant)|chrono::(?:Utc|Local))$'
+                          - has:
+                              field: path
+                              regex: '^(?:time::)?(?:SystemTime|Instant)$|^(?:Utc|Local)$'
+                            inside:
+                              stopBy: end
+                              kind: scoped_use_list
+                              regex: '^(?:::)?(?:std|chrono)\b'
                       - has:
-                          field: path
-                          regex: '(?:^|::)(?:std::time::(?:SystemTime|Instant)|chrono::(?:Utc|Local))$'
-                      - has:
-                          field: path
-                          regex: '^(?:time::)?(?:SystemTime|Instant)$|^(?:Utc|Local)$'
-                        inside:
-                          stopBy: end
-                          kind: scoped_use_list
-                          regex: '^(?:::)?(?:std|chrono)\b'
-                  - has:
-                      field: alias
-                      pattern: $ALIAS
-          - has:
-              stopBy: end
-              pattern: $ALIAS::now()
+                          field: alias
+                          pattern: $ALIAS
       # Tokio's own clock is virtual in a test that starts paused.
       - all:
           - not:

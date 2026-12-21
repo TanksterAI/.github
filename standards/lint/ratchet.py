@@ -19,8 +19,11 @@ in a reviewed commit).
 
 Input is checked before anything is counted. Empty standard input, output that
 is not the shape the format needs, and a clippy run without its
-`build-finished` line are all usage errors (exit 2): a tool that crashed or was
-missing must never read as zero findings. The command that feeds this script
+successful `build-finished` line are all usage errors (exit 2): a tool that crashed
+or was missing must never read as zero findings. Nor may a file the tool could not
+read or parse, which hides every other finding in it: a ruff finding with no code (or
+`invalid-syntax`, `E902`), a failed cargo build, and golangci-lint's `typecheck`
+issues or report error are input errors too. The command that feeds this script
 must also stop when the tool exits non-zero; see the repo's commands.toml.
 
 Exit codes: 0 no count rose, 1 a count rose or a new rule appeared, 2 usage or
@@ -49,11 +52,23 @@ def need_input(text: str) -> str:
     return text
 
 
+# Ruff's codes for a file it could not parse or read. Older releases give no code at all.
+RUFF_NOT_LINTED = {"invalid-syntax", "E902"}
+
+
+def ruff_code(item: dict[str, Any]) -> str:
+    code = item.get("code")
+    if not isinstance(code, str) or not code or code in RUFF_NOT_LINTED:
+        where = item.get("filename", "?")
+        raise ValueError(f"ruff could not lint {where}: {item.get('message', 'no rule code')}")
+    return code
+
+
 def count_ruff(text: str) -> Counter[str]:
     data = json.loads(need_input(text))
     if not isinstance(data, list) or not all(isinstance(item, dict) for item in data):
         raise ValueError("ruff output must be a JSON array of findings")
-    return Counter(item["code"] for item in data if item.get("code"))
+    return Counter(ruff_code(item) for item in data)
 
 
 def out(text: str) -> None:
@@ -84,6 +99,8 @@ def count_clippy(text: str, level: str | None = None) -> Counter[str]:
         if msg is None:
             continue
         if msg.get("reason") == "build-finished":
+            if msg.get("success") is not True:
+                raise ValueError("cargo build failed: the findings are incomplete")
             finished = True
         if msg.get("reason") != "compiler-message":
             continue
@@ -109,7 +126,13 @@ def count_golangci(text: str) -> Counter[str]:
     data = json.loads(need_input(text))
     if not isinstance(data, dict) or "Issues" not in data:
         raise ValueError("golangci-lint output must be its JSON report with an Issues key")
-    return Counter(i["FromLinter"] for i in (data["Issues"] or []) if i.get("FromLinter"))
+    error = (data.get("Report") or {}).get("Error")
+    if error:
+        raise ValueError(f"golangci-lint reported an error: {error}")
+    linters = [i.get("FromLinter") for i in (data["Issues"] or [])]
+    if not all(linters) or "typecheck" in linters:
+        raise ValueError("golangci-lint could not check the code (typecheck, or no linter named)")
+    return Counter(linters)
 
 
 def is_count(value: object) -> bool:

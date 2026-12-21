@@ -4,7 +4,8 @@ severity: error
 message: Unseeded randomness in a test. Seed the generator, or use a proptest strategy.
 note: >-
   Calls that draw from the operating system or a thread-local generator, by full path,
-  by a name imported from rand, or by a `use ... as` alias in the same file.
+  by a name imported from rand, or by a `use ... as` alias, when the `use` is in a scope that
+  holds the call. A call inside a macro's arguments (assert!(..)) is not parsed, so not seen.
 utils:
   test-fn:
     follows:
@@ -25,7 +26,21 @@ rule:
           kind: call_expression
           has:
             field: function
-            regex: '^(?:::)?(?:rand::(?:random|rng|thread_rng)|thread_rng)(?:::<.*>)?$'
+            regex: '^(?:::)?rand::(?:random|rng|thread_rng)(?:::<.*>)?$'
+      - has:
+          stopBy: end
+          kind: call_expression
+          has:
+            field: function
+            regex: '^thread_rng(?:::<.*>)?$'
+          not:
+            inside:
+              stopBy: end
+              has:
+                kind: function_item
+                has:
+                  field: name
+                  regex: '^thread_rng$'
       - has:
           stopBy: end
           kind: call_expression
@@ -44,56 +59,56 @@ rule:
             - kind: identifier
             - kind: type_identifier
           regex: '^(?:OsRng|SysRng)$'
-      - all:
-          - inside:
-              stopBy: end
-              kind: source_file
-              has:
-                stopBy: end
-                kind: use_declaration
-                regex: '\brand::(?:random\b|\{[^}]*\brandom\b)'
-          - has:
-              stopBy: end
-              kind: call_expression
-              has:
+      - has:
+          stopBy: end
+          kind: call_expression
+          all:
+            - has:
                 field: function
                 regex: '^random(?:::<.*>)?$'
-      - all:
-          - inside:
-              stopBy: end
-              kind: source_file
-              has:
+            - inside:
                 stopBy: end
-                kind: use_declaration
-                regex: '\brand::(?:rng\b|\{[^}]*\brng\b)'
-          - has:
-              stopBy: end
-              kind: call_expression
-              has:
+                has:
+                  kind: use_declaration
+                  regex: '\brand::(?:random\s*[;,}]|\{[^;]*\brandom\s*[,}])'
+      - has:
+          stopBy: end
+          kind: call_expression
+          all:
+            - has:
                 field: function
                 regex: '^rng$'
-      - all:
-          - inside:
-              stopBy: end
-              kind: source_file
-              has:
+            - inside:
                 stopBy: end
-                kind: use_as_clause
-                all:
-                  - any:
+                has:
+                  kind: use_declaration
+                  regex: '\brand::(?:rng\s*[;,}]|\{[^;]*\brng\s*[,}])'
+      - has:
+          stopBy: end
+          kind: call_expression
+          all:
+            - has:
+                field: function
+                pattern: $ALIAS
+            - inside:
+                stopBy: end
+                has:
+                  kind: use_declaration
+                  has:
+                    stopBy: end
+                    kind: use_as_clause
+                    all:
+                      - any:
+                          - has:
+                              field: path
+                              regex: '(?:^|::)rand::(?:random|rng|thread_rng)$'
+                          - has:
+                              field: path
+                              regex: '^(?:random|rng|thread_rng)$'
+                            inside:
+                              stopBy: end
+                              kind: scoped_use_list
+                              regex: '^(?:::)?rand\b'
                       - has:
-                          field: path
-                          regex: '(?:^|::)rand::(?:random|rng|thread_rng)$'
-                      - has:
-                          field: path
-                          regex: '^(?:random|rng|thread_rng)$'
-                        inside:
-                          stopBy: end
-                          kind: scoped_use_list
-                          regex: '^(?:::)?rand\b'
-                  - has:
-                      field: alias
-                      pattern: $ALIAS
-          - has:
-              stopBy: end
-              pattern: $ALIAS($$$)
+                          field: alias
+                          pattern: $ALIAS
