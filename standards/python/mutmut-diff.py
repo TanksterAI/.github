@@ -291,7 +291,9 @@ def exclusive(config: Path) -> Iterator[None]:
             pass
         except OSError as exc:
             # The lock is kept when it cannot be removed, so the next run still refuses.
-            print(f"mutmut-diff: cannot remove the lock {lock}, which is kept: {exc}", file=sys.stderr)
+            print(
+                f"mutmut-diff: cannot remove the lock {lock}, which is kept: {exc}", file=sys.stderr
+            )
             raise SystemExit(EXIT_USAGE) from None
 
 
@@ -351,28 +353,74 @@ def saved_path(config: Path) -> Path:
 
 
 def _save_original(config: Path, original: str) -> None:
-    """Keep the block as it was, in a file created exclusively (a symlink there makes this fail).
+    """Keep the block as it was, so --restore can put it back after an interrupted --run.
 
-    A --run that is interrupted after this point leaves the file behind, and --restore puts
-    the selection back from it.
+    The copy is written beside its final name and then hard-linked to it, so it appears
+    complete or not at all, and a file or symlink already at that name makes this fail.
     """
-    try:
-        fd = os.open(saved_path(config), os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
-    except FileExistsError:
-        print(
-            f"mutmut-diff: {saved_path(config)} exists: an interrupted run left the original "
-            "selection there. Run --restore to put it back first.",
-            file=sys.stderr,
-        )
-        raise SystemExit(EXIT_USAGE) from None
+    if "only_mutate" not in original:
+        original += "only_mutate = []\n"
+    fd, name = tempfile.mkstemp(dir=config.parent, prefix=config.name + ".", suffix=TMP_SUFFIX)
+    tmp = Path(name)
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as handle:
             handle.write(original)
-    except OSError:
-        # A partial copy would be put back over the config by a later --restore.
+        os.link(tmp, saved_path(config))
+    except FileExistsError:
+        _refuse_pending(config)
+    finally:
         with contextlib.suppress(FileNotFoundError):
-            saved_path(config).unlink()
-        raise
+            tmp.unlink()
+
+
+def _refuse_pending(config: Path) -> None:
+    print(
+        f"mutmut-diff: {saved_path(config)} exists: an interrupted run left the original "
+        "selection there. Run --restore to put it back first.",
+        file=sys.stderr,
+    )
+    raise SystemExit(EXIT_USAGE)
+
+
+def _saved_selection(config: Path) -> str | None:
+    """The block an interrupted run saved, or None when there is none.
+
+    The text goes into a tracked file, so anything but a regular file holding only an
+    `only_mutate` list of strings is refused, and the config is left as it is.
+    """
+    saved = saved_path(config)
+    if not os.path.lexists(saved):
+        return None
+    if saved.is_symlink() or not saved.is_file():
+        raise _bad_config(saved, "not a regular file: refusing to restore from it")
+    try:
+        text = saved.read_text(encoding="utf-8")
+        table = tomllib.loads(text)
+    except (tomllib.TOMLDecodeError, UnicodeDecodeError) as exc:
+        raise _bad_config(saved, f"not a saved selection, so nothing was changed: {exc}") from None
+    files = table.get("only_mutate")
+    if (
+        set(table) != {"only_mutate"}
+        or not isinstance(files, list)
+        or not all(isinstance(f, str) for f in files)
+        or not text.endswith("\n")
+    ):
+        raise _bad_config(saved, "not a saved selection, so nothing was changed")
+    return text
+
+
+def _drop_saved(config: Path) -> bool:
+    """Remove the saved selection once the block is back. False (and a message) if it stays."""
+    try:
+        saved_path(config).unlink(missing_ok=True)
+    except OSError as exc:
+        print(
+            f"mutmut-diff: the managed block in {config} is back, but {saved_path(config)} "
+            f"could not be removed: {exc}. Delete it by hand before the next run.",
+            file=sys.stderr,
+        )
+        return False
+    return True
 
 
 def _restore(config: Path, original: str) -> bool:
@@ -391,9 +439,7 @@ def _restore(config: Path, original: str) -> bool:
             file=sys.stderr,
         )
         return False
-    with contextlib.suppress(FileNotFoundError):
-        saved_path(config).unlink()
-    return True
+    return _drop_saved(config)
 
 
 def _mutmut_and_gate(max_survivors: int | None) -> int:
@@ -451,7 +497,10 @@ def run_mutmut(config: Path, body: str, max_survivors: int | None) -> int:
     try:
         _save_original(config, original)
     except OSError as exc:
-        print(f"mutmut-diff: cannot save the original selection beside {config}: {exc}", file=sys.stderr)
+        print(
+            f"mutmut-diff: cannot save the original selection beside {config}: {exc}",
+            file=sys.stderr,
+        )
         return EXIT_USAGE
     try:
         try:
@@ -474,12 +523,11 @@ def run_mutmut(config: Path, body: str, max_survivors: int | None) -> int:
 def _through_symlink(config: Path) -> bool:
     """True when the file or any directory named on the way to it is a symbolic link.
 
-    `..` and `.` steps are not links, so `sub/../pyproject.toml` is judged by `sub` and the file.
+    A `..` step is kept in the walked path, so what follows it is judged where it really is:
+    `sub/../pyproject.toml` checks `sub` and then the file beside it.
     """
     current = Path(config.anchor) if config.is_absolute() else Path()
     for part in config.parts[1:] if config.is_absolute() else config.parts:
-        if part in ("..", "."):
-            continue
         current = current / part
         if current.is_symlink():
             return True
@@ -509,7 +557,9 @@ def main(argv: list[str] | None = None) -> int:
         return EXIT_USAGE
 
     # mutmut reads only ./pyproject.toml, so a block written anywhere else would be ignored.
-    if args.run and os.path.normpath(os.path.abspath(args.config)) != os.path.join(os.getcwd(), "pyproject.toml"):
+    if args.run and os.path.normpath(os.path.abspath(args.config)) != os.path.join(
+        os.getcwd(), "pyproject.toml"
+    ):
         print(
             "mutmut-diff: --run needs --config to be ./pyproject.toml: mutmut reads only that file",
             file=sys.stderr,
@@ -519,14 +569,11 @@ def main(argv: list[str] | None = None) -> int:
     if args.restore:
         try:
             with exclusive(args.config):
-                # An interrupted run's saved selection is put back; without one the block is emptied.
-                saved = saved_path(args.config)
-                body = saved.read_text(encoding="utf-8") if saved.is_file() else ""
-                # Empty means the run died before it wrote its copy, so the config was not filled.
-                body = body or "only_mutate = []\n"
-                write_block(args.config, body)
-                with contextlib.suppress(FileNotFoundError):
-                    saved.unlink()
+                # Put back an interrupted run's saved selection, or else empty the block.
+                saved = _saved_selection(args.config)
+                write_block(args.config, "only_mutate = []\n" if saved is None else saved)
+                if not _drop_saved(args.config):
+                    return EXIT_USAGE
         except (OSError, UnicodeDecodeError) as exc:
             print(
                 f"mutmut-diff: could not empty the managed block in {args.config}: {exc}",
@@ -554,6 +601,8 @@ def main(argv: list[str] | None = None) -> int:
     if args.write:
         try:
             with exclusive(args.config):
+                if os.path.lexists(saved_path(args.config)):
+                    _refuse_pending(args.config)
                 write_block(args.config, body)
         except (OSError, UnicodeDecodeError) as exc:
             print(

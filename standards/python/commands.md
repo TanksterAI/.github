@@ -49,7 +49,9 @@ write (`--write`, `--run`, `--restore`) refuses with exit 2 while it exists. Rec
 in this order: check that no run is active, delete the lock file, run
 `python scripts/mutmut-diff.py --restore` to put the block back as it was (the killed
 run saved it in `pyproject.toml.mutmut-diff.saved`), then check
-`git diff pyproject.toml` before committing.
+`git diff pyproject.toml` before committing. `--restore` refuses a saved copy it
+cannot verify (not a regular file, or not an `only_mutate` list) and changes nothing:
+compare it with `git diff pyproject.toml`, then delete it by hand.
 
 Run the `mutation` command with the Hypothesis profile set, so property tests are
 small and repeatable under mutmut:
@@ -82,5 +84,5 @@ Versions were checked against PyPI on 19 December 2026.
 | --- | --- |
 | 0 | done (with `--run`: mutmut finished and unkilled mutants are within `--max-survivors`, or no limit was set) |
 | 1 | unkilled mutants above `--max-survivors`: every mutant `mutmut results` lists that is not `killed` or `caught by type check` (`survived`, `no tests`, `timeout`, `suspicious`, `not checked`, ...) |
-| 2 | usage, config or mutmut error: the managed block is missing, `--run` with a `--config` other than `./pyproject.toml`, a lock held by another run or a lock file that cannot be created, a saved selection left by an interrupted run, a failing `mutmut run` or `mutmut results`, or a managed block that could not be written or put back (a failed write leaves the config as it was; a failed put-back leaves it filled, and you run `--restore`) |
+| 2 | usage, config or mutmut error: the managed block is missing, `--run` with a `--config` other than `./pyproject.toml`, a lock held by another run or a lock file that cannot be created, a saved selection left by an interrupted run (or one `--restore` cannot verify or remove), a failing `mutmut run` or `mutmut results`, or a managed block that could not be written or put back (a failed write leaves the config as it was; a failed put-back leaves it filled, and you run `--restore`) |
 | 3 | nothing to mutate: no changed Python file under `source_paths` |
