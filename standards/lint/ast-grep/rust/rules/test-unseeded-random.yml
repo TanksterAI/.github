@@ -80,9 +80,17 @@ rule:
                 stopBy: end
                 kind: use_as_clause
                 all:
-                  - has:
-                      field: path
-                      regex: '(?:^|::)rand::(?:random|rng|thread_rng)$'
+                  - any:
+                      - has:
+                          field: path
+                          regex: '(?:^|::)rand::(?:random|rng|thread_rng)$'
+                      - has:
+                          field: path
+                          regex: '^(?:random|rng|thread_rng)$'
+                        inside:
+                          stopBy: end
+                          kind: scoped_use_list
+                          regex: '^(?:::)?rand\b'
                   - has:
                       field: alias
                       pattern: $ALIAS

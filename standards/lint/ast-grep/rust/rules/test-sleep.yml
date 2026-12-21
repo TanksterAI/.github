@@ -58,9 +58,17 @@ rule:
                 stopBy: end
                 kind: use_as_clause
                 all:
-                  - has:
-                      field: path
-                      regex: '(?:^|::)thread::sleep$'
+                  - any:
+                      - has:
+                          field: path
+                          regex: '(?:^|::)thread::sleep$'
+                      - has:
+                          field: path
+                          regex: '^(?:thread::)?sleep$'
+                        inside:
+                          stopBy: end
+                          kind: scoped_use_list
+                          regex: '\bthread\b'
                   - has:
                       field: alias
                       pattern: $ALIAS
@@ -100,9 +108,17 @@ rule:
                       stopBy: end
                       kind: use_as_clause
                       all:
-                        - has:
-                            field: path
-                            regex: '(?:^|::)time::sleep$'
+                        - any:
+                            - has:
+                                field: path
+                                regex: '(?:^|::)time::sleep$'
+                            - has:
+                                field: path
+                                regex: '^(?:time::)?sleep$'
+                              inside:
+                                stopBy: end
+                                kind: scoped_use_list
+                                regex: '\btokio\b'
                         - has:
                             field: alias
                             pattern: $ALIAS

@@ -43,9 +43,17 @@ rule:
                 stopBy: end
                 kind: use_as_clause
                 all:
-                  - has:
-                      field: path
-                      regex: '(?:^|::)(?:std::time::(?:SystemTime|Instant)|chrono::(?:Utc|Local))$'
+                  - any:
+                      - has:
+                          field: path
+                          regex: '(?:^|::)(?:std::time::(?:SystemTime|Instant)|chrono::(?:Utc|Local))$'
+                      - has:
+                          field: path
+                          regex: '^(?:time::)?(?:SystemTime|Instant)$|^(?:Utc|Local)$'
+                        inside:
+                          stopBy: end
+                          kind: scoped_use_list
+                          regex: '^(?:::)?(?:std|chrono)\b'
                   - has:
                       field: alias
                       pattern: $ALIAS
