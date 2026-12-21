@@ -58,8 +58,6 @@ check: osv-scanner covers those). All are free and open source.
    gets the production rules, so mark it or move it into a test module.
    A member without those two lines gets none of the table and `lint` still
    passes, so check every member's `Cargo.toml`, and every crate added later.
-   A member without those two lines gets none of the table and `lint` still
-   passes, so check every member's `Cargo.toml`, and every crate added later.
 3. Apply the formatter once (the fmt command without its check option), in its
    own commit, so later diffs are clean.
 4. Add proptest, pinned exactly at the version in `versions.toml`, under

@@ -29,22 +29,20 @@ document: link to the file instead.
   fail. A diff that changes only tests runs no mutants.
   It also exits 0 when production code changed but nothing in it can be
   mutated (a comment or a type definition); it then prints a `WARNING` that
-  nothing was tested. Read that as untested, not as passed.
-  It also exits 0 when production code changed but nothing in it can be
-  mutated (a comment or a type definition); it then prints a `WARNING` that
   nothing was tested. Read that as untested, not as passed. The diff runs from the
   merge base to the working tree, so uncommitted edits to tracked files count;
   a brand-new file counts once it is staged with `git add -N`. It is written
-  to a temporary directory, never into the repository. `mutation-diff` is the fast check,
+  to a temporary directory, never into the repository. It covers the whole
+  workspace from whichever directory it is run in. `mutation-diff` is the fast check,
   not a replacement for the nightly full run.
 - The mutation tool writes its results to `mutants.out*/` and the coverage
   command writes `lcov.info`, both in the workspace root: keep them ignored.
 - `test-doc` needs a library target somewhere in the scope: in a repo of
   binaries only it fails, so leave it out there.
-- The mutation tool writes its results to `mutants.out*/` and the coverage
-  command writes `lcov.info`, both in the workspace root: keep them ignored.
-- `test-doc` needs a library target somewhere in the scope: in a repo of
-  binaries only it fails, so leave it out there.
+- The mutation commands take their scope from `MUTANTS_SCOPE`, not from the
+  scope variable of the other commands: the mutation tool reads an exclusion
+  as a file pattern, not a package name, so a shared value would silently skip
+  files in other crates. See `commands.toml`.
 - Parallelism for mutation runs is a command-line flag only (cargo-mutants has
   no config key for it); keep it low, see the command.
 - Commit the `proptest-regressions/` files proptest writes: each is a failing

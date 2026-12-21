@@ -3,10 +3,13 @@
 # Run each through a POSIX shell from the workspace root.
 #
 # Scope: lint, test, test-doc, coverage and the mutation commands cover every
-# workspace member and every feature, because that is what the code ships. A repo where that cannot
-# work (features that exclude each other, a member that is excluded on
+# workspace member and every feature, because that is what the code ships. A
+# repo where that cannot work (features that exclude each other, a member that is excluded on
 # purpose) sets CARGO_SCOPE in its own task runner to the scope it needs; an
-# empty value means the current package with its default features.
+# empty value means the current package with its default features. The mutation
+# commands read MUTANTS_SCOPE instead: cargo-mutants takes --exclude as a file
+# pattern, not a package name, so `--exclude core` there would silently skip
+# every path that matches it, in any crate. Narrow them with --package.
 
 [commands]
 fmt = "cargo fmt --all -- --check"
@@ -22,10 +25,12 @@ coverage = "cargo llvm-cov nextest ${CARGO_SCOPE---workspace --all-features} --l
 # the workspace root with the standard prefixes, whatever the developer's git
 # config says, because the mutation tool matches them as written. When
 # production Rust files changed and no mutant matches them, it warns on stderr:
-# a comment-only edit does that, and so would a path that did not match.
-mutation-diff = "d=\"$(mktemp -d)\" && trap 'rm -rf \"$d\"' EXIT && ref=\"$(git rev-parse --verify --end-of-options \"${BASE_REF:-origin/main}^{commit}\")\" && base=\"$(git merge-base \"$ref\" HEAD)\" && git diff --no-ext-diff --no-color --relative --default-prefix \"$base\" -- > \"$d/mutants.diff\" && found=\"$(cargo mutants ${CARGO_SCOPE---workspace --all-features} --in-diff \"$d/mutants.diff\" --list)\" && changed=\"$(git diff --no-ext-diff --relative --name-only \"$base\" -- ':(glob)**/*.rs' ':(exclude,glob)**/tests/**' ':(exclude,glob)**/benches/**' ':(exclude,glob)**/examples/**' ':(exclude,glob)**/generated/**' ':(exclude,glob)**/build.rs')\" && { [ -n \"$found\" ] || [ -z \"$changed\" ] || printf 'WARNING: mutation-diff tested NOTHING in these changed production files:\\n%s\\n' \"$changed\" >&2; } && cargo mutants ${CARGO_SCOPE---workspace --all-features} --in-diff \"$d/mutants.diff\" --no-shuffle -j 2"
+# a comment-only edit does that, and so would a path that did not match. It
+# moves to the workspace root first: the relative diff would otherwise stop at
+# the directory it was run from, and report an empty diff.
+mutation-diff = "d=\"$(mktemp -d)\" && trap 'rm -rf \"$d\"' EXIT && root=\"$(cargo locate-project --workspace --message-format plain)\" && cd \"$(dirname \"$root\")\" && ref=\"$(git rev-parse --verify --end-of-options \"${BASE_REF:-origin/main}^{commit}\")\" && base=\"$(git merge-base \"$ref\" HEAD)\" && git diff --no-ext-diff --no-color --relative --default-prefix \"$base\" -- > \"$d/mutants.diff\" && found=\"$(cargo mutants ${MUTANTS_SCOPE---workspace --all-features} --in-diff \"$d/mutants.diff\" --list)\" && changed=\"$(git diff --no-ext-diff --relative --name-only \"$base\" -- ':(glob)**/*.rs' ':(exclude,glob)**/tests/**' ':(exclude,glob)**/benches/**' ':(exclude,glob)**/examples/**' ':(exclude,glob)**/generated/**' ':(exclude,glob)**/build.rs')\" && { [ -n \"$found\" ] || [ -z \"$changed\" ] || printf 'WARNING: mutation-diff tested NOTHING in these changed production files:\\n%s\\n' \"$changed\" >&2; } && cargo mutants ${MUTANTS_SCOPE---workspace --all-features} --in-diff \"$d/mutants.diff\" --no-shuffle -j 2"
 # Nightly only. Same denominator and arguments in every shard; SHARD is K/N.
-mutation-shard = "cargo mutants ${CARGO_SCOPE---workspace --all-features} --shard \"${SHARD:?set SHARD to K/N}\" --no-shuffle -j 2"
+mutation-shard = "cargo mutants ${MUTANTS_SCOPE---workspace --all-features} --shard \"${SHARD:?set SHARD to K/N}\" --no-shuffle -j 2"
 # Always the three named checks: advisories are osv-scanner's job.
 deps = "cargo deny check licenses bans sources"
 # Comment, test-hygiene and error-swallowing rules clippy cannot express

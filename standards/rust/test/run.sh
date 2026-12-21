@@ -354,6 +354,13 @@ $t"
   mutates "mutation-diff works for a workspace below the git root" "$WORK/sub/rust"
   build_rooted fx-member; sed -i 's/value > high/value >= high/' "$WORK/fx-member/$MEMBER"
   mutates "mutation-diff mutates a changed member of a root package" "$WORK/fx-member"
+  build_rooted fx-inner; sed -i 's/value > high/value >= high/' "$WORK/fx-inner/$MEMBER"
+  mutates "mutation-diff run from a subdirectory sees the whole workspace" "$WORK/fx-inner/src"
+  # A package exclusion for the other commands is a file pattern to the mutation
+  # tool: the mutation commands must not read it.
+  CARGO_SCOPE="--workspace --exclude fixture" mutates "mutation-diff ignores the other commands' scope" "$WORK/fx-inner"
+  out="$(cd "$WORK/fx-inner" && MUTANTS_SCOPE="--package rooted" BASE_REF=main bash -c "$(cmd mutation-diff)" 2>&1)"; code=$?
+  if [ "$code" = 0 ] && printf '%s\n' "$out" | grep -q 'tested NOTHING'; then ok "mutation-diff takes its scope from MUTANTS_SCOPE"; else bad "mutation-diff takes its scope from MUTANTS_SCOPE (exit $code)" "$out"; fi
   build_rooted fx-shard; rm -rf "$WORK/fx-shard/mutants.out"*
   out="$(cd "$WORK/fx-shard" && SHARD=0/1 bash -c "$(cmd mutation-shard)" 2>&1)"
   if grep -q '^crates/fixture/src/lib.rs' "$WORK/fx-shard/mutants.out/caught.txt" 2>/dev/null; then ok "mutation-shard mutates members of a root package"; else bad "mutation-shard mutates members of a root package" "$out"; fi
