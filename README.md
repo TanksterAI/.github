@@ -774,8 +774,11 @@ consuming repo:
   `v1` points at, with a `# v1` comment. The lint checks that shape (a full
   40-character SHA and the exact `# v1` comment); it does not resolve `v1`,
   so ask GitHub for the first pin, not a local clone (a caller's own `v1`,
-  a fork's or a stale local tag is a different commit):
-  `gh api repos/TanksterAI/.github/commits/v1 --jq .sha`.
+  a fork's or a stale local tag is a different commit). Ask for the tag by its
+  full name: a short `v1` can resolve to a branch that is also called `v1`.
+  `gh api repos/TanksterAI/.github/git/ref/tags/v1 --jq '.object | select(.type == "commit").sha'`
+  (`move-major-tag` only makes lightweight tags; if `v1` were ever an annotated
+  one, this prints nothing rather than the SHA of the tag object).
   When the tag moves, Renovate opens the pull request that moves the SHA, in
   the monthly "non-major (review)" group and never on automerge, so no one
   edits the pin by hand and each repository still reviews the code its
