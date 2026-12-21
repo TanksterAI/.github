@@ -54,7 +54,7 @@ check("mutants.toml has no `jobs` key (jobs is CLI-only: -j)", "jobs" not in mut
 check("mutants.toml uses nextest", mutants.get("test_tool") == "nextest")
 check("mutants.toml runs the mutants nextest profile", "--profile=mutants" in mutants.get("additional_cargo_test_args", []))
 check("mutants.toml never mutates tests, benches or build scripts", {"tests/**", "**/tests/**", "benches/**", "build.rs"} <= set(mutants.get("exclude_globs", [])))
-check("mutants.toml skips only logging calls", set(mutants.get("skip_calls", [])) <= {"debug", "trace", "info"})
+check("mutants.toml skips no call by name (the key matches any method so named)", "skip_calls" not in mutants)
 check("mutants.toml bounds each mutant's test run", mutants.get("timeout_multiplier", 0) >= 1 and mutants.get("minimum_test_timeout", 0) > 0)
 
 lints = load("lints.fragment.toml")["workspace"]["lints"]
@@ -166,7 +166,7 @@ for path in files:
     for key, value in numeric:
         key_re = re.escape(key).replace("_", "[-_ ]").replace("\\-", "[-_ ]")
         pattern = rf"\b{key_re}\b[^\n]{{0,12}}(?<![\d.]){re.escape(str(value))}(?![\d])"
-        if path.suffix != ".toml" and re.search(pattern, text, re.IGNORECASE):
+        if re.search(pattern, text, re.IGNORECASE):
             hits.append(f"{key}={value}")
     check(f"{rel} repeats no configured threshold", not hits, ", ".join(hits))
     if rel.name == "commands.toml":

@@ -21,5 +21,6 @@ timeout_multiplier = 3.0
 minimum_test_timeout = 60.0
 # Never mutate tests, generated code or the proptest regression files.
 exclude_globs = ["tests/**", "**/tests/**", "benches/**", "build.rs", "**/generated/**"]
-# Logging and tracing calls change no behaviour a test should pin.
-skip_calls = ["debug", "trace", "info"]
+# No skip_calls entry: it matches a method or function by its bare name, so a
+# logging level listed there would also silence `ledger.info(price * qty)`,
+# arguments and all, while logging macros are not matched by it anyway.

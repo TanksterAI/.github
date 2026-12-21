@@ -55,7 +55,7 @@ refuse() {
   local name="$1" pattern="$2"; shift 2
   local out
   if out="$("$@" 2>&1)"; then bad "$name (expected failure, got success)" "$out"
-  elif printf '%s\n' "$out" | grep -Eq -- "$pattern"; then ok "$name"
+  elif grep -Eq -- "$pattern" <<<"$out"; then ok "$name"
   else bad "$name (failed, but not for the expected reason: $pattern)" "$out"; fi
 }
 have() { cargo "$1" --version >/dev/null 2>&1; }
@@ -138,7 +138,11 @@ LIB
 }
 
 FX="$WORK/fx"
-build_fixture "$FX"
+# A half-built fixture would let checks for an absence pass on nothing. The
+# subshell stands alone: under `||` bash would ignore its errexit.
+(set -e; build_fixture "$FX")
+built=$?
+[ "$built" = 0 ] || { echo "FAIL  the fixture could not be built (exit $built)"; exit 1; }
 cd "$FX" || exit 1
 echo "rustc: $(rustc --version)"
 case "$(rustc --version)" in *"$PIN"*) ok "toolchain is pinned $PIN";; *) bad "toolchain is not $PIN: $(rustc --version)";; esac
@@ -191,7 +195,7 @@ build_rooted() { # build_rooted NAME
   rm -rf "$d"; cp -r "$FX" "$d"; rm -rf "$d/target"; mkdir -p "$d/src"
   printf '\n[package]\nname = "rooted"\nversion.workspace = true\nedition.workspace = true\npublish.workspace = true\n\n[features]\nextra = []\n\n[lints]\nworkspace = true\n' >> "$d/Cargo.toml"
   printf '//! Root package.\n\n/// Whether `value` is large.\npub fn large(value: i64) -> bool {\n    value > 3\n}\n\n#[cfg(test)]\nmod tests {\n    #[test]\n    fn large_from_four() {\n        assert!(super::large(4));\n        assert!(!super::large(3));\n    }\n}\n' > "$d/src/lib.rs"
-  (cd "$d" && git checkout -q main && git add Cargo.toml src && git commit -qm rooted)
+  (cd "$d" && git checkout -q main && git add Cargo.toml src && git commit -qm rooted) || { echo "FAIL  fixture $1 could not be built"; exit 1; }
 }
 build_rooted rooted
 # scoped NAME FILE TEXT COMMAND PATTERN: TEXT appended to FILE must fail COMMAND.
@@ -216,7 +220,7 @@ echo "== nextest + proptest"
 if have nextest; then
   run "nextest passes with the ci profile (unit + proptest example)" bash -c "$(cmd test)"
   [ -s target/nextest/ci/junit.xml ] && ok "nextest ci profile writes junit.xml" || bad "nextest ci profile writes junit.xml"
-  out="$(bash -c "$(cmd test-doc)" 2>&1)" && printf '%s\n' "$out" | grep -Eq 'test result: ok\. [1-9]' && ok "doctests run and pass (nextest does not run them)" || bad "doctests run and pass (nextest does not run them)" "$out"
+  out="$(bash -c "$(cmd test-doc)" 2>&1)" && grep -Eq 'test result: ok\. [1-9]' <<<"$out" && ok "doctests run and pass (nextest does not run them)" || bad "doctests run and pass (nextest does not run them)" "$out"
   mutate testfail '#[cfg(test)]
 mod broken {
     #[test]
@@ -257,14 +261,15 @@ mod flaky {
   rm -rf "$WORK/fx-two"; cp -r "$FX" "$WORK/fx-two"
   printf '#[cfg(test)]\nmod two {\n    #[test] fn first_failure() { assert_eq!(1, 2); }\n    #[test] fn second_failure() { assert_eq!(1, 2); }\n}\n' >> "$WORK/fx-two/$MEMBER"
   out="$(cd "$WORK/fx-two" && NEXTEST_TEST_THREADS=1 bash -c "$(cmd test)" 2>&1)"
-  if printf '%s\n' "$out" | grep -q 'FAIL.*first_failure' && printf '%s\n' "$out" | grep -q 'FAIL.*second_failure'; then ok "test command reports every failure, not only the first"; else bad "test command reports every failure, not only the first" "$out"; fi
+  if grep -q 'FAIL.*first_failure' <<<"$out" && grep -q 'FAIL.*second_failure' <<<"$out"; then ok "test command reports every failure, not only the first"; else bad "test command reports every failure, not only the first" "$out"; fi
   if have llvm-cov; then
     scoped "coverage reaches a member of a root package" "$MEMBER" "$member_test" coverage "broken_member"
     scoped "coverage reaches feature-gated tests" src/lib.rs "$gated_test" coverage "broken_gated"
   else
     skipped "coverage scope" "cargo-llvm-cov is not installed"
   fi
-  if cargo nextest list --workspace --all-features 2>&1 | grep -q 'prop_clamp_is_idempotent'; then ok "proptest example is picked up by nextest"; else bad "proptest example is picked up by nextest"; fi
+  out="$(cargo nextest list --workspace --all-features 2>&1)"
+  if grep -q 'prop_clamp_is_idempotent' <<<"$out"; then ok "proptest example is picked up by nextest"; else bad "proptest example is picked up by nextest"; fi
 else
   skipped "nextest + proptest" "cargo-nextest is not installed"
 fi
@@ -314,31 +319,33 @@ $b
 --
 $t"
   out="$(SHARD=0/2 bash -c "$(cmd mutation-shard)" 2>&1)"; code=$?
-  if { [ "$code" = 0 ] || [ "$code" = 2 ]; } && printf '%s\n' "$out" | grep -Eq 'Found [1-9][0-9]* mutants?'; then ok "mutation-shard command tests its shard"; else bad "mutation-shard command tests its shard (exit $code)" "$out"; fi
+  if { [ "$code" = 0 ] || [ "$code" = 2 ]; } && grep -Eq 'Found [1-9][0-9]* mutants?' <<<"$out"; then ok "mutation-shard command tests its shard"; else bad "mutation-shard command tests its shard (exit $code)" "$out"; fi
   refuse "mutation-shard refuses to run without SHARD" "set SHARD" bash -c "unset SHARD; $(cmd mutation-shard)"
   # A real diff run: change clamp, commit on a branch, mutate only the diff.
   git checkout -q -b change && sed -i 's/value < low/value <= low/' crates/fixture/src/lib.rs && git commit -qam change
   out="$(BASE_REF=main bash -c "$(cmd mutation-diff)" 2>&1)"; code=$?
   # Exit 0 is every mutant caught, 2 is survivors; a run that found no mutant proves nothing.
-  if { [ "$code" = 0 ] || [ "$code" = 2 ]; } && printf '%s\n' "$out" | grep -Eq 'Found [1-9][0-9]* mutants?'; then ok "mutation-diff mutates the committed diff"; else bad "mutation-diff mutates the committed diff (exit $code)" "$out"; fi
-  [ ! -e mutants.diff ] && ok "mutation-diff leaves no mutants.diff in the repository" || bad "mutation-diff leaves no mutants.diff in the repository"
+  if { [ "$code" = 0 ] || [ "$code" = 2 ]; } && grep -Eq 'Found [1-9][0-9]* mutants?' <<<"$out"; then ok "mutation-diff mutates the committed diff"; else bad "mutation-diff mutates the committed diff (exit $code)" "$out"; fi
+  # An absence proves something only after the command itself has run.
+  if { [ "$code" = 0 ] || [ "$code" = 2 ]; } && [ ! -e mutants.diff ]; then ok "mutation-diff leaves no mutants.diff in the repository"; else bad "mutation-diff leaves no mutants.diff in the repository (exit $code)"; fi
   # Uncommitted work must be mutated too, not read as an empty diff.
-  rm -rf "$WORK/fx-dirty"; cp -r "$FX" "$WORK/fx-dirty"
-  (cd "$WORK/fx-dirty" && git checkout -q main && sed -i 's/value > high/value >= high/' crates/fixture/src/lib.rs)
+  rm -rf "$WORK/fx-dirty"
+  cp -r "$FX" "$WORK/fx-dirty" && (cd "$WORK/fx-dirty" && git checkout -q main && sed -i 's/value > high/value >= high/' crates/fixture/src/lib.rs && ! git diff --quiet) || { echo "FAIL  the uncommitted-change fixture could not be prepared"; exit 1; }
   out="$(cd "$WORK/fx-dirty" && BASE_REF=main bash -c "$(cmd mutation-diff)" 2>&1)"; code=$?
   if [ "$code" = 0 ] || [ "$code" = 2 ]; then
-    if printf '%s\n' "$out" | grep -Eq 'Found [1-9][0-9]* mutants?'; then ok "mutation-diff mutates uncommitted changes"; else bad "mutation-diff mutates uncommitted changes (no mutants found: dirty tree read as empty diff)" "$out"; fi
+    if grep -Eq 'Found [1-9][0-9]* mutants?' <<<"$out"; then ok "mutation-diff mutates uncommitted changes"; else bad "mutation-diff mutates uncommitted changes (no mutants found: dirty tree read as empty diff)" "$out"; fi
   else bad "mutation-diff mutates uncommitted changes (exit $code)" "$out"; fi
-  [ ! -e "$WORK/fx-dirty/mutants.diff" ] && ok "mutation-diff leaves no mutants.diff after a dirty-tree run" || bad "mutation-diff leaves no mutants.diff after a dirty-tree run"
+  if { [ "$code" = 0 ] || [ "$code" = 2 ]; } && [ ! -e "$WORK/fx-dirty/mutants.diff" ]; then ok "mutation-diff leaves no mutants.diff after a dirty-tree run"; else bad "mutation-diff leaves no mutants.diff after a dirty-tree run (exit $code)"; fi
+  failed_before=$fail
   refuse "mutation-diff refuses a BASE_REF that looks like an option" "Needed a single revision" bash -c "cd '$WORK/fx-dirty' && BASE_REF=--output=injected; $(cmd mutation-diff)"
-  [ -z "$(find "$WORK/fx-dirty" -name 'injected*')" ] && ok "a BASE_REF option is not passed to git" || bad "a BASE_REF option is not passed to git"
+  if [ "$fail" = "$failed_before" ] && found="$(find "$WORK/fx-dirty" -name 'injected*')" && [ -z "$found" ]; then ok "a BASE_REF option is not passed to git"; else bad "a BASE_REF option is not passed to git"; fi
 
   # Each case below once printed that there was nothing to mutate and exited 0.
   # mutates NAME DIR: mutation-diff run in DIR must find mutants and not warn.
   mutates() {
     local name="$1" dir="$2" out code
     out="$(cd "$dir" && BASE_REF=main bash -c "$(cmd mutation-diff)" 2>&1)"; code=$?
-    if { [ "$code" = 0 ] || [ "$code" = 2 ]; } && printf '%s\n' "$out" | grep -Eq 'Found [1-9][0-9]* mutants?' && ! printf '%s\n' "$out" | grep -q 'tested NOTHING'; then ok "$name"; else bad "$name (exit $code)" "$out"; fi
+    if { [ "$code" = 0 ] || [ "$code" = 2 ]; } && grep -Eq 'Found [1-9][0-9]* mutants?' <<<"$out" && ! grep -q 'tested NOTHING' <<<"$out"; then ok "$name"; else bad "$name (exit $code)" "$out"; fi
   }
   rm -rf "$WORK/sub"; mkdir -p "$WORK/sub"; cp -r "$FX" "$WORK/sub/rust"
   (cd "$WORK/sub/rust" && rm -rf .git target mutants.out* && git -C .. init -q -b main && git -C .. config user.email t@example.invalid && git -C .. config user.name fixture && git checkout -q . 2>/dev/null; git add -A && git commit -qm sub && sed -i 's/value > high/value >= high/' "$MEMBER")
@@ -351,7 +358,19 @@ $t"
   # tool: the mutation commands must not read it.
   CARGO_SCOPE="--workspace --exclude fixture" mutates "mutation-diff ignores the other commands' scope" "$WORK/fx-inner"
   out="$(cd "$WORK/fx-inner" && MUTANTS_SCOPE="--package rooted" BASE_REF=main bash -c "$(cmd mutation-diff)" 2>&1)"; code=$?
-  if [ "$code" = 0 ] && printf '%s\n' "$out" | grep -q 'tested NOTHING'; then ok "mutation-diff takes its scope from MUTANTS_SCOPE"; else bad "mutation-diff takes its scope from MUTANTS_SCOPE (exit $code)" "$out"; fi
+  if [ "$code" = 0 ] && grep -q 'tested NOTHING' <<<"$out"; then ok "mutation-diff takes its scope from MUTANTS_SCOPE"; else bad "mutation-diff takes its scope from MUTANTS_SCOPE (exit $code)" "$out"; fi
+  # A .gitattributes filter or a "binary" mark must not hide an edit.
+  build_rooted fx-textconv; (cd "$WORK/fx-textconv" && echo "$MEMBER diff=rustview" > .git/info/attributes && git config diff.rustview.textconv 'head -n 1' && sed -i 's/value > high/value >= high/' "$MEMBER")
+  mutates "mutation-diff applies no textconv filter" "$WORK/fx-textconv"
+  build_rooted fx-nodiff; (cd "$WORK/fx-nodiff" && echo "$MEMBER -diff" > .git/info/attributes && sed -i 's/value > high/value >= high/' "$MEMBER")
+  mutates "mutation-diff reads a source file marked as binary" "$WORK/fx-nodiff"
+  build_rooted fx-binary; (cd "$WORK/fx-binary" && printf '\000\377\376' > blob.bin && git add blob.bin && sed -i 's/value > high/value >= high/' "$MEMBER")
+  mutates "mutation-diff works beside a changed binary file" "$WORK/fx-binary"
+  # skip_calls would drop a method by its bare name, with its arguments.
+  build_rooted fx-info
+  printf 'pub struct Ledger;\nimpl Ledger {\n    pub fn info(&self, _total: i64) {}\n}\npub fn charge(ledger: &Ledger, price: i64, quantity: i64) {\n    ledger.info(price * quantity);\n}\n' >> "$WORK/fx-info/$MEMBER"
+  out="$(cd "$WORK/fx-info" && cargo mutants --workspace --list 2>&1)"
+  if grep -q 'replace \* with .* in charge' <<<"$out"; then ok "mutation reaches the arguments of a method named info"; else bad "mutation reaches the arguments of a method named info" "$out"; fi
   build_rooted fx-shard; rm -rf "$WORK/fx-shard/mutants.out"*
   out="$(cd "$WORK/fx-shard" && SHARD=0/1 bash -c "$(cmd mutation-shard)" 2>&1)"
   if grep -q '^crates/fixture/src/lib.rs' "$WORK/fx-shard/mutants.out/caught.txt" 2>/dev/null; then ok "mutation-shard mutates members of a root package"; else bad "mutation-shard mutates members of a root package" "$out"; fi
@@ -359,10 +378,10 @@ $t"
   mutates "mutation-diff ignores a git config that renames the diff prefixes" "$WORK/fx-prefix"
   build_rooted fx-none; printf '// a comment only\n' >> "$WORK/fx-none/$MEMBER"
   out="$(cd "$WORK/fx-none" && BASE_REF=main bash -c "$(cmd mutation-diff)" 2>&1)"; code=$?
-  if [ "$code" = 0 ] && printf '%s\n' "$out" | grep -q 'tested NOTHING' && printf '%s\n' "$out" | grep -q "^$MEMBER"; then ok "mutation-diff warns when changed production code has no mutant"; else bad "mutation-diff warns when changed production code has no mutant (exit $code)" "$out"; fi
+  if [ "$code" = 0 ] && grep -q 'tested NOTHING' <<<"$out" && grep -q "^$MEMBER" <<<"$out"; then ok "mutation-diff warns when changed production code has no mutant"; else bad "mutation-diff warns when changed production code has no mutant (exit $code)" "$out"; fi
   build_rooted fx-tests; printf '// a comment only\n' >> "$WORK/fx-tests/crates/fixture/tests/proptest_example.rs"
   out="$(cd "$WORK/fx-tests" && BASE_REF=main bash -c "$(cmd mutation-diff)" 2>&1)"; code=$?
-  if [ "$code" = 0 ] && ! printf '%s\n' "$out" | grep -q 'tested NOTHING'; then ok "mutation-diff does not warn for a change to tests only"; else bad "mutation-diff does not warn for a change to tests only (exit $code)" "$out"; fi
+  if ! git -C "$WORK/fx-tests" diff --quiet && [ "$code" = 0 ] && ! grep -q 'tested NOTHING' <<<"$out"; then ok "mutation-diff does not warn for a change to tests only"; else bad "mutation-diff does not warn for a change to tests only (exit $code)" "$out"; fi
 else
   skipped "cargo-mutants" "cargo-mutants or cargo-nextest is not installed"
 fi
@@ -379,6 +398,7 @@ plant() {
 plant "static check fails when Markdown repeats a pinned version" "FAIL  static: README.md repeats no pinned version" README.md "\nPinned at $PIN.\n"
 plant "static check fails when a Rust file repeats a pinned version" "FAIL  static: proptest_example.rs repeats no pinned version" proptest_example.rs "\n// proptest $PROPTEST\n"
 plant "static check fails when a TOML comment repeats a pinned version" "FAIL  static: mutants.toml repeats no pinned version" mutants.toml "\n# toolchain $PIN\n"
+plant "static check fails when a TOML comment repeats a threshold" "FAIL  static: mutants.toml repeats no configured threshold" mutants.toml "\n# minimum_test_timeout = 60.0\n"
 plant "static check fails when Markdown repeats a command" "FAIL  static: commands.md repeats no command string" commands.md "\nRun \`$(cmd lint)\`.\n"
 plant "static check fails when a command is wrapped across lines" "FAIL  static: README.md repeats no command string" README.md "\nRun $(cmd deps | sed 's/ /\n   /3').\n"
 plant "static check fails when a command is wrapped inside a comment" "FAIL  static: deny.toml repeats no command string" deny.toml "\n# $(cmd deps | sed 's/ /\n# /3')\n"
