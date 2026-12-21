@@ -3,10 +3,10 @@
 # has. It never changes the pull request: no state, no labels, no reviewers.
 #
 # WHY. Agent pull requests used to be opened as drafts so that an auto-merge
-# workflow would not arm them the moment they were opened. The `review-gate`
-# ruleset has made that unnecessary: auto-merge may be armed, but nothing
-# merges until CodeRabbit approves the latest commit. A draft now only keeps a
-# pull request out of review, so a draft that is being reviewed should not be
+# workflow would not arm them the moment they were opened. The required review
+# checks have made that unnecessary: auto-merge may be armed, but nothing
+# merges until they pass. A draft now only keeps a pull request out of review
+# (a draft is not reviewed), so a draft that is being reviewed should not be
 # one. Drafts are for work in progress that the owner asked for.
 #
 # ONE JOB, NO PER-REPO CONFIGURATION. This runs here, in .github, and searches
@@ -54,7 +54,7 @@
 # past them quickly and carries on where this one stopped. The job timeout
 # leaves ten minutes above the budget for the draft in flight and the report.
 #
-# Needs only `gh` and `jq`, both preinstalled on ubuntu-latest.
+# Needs only `gh` and `jq`, both preinstalled on GitHub's Ubuntu runners.
 name: draft-reminder
 
 on:
@@ -80,7 +80,7 @@ permissions:
 jobs:
   remind:
     name: Remind stale drafts
-    runs-on: ubuntu-latest
+    runs-on: ${{ vars.CI_RUNNER || 'ubuntu-latest' }}
     timeout-minutes: 30
     permissions:
       contents: read
@@ -97,7 +97,7 @@ jobs:
           set -euo pipefail
 
           MARKER='<!-- draft-reminder -->'
-          TEXT="This PR has been a draft for more than 24 hours. If it's being reviewed, please mark it ready for review: drafts are for work in progress only, and the review gate already stops anything merging before CodeRabbit approves."
+          TEXT="This PR has been a draft for more than 24 hours. If it's being reviewed, please mark it ready for review: drafts are for work in progress only, drafts are not reviewed, and the required checks already stop anything merging before review."
           BODY=$(printf '%s\n%s' "${MARKER}" "${TEXT}")
           SUMMARY="${GITHUB_STEP_SUMMARY:-/dev/null}"
           ERR=$(mktemp)

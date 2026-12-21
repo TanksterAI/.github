@@ -18,12 +18,13 @@ default branch are reserved for automation.
 ## Pull requests
 
 - Open pull requests ready for review. A draft is only for work in progress
-  that the owner explicitly asked for, and never for a PR under review. Drafts
-  used to stop an auto-merge workflow arming a PR; the review gate below makes
-  that unnecessary.
-- Nothing merges without CodeRabbit's approval of the latest commit (the
-  `review-gate` ruleset). Address each comment, reply on its thread with the
-  fix or the reason it doesn't apply, push, and repeat until it approves.
+  that the owner explicitly asked for, and never for a PR under review: a
+  draft is not reviewed. Drafts used to stop an auto-merge workflow arming a
+  PR; the required review checks make that unnecessary.
+- The organisation's rulesets require the `Tankster Cerberus Review` check, and
+  a repository may require more (this one also requires CodeRabbit and every
+  review thread resolved). Address each comment, reply on its thread with the
+  fix or the reason it doesn't apply, push, and repeat until the checks pass.
 - Never use `@coderabbitai approve` or `@coderabbitai resolve`. Both skip the
   review: the first approves whether or not anything was fixed, the second
   marks every comment resolved.
