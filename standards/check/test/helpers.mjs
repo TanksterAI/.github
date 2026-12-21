@@ -144,13 +144,18 @@ export function fixtureCovers(fixture, real, parse) {
 }
 export const realSeed = () => realOrFixture('standards/template/common/quality.json', 'standards/sync-and-template', 'standards/template/common/quality.json', 'seed-quality.json');
 
-// A language's files are read from the tree alone, never from a sibling branch: an unmerged branch moves under
-// this one, and a push to it would turn an untouched head red. Until its slice merges, the tests run on the
-// fixtures; from the merge on, the drift tests hold the fixtures to the merged files.
-const realLang = (lang) => ({
-  commands: realOrFixture(`standards/${lang}/commands.toml`, null, null, `${lang}-commands.toml`),
-  versions: realOrFixture(`standards/${lang}/versions.toml`, null, null, `${lang}-versions.toml`),
-});
+// The tests run a language on its fixtures, which may hold more than the tree does: a language lands in slices,
+// and its later commands arrive with a later one. `real` is the tree's own file (null until the first slice
+// merges), and the drift tests hold the fixtures to it. A sibling branch is never read: it moves under this one,
+// and a push to it would turn an untouched head red.
+const realLang = (lang) => {
+  const one = (kind) => {
+    const fixture = `${lang}-${kind}.toml`;
+    const { real } = realOrFixture(`standards/${lang}/${kind}.toml`, null, null, fixture);
+    return { real, text: readFileSync(join(HERE, 'fixtures', fixture), 'utf8') };
+  };
+  return { commands: one('commands'), versions: one('versions') };
+};
 export const realRust = () => realLang('rust');
 export const realPython = () => realLang('python');
 export const realGo = () => realLang('go');
