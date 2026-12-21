@@ -131,7 +131,7 @@ mod tests {
 LIB
   cp "$STD/rustfmt.toml" "$STD/clippy.toml" "$STD/deny.toml" "$d/"
   cp "$STD/nextest.toml" "$d/.config/nextest.toml"
-  mkdir -p "$d/.cargo" && cp "$STD/mutants.toml" "$d/.cargo/mutants.toml"
+  cp "$STD/mutants.toml" "$d/.cargo/mutants.toml"
   cp "$STD/proptest_example.rs" "$d/crates/fixture/tests/proptest_example.rs"
   printf 'target/\nmutants.out*/\nlcov.info\n' > "$d/.gitignore"
   (cd "$d" && git init -q -b main && git config user.email t@example.invalid && git config user.name fixture && git add -A && git commit -q -m fixture)
@@ -191,11 +191,20 @@ CARGO_SCOPE="" run "lint command opts out of the wide scope with an empty CARGO_
 # a virtual workspace covers its members anyway. The root has a feature, so
 # members, features and targets are each proven on their own.
 build_rooted() { # build_rooted NAME
-  local d="$WORK/$1"
-  rm -rf "$d"; cp -r "$FX" "$d"; rm -rf "$d/target"; mkdir -p "$d/src"
-  printf '\n[package]\nname = "rooted"\nversion.workspace = true\nedition.workspace = true\npublish.workspace = true\n\n[features]\nextra = []\n\n[lints]\nworkspace = true\n' >> "$d/Cargo.toml"
-  printf '//! Root package.\n\n/// Whether `value` is large.\npub fn large(value: i64) -> bool {\n    value > 3\n}\n\n#[cfg(test)]\nmod tests {\n    #[test]\n    fn large_from_four() {\n        assert!(super::large(4));\n        assert!(!super::large(3));\n    }\n}\n' > "$d/src/lib.rs"
-  (cd "$d" && git checkout -q main && git add Cargo.toml src && git commit -qm rooted) || { echo "FAIL  fixture $1 could not be built"; exit 1; }
+  local d="$WORK/$1" rc
+  # As above: errexit in a standalone subshell, so no failed step is passed over.
+  (
+    set -e
+    rm -rf "$d"; cp -r "$FX" "$d"; rm -rf "$d/target"; mkdir -p "$d/src"
+    printf '\n[package]\nname = "rooted"\nversion.workspace = true\nedition.workspace = true\npublish.workspace = true\n\n[features]\nextra = []\n\n[lints]\nworkspace = true\n' >> "$d/Cargo.toml"
+    printf '//! Root package.\n\n/// Whether `value` is large.\npub fn large(value: i64) -> bool {\n    value > 3\n}\n\n#[cfg(test)]\nmod tests {\n    #[test]\n    fn large_from_four() {\n        assert!(super::large(4));\n        assert!(!super::large(3));\n    }\n}\n' > "$d/src/lib.rs"
+    cd "$d"
+    git checkout -q main
+    git add Cargo.toml src
+    git commit -qm rooted
+  )
+  rc=$?
+  [ "$rc" = 0 ] || { echo "FAIL  fixture $1 could not be built (exit $rc)"; exit 1; }
 }
 build_rooted rooted
 # scoped NAME FILE TEXT COMMAND PATTERN: TEXT appended to FILE must fail COMMAND.
