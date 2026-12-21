@@ -100,6 +100,8 @@ python scripts/mutmut-diff.py --base origin/main --run      # write, mutate, rep
 - File names are escaped, so a file called `a[1].py` matches only itself. The
   rendered line is a valid TOML string for any name, including emoji and
   control characters.
+- A changed `__init__.py` is not mutated either. The script names each one it skips, so
+  keep logic out of those files.
 - Test files are never selected: anything under a `tests/` or `test/` directory,
   `test_*.py`, `*_test.py` and `conftest.py`. A source root of `.` selects the
   whole tree.

@@ -51,7 +51,12 @@ in this order: check that no run is active, delete the lock file, run
 run saved it in `pyproject.toml.mutmut-diff.saved`), then check
 `git diff pyproject.toml` before committing. `--restore` refuses a saved copy it
 cannot verify (not a regular file, or not an `only_mutate` list) and changes nothing:
-compare it with `git diff pyproject.toml`, then delete it by hand.
+compare it with `git diff pyproject.toml`, then delete it by hand. With no saved copy it
+empties only a block that `--write` filled: a selection of your own is left as it is.
+
+`--run` first removes mutmut's cached statistics and its cached files for the selected
+sources (in `mutants/`), because mutmut does not notice a new selection. So a second run
+in the same checkout tests every selected mutant again.
 
 Run the `mutation` command with the Hypothesis profile set, so property tests are
 small and repeatable under mutmut:
@@ -84,5 +89,5 @@ Versions were checked against PyPI on 19 December 2026.
 | --- | --- |
 | 0 | done (with `--run`: mutmut finished and unkilled mutants are within `--max-survivors`, or no limit was set) |
 | 1 | unkilled mutants above `--max-survivors`: every mutant `mutmut results` lists that is not `killed` or `caught by type check` (`survived`, `no tests`, `timeout`, `suspicious`, `not checked`, ...) |
-| 2 | usage, config or mutmut error: the managed block is missing, `--run` with a `--config` other than `./pyproject.toml`, a lock held by another run or a lock file that cannot be created, a saved selection left by an interrupted run (or one `--restore` cannot verify or remove), a failing `mutmut run` or `mutmut results`, or a managed block that could not be written or put back (a failed write leaves the config as it was; a failed put-back leaves it filled, and you run `--restore`) |
-| 3 | nothing to mutate: no changed Python file under `source_paths` |
+| 2 | usage, config or mutmut error: the managed block is missing, has a second marker or holds another key, `--run` with a `--config` other than `./pyproject.toml`, a lock held by another run or a lock file that cannot be created, a saved selection left by an interrupted run (or one `--restore` cannot verify or remove), a failing `mutmut run` or `mutmut results`, or a managed block that could not be written or put back (a failed write leaves the config as it was; a failed put-back leaves it filled, and you run `--restore`) |
+| 3 | nothing to mutate: no changed Python file under `source_paths` (a changed `__init__.py` is never mutated; a message names it) |
