@@ -3,16 +3,20 @@ language: go
 severity: error
 message: A comment names a ticket id. Say what the code does or why; the tracker holds the rest.
 note: >-
-  Ids of standards, algorithms and security advisories are not tickets, so the `not`
-  allowlist skips a comment that names one of them: UTF-8, SHA3-256, RSA-2048,
-  ECDSA-P256, DSA-2048, PKCS-1, ASN-1 and advisory ids such as GO-2024-0001. To allow
-  another standard or advisory prefix, add it to the alternation below and add a good
-  sample under test/lint-cases/ast-grep. Known limit: a comment that mixes an
-  allowlisted id with a real ticket id (RSA-2048 and ABC-1234) is not flagged, because
-  a regex cannot test each match on its own here. Keep ticket ids out of comments that
-  name a standard.
+  The `not` allowlist skips a comment only when it names an id of one exact shape: a
+  standard, an algorithm or a security advisory (UTF-8, SHA-256, SHA3-256, SHA2-256,
+  ISO-9001, PEP-008, RFC-7230, BSD-2, MPL-2.0, CVE-2024-1234, CWE-79, GPL-3, AES-256,
+  TLS-1.2, HTTP-2, RSA-2048, ECDSA-P256, DSA-2048, PKCS-1, ASN-1, GO-2024-0001). A
+  prefix alone is never exempt: GO-123, ED-42 and TLS-1234 are flagged, because they
+  are ticket shapes that share a prefix with a standard. The list is the single
+  definition, and test/static_checks.py reads it from this file. To allow another exact
+  shape, add it to the alternation below and add a good sample under
+  test/lint-cases/ast-grep. Known limit: a regex without lookaround cannot test each
+  match on its own, so a comment that mixes an allowlisted id with a real ticket id
+  (an RSA id and a tracker id in one comment) is not flagged. Keep ticket ids out of comments that name a
+  standard.
 rule:
   kind: comment
   regex: '\b[A-Z][A-Z0-9]{1,9}-\d+\b'
   not:
-    regex: '\b(UTF|SHA|SHA2|SHA3|ISO|PEP|RFC|BSD|MPL|CVE|CWE|GPL|AES|TLS|HTTP|RSA|ECDSA|DSA|ED|PKCS|ASN|GO)-\d'
+    regex: '\b(UTF-8|SHA(2|3)?-\d{3,4}|ISO-\d{4}|PEP-\d{3}|RFC-\d{3,5}|BSD-\d|MPL-\d(\.\d)?|CVE-\d{4}-\d+|CWE-\d+|GPL-\d|AES-\d{3}|TLS-1\.\d|HTTP-\d|RSA-\d{4}|ECDSA-P\d{3}|DSA-\d{4}|PKCS-?\d+|ASN-1|GO-20\d\d-\d{4})\b'
