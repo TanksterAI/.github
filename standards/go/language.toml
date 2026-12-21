@@ -1,0 +1,20 @@
+# How Go satisfies each step of ../lint/new-language.toml. Paths are relative to
+# this directory; "repo:" paths are relative to the repository root.
+
+formatter = [".golangci.yml"]
+linter = [".golangci.yml", "test/lint_rules.py"]
+typecheck = ["commands.toml"]
+tests = ["commands.toml"]
+property-tests = ["rapid_example_test.go", "versions.toml"]
+mutation = [".gremlins.yaml"]
+import-rules = [".golangci.yml", "go-arch-lint.example.yml"]
+complexity-ratchet = [".golangci-ratchet.yml", "repo:standards/lint/ratchet.py"]
+commands-file = ["commands.toml"]
+versions-file = ["versions.toml"]
+ast-grep-rules = ["repo:standards/lint/ast-grep/go/sgconfig.yml"]
+samples = ["test/lint-cases/golangci", "test/lint-cases/ratchet", "test/lint-cases/ast-grep"]
+stated-once = ["test/static_checks.py"]
+readme = ["README.md"]
+template-stub = { na = "lands with the new-repo template change" }
+sync-manifest = { na = "lands with the sync change" }
+check-script = { na = "lands with the check change" }
