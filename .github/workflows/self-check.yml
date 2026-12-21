@@ -1,11 +1,26 @@
 # This repository's own CI. A broken workflow here breaks every consuming repo
 # at once, so it lints itself before anything can merge.
+#
+# Two jobs, pull requests only, since Oct 2026. It used to be four jobs on
+# every pull request and again on the push to main after the merge:
+#   - a standalone actionlint job, which the workflows-lint call below already
+#     runs (same tool, same files), so actionlint ran twice;
+#   - the push to main re-checked a tree the pull request had just checked
+#     (squash merges only, and the ruleset requires the branch be up to date);
+#   - presets and the runner-guard fixtures were separate VMs for a few
+#     seconds of work each, billed a whole minute apiece.
+# Only CodeRabbit is a required check here, so the path filter cannot leave a
+# docs-only pull request waiting on a check that never runs.
 name: self-check
 
 on:
-  push:
-    branches: [main]
   pull_request:
+    paths:
+      - ".github/**"
+      - "*.json"
+      - "tests/**"
+      - "test/**"
+      - "scripts/**"
   workflow_dispatch:
 
 concurrency:
@@ -16,46 +31,19 @@ permissions:
   contents: read
 
 jobs:
-  actionlint:
-    name: actionlint
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    permissions:
-      contents: read
-    steps:
-      - uses: actions/checkout@v7.0.1
-
-      - name: Install actionlint
-        run: |
-          set -euo pipefail
-          latest=$(
-            curl -fsSL --retry 2 \
-              -H "Authorization: Bearer ${GH_TOKEN}" \
-              https://api.github.com/repos/rhysd/actionlint/releases/latest \
-              | grep -m1 -oE '"tag_name"[[:space:]]*:[[:space:]]*"v[0-9]+\.[0-9]+\.[0-9]+"' \
-              | sed -E 's/.*"(v[0-9]+\.[0-9]+\.[0-9]+)".*/\1/'
-          ) || true
-          [ -n "${latest:-}" ] || latest="v1.7.7"
-          curl -fsSL --retry 3 \
-            "https://github.com/rhysd/actionlint/releases/download/${latest}/actionlint_${latest#v}_linux_amd64.tar.gz" \
-            -o /tmp/actionlint.tar.gz
-          tar -xzf /tmp/actionlint.tar.gz -C /tmp actionlint
-          sudo install -m 0755 /tmp/actionlint /usr/local/bin/actionlint
-          actionlint -version
-        env:
-          GH_TOKEN: ${{ github.token }}
-
-      - name: Lint workflows
-        run: actionlint -color
-
   presets:
-    name: Renovate presets
-    runs-on: ubuntu-latest
+    name: Renovate presets, runner guard and light-lane lint
+    runs-on: ${{ vars.CI_RUNNER || 'ubuntu-latest' }}
     timeout-minutes: 10
     permissions:
       contents: read
     steps:
       - uses: actions/checkout@v7.0.1
+        with:
+          # Full history, so tests/light-lane can check this repository's own
+          # composite summaries against the commits they pin.
+          fetch-depth: 0
+          persist-credentials: false
 
       - name: Validate preset JSON
         run: |
@@ -92,3 +80,93 @@ jobs:
           # up to the next literal `"`, which an escaped `\"` isn't.
           done < <(grep -hoE 'github>[A-Za-z0-9._/-]+(:[A-Za-z0-9_-]+)?' ./*.json | sort -u)
           exit $fail
+
+      # security.yml pins osv-scanner and gitleaks by version and SHA-256, and
+      # Renovate bumps only the version: this fails such a pull request until
+      # the checksum is the one the release publishes.
+      - name: Scanner checksums match their releases
+        if: ${{ !cancelled() }}
+        run: |
+          set -euo pipefail
+          wf=.github/workflows/security.yml
+          get() { yq ".on.workflow_call.inputs.\"$1\".default" "$wf"; }
+          sums() { curl -fsSL --retry 3 "$1" | awk -v f="$2" '$2 == f { print $1 }'; }
+          fail=0
+          check() {
+            if [ -n "$3" ] && [ "$3" = "$4" ]; then
+              echo "ok  $1 v$2"
+            else
+              echo "::error file=${wf}::$1 v$2: its SHA-256 input should be ${3:-<not in the release checksums>}"
+              fail=1
+            fi
+          }
+          v="$(get osv-version)"
+          check osv-scanner "$v" \
+            "$(sums "https://github.com/google/osv-scanner/releases/download/v${v}/osv-scanner_SHA256SUMS" osv-scanner_linux_amd64)" \
+            "$(get osv-sha256)"
+          v="$(get gitleaks-version)"
+          check gitleaks "$v" \
+            "$(sums "https://github.com/gitleaks/gitleaks/releases/download/v${v}/gitleaks_${v}_checksums.txt" "gitleaks_${v}_linux_x64.tar.gz")" \
+            "$(get gitleaks-sha256)"
+          exit "$fail"
+
+      # Runs the runner guard's own script, taken straight from
+      # workflows-lint.yml, over tests/runner-guard. It must report exactly the
+      # lines marked expect-flag, with the right line numbers, and the error
+      # policy must fail on them.
+      - name: Run the guard over its fixtures
+        # Reports even when a preset check above failed, as its own job did.
+        if: ${{ !cancelled() }}
+        working-directory: tests/runner-guard
+        run: |
+          set -euo pipefail
+          guard="${RUNNER_TEMP}/guard.sh"
+          yq '.jobs.actionlint.steps[] | select(.name == "Runners follow CI_RUNNER") | .run' \
+            ../../.github/workflows/workflows-lint.yml > "${guard}"
+          test -s "${guard}"
+          POLICY=warning bash "${guard}" > "${RUNNER_TEMP}/out.txt"
+          # Shown defused, so the fixtures' findings do not annotate this PR.
+          sed 's/^::/: :/' "${RUNNER_TEMP}/out.txt"
+          grep -oE 'file=[^,]+,line=[0-9]+' "${RUNNER_TEMP}/out.txt" \
+            | sed -E 's/^file=([^,]+),line=/\1:/' | sort > "${RUNNER_TEMP}/got"
+          grep -rnE '#[[:space:]]*expect-flag[[:space:]]*$' .github/workflows \
+            | cut -d: -f1,2 | sort > "${RUNNER_TEMP}/want"
+          diff -u "${RUNNER_TEMP}/want" "${RUNNER_TEMP}/got"
+          if POLICY=error bash "${guard}" > /dev/null; then
+            echo "::error::runner-policy error did not fail on hard-coded runners"
+            exit 1
+          fi
+          echo "ok  $(wc -l < "${RUNNER_TEMP}/want") expected findings, no others"
+
+      # The light-lane lint's script, taken straight from workflows-lint.yml
+      # like the guard above, against tests/light-lane: passing and failing
+      # fixtures, a stand-in for the GitHub API, and the check that a closed
+      # lane leaves every job on the runner it had before.
+      - name: Test the light-lane lint
+        if: ${{ !cancelled() }}
+        run: |
+          set -euo pipefail
+          export LIGHT_LANE_LINT="${RUNNER_TEMP}/light_lane_lint.py"
+          yq '.jobs.actionlint.steps[] | select(.name == "Light jobs stay Docker-free") | .run' \
+            .github/workflows/workflows-lint.yml > "${LIGHT_LANE_LINT}"
+          test -s "${LIGHT_LANE_LINT}"
+          python3 -m unittest discover -s tests/light-lane -v
+
+      # node-stable, the one place that decides which Node "current" means:
+      # the newest stable release (never a pre-release or an LTS patch
+      # published later), failing closed; and no other copy of the rule.
+      - name: Test the latest-stable-Node resolver
+        if: ${{ !cancelled() }}
+        run: python3 -m unittest discover -s tests/node-current -v
+
+      # The verification action's rules (risk tier, test integrity), each
+      # shown catching what it is for and passing what it should allow, on
+      # real git repositories.
+      - name: Test the verification rules
+        if: ${{ !cancelled() }}
+        run: python3 -m unittest discover -s tests/verification -v
+
+  # The whole reusable workflow, as consumers get it, over this repository.
+  workflows-lint:
+    name: workflows-lint
+    uses: ./.github/workflows/workflows-lint.yml
