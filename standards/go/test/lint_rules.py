@@ -97,6 +97,8 @@ def setUpModule() -> None:  # noqa: N802  # reason: the name unittest looks for
         module = VERSIONS["modules"][name]  # type: ignore[index]
         done = run(["go", "install", f"{module}@v{version}"], TMP)
         if done.returncode != 0:
+            if REQUIRE_ALL:
+                raise RuntimeError(f"go install {name} failed:\n{done.stderr[-600:]}")
             sys.stderr.write(f"go install {name} failed:\n{done.stderr[-600:]}\n")
     AST_GREP = os.environ.get("AST_GREP") or install_ast_grep()
 
@@ -193,7 +195,9 @@ class GolangciRules(unittest.TestCase):
 
     def test_every_enabled_linter_has_a_bad_sample(self) -> None:
         wanted = {(p / "EXPECT").read_text(encoding="utf-8").split("|")[0].strip() for p in self.bad()}
-        self.assertEqual(sorted(set(enabled_linters()) - wanted), [], "a linter has no bad sample")
+        enabled = set(enabled_linters())
+        self.assertTrue(enabled, "no enabled linters parsed from .golangci.yml")
+        self.assertEqual(sorted(enabled - wanted), [], "a linter has no bad sample")
 
     def test_every_revive_and_gocritic_rule_has_a_bad_sample(self) -> None:
         text = (NEW_STD / ".golangci.yml").read_text(encoding="utf-8")
