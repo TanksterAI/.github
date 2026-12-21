@@ -37,12 +37,15 @@ def read_allowlist(path: Path) -> tuple[dict[str, str], list[str]]:
         name, _, reason = line.partition("#")
         if not reason.strip():
             problems.append(f"{path}:{number}: {name.strip()} has no reason after '#'")
+        if norm(name.strip()) in entries:
+            problems.append(f"{path}:{number}: {name.strip()} is listed twice")
         entries[norm(name.strip())] = reason.strip()
     return entries, problems
 
 
 def files_with_unsafe(report: str) -> set[str]:
-    findings = json.loads(report or "[]")
+    # A finished scan prints at least "[]": nothing at all means it did not run.
+    findings = json.loads(report)
     return {norm(item["file"]) for item in findings}
 
 

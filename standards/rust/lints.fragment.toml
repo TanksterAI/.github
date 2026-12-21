@@ -66,3 +66,4 @@ must_use_candidate = "allow"
 # on by name and counts them (see commands.toml); the table must not, or the
 # deny-warnings lint command would fail on them.
 too_many_lines = "allow"
+excessive_nesting = "allow"

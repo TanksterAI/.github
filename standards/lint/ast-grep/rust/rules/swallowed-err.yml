@@ -1,9 +1,48 @@
 id: swallowed-err
 language: rust
 severity: error
-message: An Err that is matched and dropped. Handle it, log it, or return it.
+message: An error that is matched or converted and dropped. Handle it, log it, or return it.
+note: >-
+  Empty means no statement: a comment does not handle an error. A `_` arm counts when
+  another arm of the same match names Ok, which is how a Result is told apart without types.
+utils:
+  empty-body:
+    any:
+      - kind: unit_expression
+      - kind: block
+        regex: '^\{(?:\s|//[^\n]*\n|/\*(?:[^*]|\*+[^*/])*\*+/)*\}$'
 rule:
   any:
     - kind: match_arm
-      regex: '^Err\(_\w*\)\s*=>\s*(?:\{\s*\}|\(\))\s*,?$'
-    - pattern: 'if let Err(_) = $E {}'
+      all:
+        - has:
+            field: pattern
+            regex: '^(?:\w+::)*Err\s*\(\s*(?:_\w*|\.\.)\s*\)(?:\s+if\b.*)?$'
+        - has:
+            field: value
+            matches: empty-body
+    - kind: match_arm
+      all:
+        - has:
+            field: pattern
+            regex: '^_$'
+        - has:
+            field: value
+            matches: empty-body
+        - inside:
+            kind: match_block
+            has:
+              kind: match_arm
+              has:
+                field: pattern
+                regex: '^(?:\w+::)*Ok\s*\('
+    - kind: if_expression
+      all:
+        - has:
+            field: condition
+            regex: '^let\s+(?:\w+::)*Err\s*\(\s*(?:_\w*|\.\.)\s*\)\s*=|\.\s*is_err\s*\(\s*\)$'
+        - has:
+            field: consequence
+            matches: empty-body
+    - pattern: $E.ok();
+    - pattern: let _ = $E.ok();

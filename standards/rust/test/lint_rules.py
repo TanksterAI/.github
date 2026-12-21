@@ -63,9 +63,12 @@ def command(name: str) -> str:
 
 
 def need(tool: str, present: bool) -> None:
-    """A missing tool is a failure: this suite never skips (house rule: no skips)."""
-    if not present:
-        raise RuntimeError(f"{tool} is missing: install it, the lint suite does not skip")
+    """A missing tool is a failure with REQUIRE_ALL=1 (CI), and a reported skip without it."""
+    if present:
+        return
+    if REQUIRE_ALL:
+        raise RuntimeError(f"{tool} is missing and REQUIRE_ALL=1")
+    raise unittest.SkipTest(f"{tool} is missing")
 
 
 def setUpModule() -> None:  # noqa: N802  # reason: the name unittest looks for
@@ -173,6 +176,8 @@ def diagnostics(d: Path, extra: list[str] | None = None) -> dict[str, set[tuple[
     argv = ["cargo", "clippy", "--keep-going", "--all-targets", "--message-format", "json"]
     argv += ["--", *(extra or [])]
     result = run(argv, d)
+    if '"reason":"build-finished"' not in result.stdout:
+        raise RuntimeError(f"cargo clippy did not finish (exit {result.returncode}):\n{result.stderr[-600:]}")
     found: dict[str, set[tuple[str, str]]] = {}
     for line in result.stdout.splitlines():
         if not line.startswith("{"):
@@ -183,8 +188,12 @@ def diagnostics(d: Path, extra: list[str] | None = None) -> dict[str, set[tuple[
         body = message["message"]
         code = (body.get("code") or {}).get("code")
         spans = [s for s in body.get("spans", []) if s.get("is_primary")]
-        if not code or not spans:
+        if not spans:
             continue
+        if not code:
+            if not body["level"].startswith("error"):
+                continue
+            code = "does-not-compile"  # a syntax error has no code, and must not read as silence
         parts = Path(spans[0]["file_name"]).parts
         stem = Path(parts[-1]).stem if "bin" in parts else parts[parts.index("crates") + 1]
         found.setdefault(stem, set()).add((code, body["level"]))
@@ -259,11 +268,10 @@ class RatchetedRules(unittest.TestCase):
         (self.ws / "ratchet-baseline.json").write_text(json.dumps(baseline), encoding="utf-8")
         return run(["sh", "-c", command("ratchet")], self.ws)
 
-    def test_the_lints_are_not_denied_by_the_table(self) -> None:
-        # Measured, never failing the lint command: the table must not deny them.
-        table = toml(STD / "lints.fragment.toml")["workspace"]["lints"]["clippy"]  # type: ignore[index]
-        for lint in RATCHET_LINTS:
-            self.assertNotEqual(table.get(lint), "deny", lint)
+    def test_the_blocking_lint_command_does_not_fail_on_the_measured_lints(self) -> None:
+        found = diagnostics(self.ws)
+        codes = {code for items in found.values() for code, _ in items}
+        self.assertEqual(codes & {code_of(lint) for lint in RATCHET_LINTS}, set())
 
     def test_each_bad_sample_is_counted(self) -> None:
         found = diagnostics(self.ws, RATCHET_FLAGS)
@@ -321,7 +329,10 @@ def scan(sample_dir: Path, rules: Path | None = None, extra: list[str] | None = 
     shutil.copytree(rules, d / "cfg")
     shutil.copytree(sample_dir, d / "src")
     result = run([AST_GREP, "scan", "--config", str(d / "cfg" / "sgconfig.yml"), "--json=compact", *(extra or []), "src"], d)
-    return json.loads(result.stdout or "[]")  # type: ignore[no-any-return]
+    # 0 is clean or hints only, 1 is error findings; anything else is a broken run.
+    if result.returncode not in (0, 1) or not result.stdout:
+        raise RuntimeError(f"ast-grep scan failed (exit {result.returncode}):\n{result.stderr[-600:]}")
+    return json.loads(result.stdout)  # type: ignore[no-any-return]
 
 
 class AstGrepRules(unittest.TestCase):
@@ -356,20 +367,27 @@ class AstGrepRules(unittest.TestCase):
             with self.subTest(path.name):
                 self.assertEqual(self.findings.get(path.name, set()), set())
 
-    def test_comment_rules_match_the_python_rules(self) -> None:
-        # One definition of a ticket id and a banner across languages.
-        def regex(language: str, rule: str) -> str:
-            text = (LINT / "ast-grep" / language / "rules" / f"{rule}.yml").read_text(encoding="utf-8")
-            match = re.search(r"^\s*regex: (.+)$", text, re.MULTILINE)
-            assert match is not None, f"{language}/{rule} has no regex"
-            return match.group(1)
-
-        self.assertTrue(
-            (LINT / "ast-grep" / "python" / "rules").is_dir(),
-            "the Python ast-grep rules are not in this tree: the cross-language comparison cannot run",
+    def test_every_sample_parses(self) -> None:
+        # A sample that does not parse would be silent for the wrong reason.
+        assert AST_GREP is not None
+        result = run(
+            [AST_GREP, "scan", "--inline-rules", "id: parse\nlanguage: rust\nrule:\n  kind: ERROR\n", "--json=compact", "."],
+            CASES / "ast-grep",
         )
+        self.assertEqual([item["file"] for item in json.loads(result.stdout)], [], result.stderr)
+
+    def test_comment_rules_match_the_other_languages(self) -> None:
+        # One definition of a ticket id and a banner across languages.
+        def regexes(language: str, rule: str) -> list[str]:
+            text = (LINT / "ast-grep" / language / "rules" / f"{rule}.yml").read_text(encoding="utf-8")
+            return re.findall(r"^\s*regex: (.+)$", text, re.MULTILINE)
+
+        others = sorted(p.name for p in (LINT / "ast-grep").iterdir() if p.is_dir() and p.name != "rust")
+        self.assertIn("go", others)
         for rule in ("comment-ticket-id", "comment-banner"):
-            self.assertEqual(regex("rust", rule), regex("python", rule), rule)
+            for other in others:
+                with self.subTest(f"{other} {rule}"):
+                    self.assertEqual(regexes("rust", rule), regexes(other, rule))
 
 
 class UnsafeAllowList(unittest.TestCase):
@@ -413,11 +431,63 @@ class UnsafeAllowList(unittest.TestCase):
         self.assertEqual(result.returncode, 1)
         self.assertIn("src/b.rs", result.stderr)
 
+    def test_a_file_listed_twice_fails(self) -> None:
+        result = self.check("src/a.rs  # one reason\nsrc/a.rs  # another\n")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("listed twice", result.stderr)
+
+    def test_empty_input_is_a_usage_error(self) -> None:
+        d = TMP / "unsafe-empty"
+        d.mkdir(exist_ok=True)
+        result = run(["python3", "-I", str(NEW_STD / "unsafe-allowlist.py"), "x.txt"], d, stdin="")
+        self.assertEqual(result.returncode, 2)
+
     def test_unreadable_input_is_a_usage_error(self) -> None:
         d = TMP / "unsafe-allow"
         d.mkdir(exist_ok=True)
         result = run(["python3", "-I", str(NEW_STD / "unsafe-allowlist.py"), "x.txt"], d, stdin="not json")
         self.assertEqual(result.returncode, 2)
+
+
+class ShippedCommands(unittest.TestCase):
+    """The ast and unsafe-allowlist commands, run as an adopting repo runs them."""
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        need("ast-grep (uv or AST_GREP)", AST_GREP is not None)
+
+    def adopt(self, name: str, sample: str) -> Path:
+        d = TMP / name / "a repo"  # a space in the path, to catch unquoted expansions
+        shutil.rmtree(d.parent, ignore_errors=True)
+        (d / "src").mkdir(parents=True)
+        (d / "scripts").mkdir()
+        shutil.copytree(LINT / "ast-grep" / "rust", d / ".ast-grep" / "rust")
+        shutil.copy(NEW_STD / "unsafe-allowlist.py", d / "scripts" / "unsafe-allowlist.py")
+        shutil.copy(CASES / "ast-grep" / sample, d / "src" / "a.rs")
+        return d
+
+    def shipped(self, name: str, d: Path, config: str | None = None) -> subprocess.CompletedProcess[str]:
+        assert AST_GREP is not None
+        env = {"PATH": f"{Path(AST_GREP).resolve().parent}{os.pathsep}{os.environ['PATH']}"}
+        env["AST_GREP_CONFIG"] = config or str(d / ".ast-grep" / "rust" / "sgconfig.yml")
+        return run(["sh", "-c", command(name)], d, env)
+
+    def test_the_ast_command_passes_clean_code_and_fails_on_a_finding(self) -> None:
+        self.assertEqual(self.shipped("ast", self.adopt("ast-good", "good_swallowed-err--handled.rs")).returncode, 0)
+        result = self.shipped("ast", self.adopt("ast-bad", "bad_swallowed-err--is-err.rs"))
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn("swallowed-err", result.stdout)
+
+    def test_the_unsafe_command_passes_clean_code_and_fails_on_unlisted_unsafe(self) -> None:
+        result = self.shipped("unsafe-allowlist", self.adopt("unsafe-good", "good_unsafe-code.rs"))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        result = self.shipped("unsafe-allowlist", self.adopt("unsafe-bad", "bad_unsafe-code.rs"))
+        self.assertEqual(result.returncode, 1, result.stderr)
+
+    def test_the_unsafe_command_fails_when_the_scan_does_not_run(self) -> None:
+        d = self.adopt("unsafe-noscan", "bad_unsafe-code.rs")
+        result = self.shipped("unsafe-allowlist", d, config="missing.yml")
+        self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
 
 
 class ImportBoundaries(unittest.TestCase):

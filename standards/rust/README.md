@@ -18,9 +18,8 @@ whatever toolchain the caller selects, so [`rust-ci.yml`](../../.github/workflow
 `toolchain` input would become a silent no-op and CI would test something other
 than what its caller asked for. The pin is read from `versions.toml` and passed
 to that input instead; a crate with an older `rust-version` (its MSRV) gets a
-second CI job that passes its MSRV there. Locally, `rustup` installs the pinned
-toolchain on demand when `RUSTUP_TOOLCHAIN` names it; the hooks and test do
-exactly that.
+second CI job that passes its MSRV there. Locally, install it with `rustup` and name
+it in `RUSTUP_TOOLCHAIN`; the test does exactly that.
 
 Tools: the Rust toolchain (rustc, cargo, clippy, rustfmt), cargo-nextest,
 proptest, cargo-llvm-cov, cargo-mutants and cargo-deny (without its advisories
@@ -53,7 +52,7 @@ check: osv-scanner covers those). All are free and open source.
    CI job through rust-ci's `toolchain` input.
 2. Append `lints.fragment.toml` to the workspace `Cargo.toml` and add
    `[lints] workspace = true` to each member. Run the `lint` command and fix, or
-   for a justified exception `#[allow]` one site with a reason. Do not loosen
+   for a justified exception `#[expect]` one site with a reason. Do not loosen
    the table to make a change pass. `clippy.toml` lets `#[test]` functions and
    `#[cfg(test)]` modules unwrap; a helper in `tests/` that is neither still
    gets the production rules, so mark it or move it into a test module.
@@ -80,7 +79,7 @@ file holds which kind, so nothing here can go stale.
 | Panic paths, swallowed errors, debug output, unsafe use and its comments, attribute escapes, parameter shape, unused results | the lint table in `lints.fragment.toml`, thresholds in `clippy.toml`, run by the lint command |
 | Complexity, nesting, function length | measured, never denied: the ratchet command counts them against `ratchet-baseline.json` |
 | Where unsafe may live | `unsafe-allowlist.txt` at the repo root (`path  # reason` per line), checked by the unsafe-allowlist command |
-| Comment rules (ticket ids, banners, TODO markers, commented-out code), test hygiene (sleeps, wall clock, unseeded randomness, no assertion), `Err` matched and dropped | ast-grep rules in `../lint/ast-grep/rust/`, run by the ast command |
+| Comment rules (ticket ids, banners, TODO markers, commented-out code), test hygiene (sleeps, wall clock, unseeded randomness, no assertion), errors matched or converted and dropped, parameter counts that do not include `self`, flags behind a reference or an `Option` | ast-grep rules in `../lint/ast-grep/rust/`, run by the ast command |
 | Import boundaries | one crate per layer, so the dependency graph is the contract; `bans.deny` in `deny.toml` takes `{ crate, wrappers }` entries for a crate only some crates may use; `pub(crate)` by default, which the lint table checks for items nothing outside needs |
 
 An escape needs a reason: `#[expect(lint, reason = "...")]`, never a bare
@@ -97,6 +96,8 @@ the house standard, and in review:
   over inheritance). No linter can judge it.
 - **Naming quality**, and **whether a crate boundary is the right one**: the
   tools only enforce the boundaries a repo declares.
+- **Backwards-compatibility shims.** Nothing tells a shim from any other
+  function.
 - **Cross-crate dead code.** The compiler sees unused private items, but a
   `pub` item no other crate uses is invisible to it; a crate's public surface is
   kept small by `pub(crate)` and review.
@@ -128,8 +129,10 @@ nextest runs the unit tests and the proptest example and writes JUnit; the deps
 command passes on a private crate with no licence field and refuses a wildcard
 dependency and a copyleft licence; the coverage command writes `lcov.info`;
 the mutation commands list, shard and diff correctly, including uncommitted
-edits, and leave nothing in the repository. Every command is read from
-`commands.toml`, never restated. The fixture needs network access to crates.io
+edits, and leave nothing in the repository. The commands are read from
+`commands.toml`, never restated. CI
+([`standards-rust.yml`](../../.github/workflows/standards-rust.yml)) runs it
+with every tool required. The fixture needs network access to crates.io
 for its one dependency, and the pinned toolchain comes from
 static.rust-lang.org through `rustup` on first run.
 

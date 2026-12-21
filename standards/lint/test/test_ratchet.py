@@ -15,7 +15,7 @@ SCRIPT = Path(__file__).resolve().parent.parent / "ratchet.py"
 
 # The shared file is byte-identical in every language PR. Changing ratchet.py means
 # changing this hash in all of them in the same change.
-SHARED_SHA256 = "ae48e623cbd0681c3118d2d9e4dfa963f0d7af75be6c1b4158db436e2fab6042"
+SHARED_SHA256 = "e9c45ecb4235d7a7a5d3ae2342c9852dc145aa3afd2dca56233bb600f0b2af8d"
 
 
 def run(args: list[str], stdin: str) -> subprocess.CompletedProcess[str]:
@@ -82,6 +82,18 @@ class Ratchet(unittest.TestCase):
     def test_bad_input_is_a_usage_error_not_a_pass(self) -> None:
         self.assertEqual(run(self.args(), "not json").returncode, 2)
         self.base.write_text('{"C901": -1}')
+        self.assertEqual(run(self.args(), ruff_report([])).returncode, 2)
+
+    def test_counts_that_are_not_counts_are_an_input_error(self) -> None:
+        for bad in ("-1", "true", "1.5", '"1"', "null"):
+            with self.subTest(bad):
+                self.base.write_text('{"R": 1}')
+                args = ["--format", "counts", "--baseline", str(self.base), "--update"]
+                self.assertEqual(run(args, f'{{"R": {bad}}}').returncode, 2)
+                self.assertEqual(json.loads(self.base.read_text()), {"R": 1})
+
+    def test_a_boolean_in_the_baseline_is_refused(self) -> None:
+        self.base.write_text('{"C901": true}')
         self.assertEqual(run(self.args(), ruff_report([])).returncode, 2)
 
     def test_clippy_lines_are_counted_once_per_location(self) -> None:

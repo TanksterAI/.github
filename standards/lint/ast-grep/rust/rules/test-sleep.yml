@@ -2,17 +2,110 @@ id: test-sleep
 language: rust
 severity: error
 message: A sleep in a test. Wait on the condition, or use a paused clock.
+note: >-
+  Sees a full path, a name imported from std::thread or tokio::time, and a `use ... as` alias
+  in the same file. A name that reaches the test through a glob or a re-export is not seen.
+utils:
+  test-fn:
+    follows:
+      kind: attribute_item
+      regex: '^#\s*\[\s*(?:\w+::)*(?:test|rstest|test_case|test_log|quickcheck)\b'
+      stopBy:
+        not:
+          any:
+            - kind: attribute_item
+            - kind: line_comment
+            - kind: block_comment
+  paused-clock:
+    follows:
+      kind: attribute_item
+      regex: 'start_paused\s*=\s*true'
+      stopBy:
+        not:
+          any:
+            - kind: attribute_item
+            - kind: line_comment
+            - kind: block_comment
 rule:
   kind: function_item
-  follows:
-    kind: attribute_item
-    regex: '^#\[(?:\w+::)*test\b'
-    stopBy:
-      not:
-        kind: attribute_item
-  has:
-    stopBy: end
-    any:
-      - pattern: std::thread::sleep($$$)
-      - pattern: thread::sleep($$$)
-      - pattern: tokio::time::sleep($$$)
+  matches: test-fn
+  any:
+      - has:
+          stopBy: end
+          kind: call_expression
+          has:
+            field: function
+            regex: '^(?:::)?(?:std::)?thread::sleep$'
+      - all:
+          - inside:
+              stopBy: end
+              kind: source_file
+              has:
+                stopBy: end
+                kind: use_declaration
+                regex: '\bstd::thread::(?:sleep\b|\{[^}]*\bsleep\b)|\bthread::sleep\b'
+          - has:
+              stopBy: end
+              kind: call_expression
+              has:
+                field: function
+                regex: '^sleep$'
+      - all:
+          - inside:
+              stopBy: end
+              kind: source_file
+              has:
+                stopBy: end
+                kind: use_as_clause
+                all:
+                  - has:
+                      field: path
+                      regex: '(?:^|::)thread::sleep$'
+                  - has:
+                      field: alias
+                      pattern: $ALIAS
+          - has:
+              stopBy: end
+              pattern: $ALIAS($$$)
+      # Tokio's own clock is virtual in a test that starts paused.
+      - all:
+          - not:
+              matches: paused-clock
+          - any:
+            - has:
+                stopBy: end
+                kind: call_expression
+                has:
+                  field: function
+                  regex: '^(?:::)?tokio::time::sleep(?:_until)?$|^time::sleep(?:_until)?$'
+            - all:
+                - inside:
+                    stopBy: end
+                    kind: source_file
+                    has:
+                      stopBy: end
+                      kind: use_declaration
+                      regex: '\btokio::time::(?:sleep\b|\{[^}]*\bsleep\b)'
+                - has:
+                    stopBy: end
+                    kind: call_expression
+                    has:
+                      field: function
+                      regex: '^sleep$'
+            - all:
+                - inside:
+                    stopBy: end
+                    kind: source_file
+                    has:
+                      stopBy: end
+                      kind: use_as_clause
+                      all:
+                        - has:
+                            field: path
+                            regex: '(?:^|::)time::sleep$'
+                        - has:
+                            field: alias
+                            pattern: $ALIAS
+                - has:
+                    stopBy: end
+                    pattern: $ALIAS($$$)

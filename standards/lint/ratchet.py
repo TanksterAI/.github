@@ -112,11 +112,18 @@ def count_golangci(text: str) -> Counter[str]:
     return Counter(i["FromLinter"] for i in (data["Issues"] or []) if i.get("FromLinter"))
 
 
+def is_count(value: object) -> bool:
+    """A whole number of findings: not negative, not a fraction and not true or false."""
+    return type(value) is int and value >= 0
+
+
 def count_counts(text: str) -> Counter[str]:
     data = json.loads(need_input(text))
     if not isinstance(data, dict):
         raise ValueError("counts input must be a JSON object of rule to count")
-    return Counter({k: int(v) for k, v in data.items()})
+    if not all(is_count(v) for v in data.values()):
+        raise ValueError("counts input must hold non-negative whole numbers")
+    return Counter(data)
 
 
 FORMATS = {
@@ -144,7 +151,7 @@ def load_baseline(path: Path) -> dict[str, int] | None:
     if not path.exists():
         return None
     data: Any = json.loads(path.read_text(encoding="utf-8"))
-    if not isinstance(data, dict) or not all(isinstance(v, int) and v >= 0 for v in data.values()):
+    if not isinstance(data, dict) or not all(is_count(v) for v in data.values()):
         raise ValueError(f"{path} must be a JSON object of rule to a non-negative count")
     return data
 

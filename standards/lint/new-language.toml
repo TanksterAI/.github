@@ -1,0 +1,90 @@
+# The recipe for adding a language to the standards. It is config, not prose: a
+# language is done when every step below is mapped, in its own
+# standards/<lang>/language.toml, to the files that satisfy it (or to a reason
+# it does not apply), and standards/lint/test/test_new_language.py proves every
+# mapped file exists.
+#
+# To add a language:
+#   1. Create standards/<lang>/ with the files the steps need.
+#   2. Write standards/<lang>/language.toml: one key per step id below, each a
+#      list of paths relative to standards/<lang>/ (or "repo:PATH" for a path
+#      relative to the repository root), or { na = "why" }.
+#   3. Add standards/lint/ast-grep/<lang>/ with the comment rules (copy the
+#      regex lines of an existing language so the definitions stay identical)
+#      and the test-hygiene rules, and a bad and a good sample for each.
+#   4. Run the test; add the language to the sync manifest and the check script
+#      when those exist (the last two steps).
+#
+# The test for a step only runs on the paths that exist in this repository: the
+# steps marked `lands_later` name files that arrive in their own changes.
+
+[[step]]
+id = "formatter"
+what = "A formatter whose check fails on a diff, with its settings in a config file."
+
+[[step]]
+id = "linter"
+what = "The house lint rules in a config file, each rule proven on a bad and a good sample."
+
+[[step]]
+id = "typecheck"
+what = "A type or compile check run by its own command (or a note that the linter does it)."
+
+[[step]]
+id = "tests"
+what = "The test command and its runner settings, run in random order where the runner can."
+
+[[step]]
+id = "property-tests"
+what = "A property-testing library, pinned, with an example the tests run."
+
+[[step]]
+id = "mutation"
+what = "Mutation testing on the diff locally and on everything nightly, with its config."
+
+[[step]]
+id = "import-rules"
+what = "Import boundaries: what the language enforces itself, what a config adds, and what cannot be linted."
+
+[[step]]
+id = "complexity-ratchet"
+what = "Complexity, nesting and length measured at WARN and counted by the shared ratchet script."
+
+[[step]]
+id = "commands-file"
+what = "A flat [commands] table in commands.toml: the one place a command is written."
+
+[[step]]
+id = "versions-file"
+what = "versions.toml: the one place a version is written, verified against the registry on the day."
+
+[[step]]
+id = "ast-grep-rules"
+what = "ast-grep rules for what the linter cannot express, under standards/lint/ast-grep/<lang>/."
+
+[[step]]
+id = "samples"
+what = "A bad and a good sample per rule, and a runner that proves each fires or stays quiet."
+
+[[step]]
+id = "stated-once"
+what = "A static test that fails when prose repeats a version, command, flag, threshold or rule name."
+
+[[step]]
+id = "readme"
+what = "A README that points to the configs, lists what cannot be linted, and states the adoption steps."
+
+[[step]]
+id = "template-stub"
+what = "A stub in the new-repo template, so a new repo of this language starts with the files."
+lands_later = true
+
+[[step]]
+id = "sync-manifest"
+what = "Entries in the sync manifest, so the files reach every repo of this language."
+lands_later = true
+
+[[step]]
+id = "check-script"
+what = "The one-command check runs this language's commands from commands.toml."
+lands_later = true

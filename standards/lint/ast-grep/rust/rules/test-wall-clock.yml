@@ -2,18 +2,64 @@ id: test-wall-clock
 language: rust
 severity: error
 message: Real time in a test. Pass the time in, or use a paused clock.
+note: >-
+  SystemTime, Instant, chrono and time reads, including a `use ... as` alias of the type.
+utils:
+  test-fn:
+    follows:
+      kind: attribute_item
+      regex: '^#\s*\[\s*(?:\w+::)*(?:test|rstest|test_case|test_log|quickcheck)\b'
+      stopBy:
+        not:
+          any:
+            - kind: attribute_item
+            - kind: line_comment
+            - kind: block_comment
+  paused-clock:
+    follows:
+      kind: attribute_item
+      regex: 'start_paused\s*=\s*true'
+      stopBy:
+        not:
+          any:
+            - kind: attribute_item
+            - kind: line_comment
+            - kind: block_comment
 rule:
   kind: function_item
-  follows:
-    kind: attribute_item
-    regex: '^#\[(?:\w+::)*test\b'
-    stopBy:
-      not:
-        kind: attribute_item
-  has:
-    stopBy: end
-    any:
-      - pattern: SystemTime::now()
-      - pattern: std::time::SystemTime::now()
-      - pattern: Instant::now()
-      - pattern: std::time::Instant::now()
+  matches: test-fn
+  any:
+      - has:
+          stopBy: end
+          kind: call_expression
+          has:
+            field: function
+            regex: '^(?:::)?(?:std::time::)?SystemTime::now$|^(?:::)?std::time::Instant::now$|^(?:chrono::)?(?:Utc|Local)::now$|^(?:time::)?OffsetDateTime::now_(?:utc|local)$'
+      - all:
+          - inside:
+              stopBy: end
+              kind: source_file
+              has:
+                stopBy: end
+                kind: use_as_clause
+                all:
+                  - has:
+                      field: path
+                      regex: '(?:^|::)(?:std::time::(?:SystemTime|Instant)|chrono::(?:Utc|Local))$'
+                  - has:
+                      field: alias
+                      pattern: $ALIAS
+          - has:
+              stopBy: end
+              pattern: $ALIAS::now()
+      # Tokio's own clock is virtual in a test that starts paused.
+      - all:
+          - not:
+              matches: paused-clock
+          - any:
+            - has:
+                stopBy: end
+                kind: call_expression
+                has:
+                  field: function
+                  regex: '^(?:tokio::time::)?Instant::now$'

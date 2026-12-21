@@ -67,7 +67,9 @@ echo "== toolchain"
 if ! command -v cargo >/dev/null; then echo "FAIL  cargo not found"; exit 1; fi
 if command -v rustup >/dev/null; then
   # shellcheck disable=SC2086
-  rustup toolchain install "$PIN" --profile minimal $COMPONENTS >/dev/null 2>&1
+  if ! out="$(rustup toolchain install "$PIN" --profile minimal $COMPONENTS 2>&1)"; then
+    bad "rustup installs the pinned toolchain" "$out"
+  fi
 fi
 
 build_fixture() { # build_fixture DIR
@@ -97,6 +99,10 @@ PKG
 //! Fixture crate for the standards test.
 
 /// Clamp `value` into `low..=high`.
+///
+/// ```
+/// assert_eq!(fixture::clamp(50, 0, 10), 10);
+/// ```
 #[must_use]
 pub fn clamp(value: i64, low: i64, high: i64) -> i64 {
     if value < low {
@@ -155,6 +161,14 @@ mutate panic 'pub fn bad() { panic!("no"); }'
 refuse "clippy rejects panic! in production code" "clippy::panic" bash -c "cd '$WORK/fx-panic' && $(cmd lint)"
 mutate unsafe 'pub fn bad(p: *const i64) -> i64 { unsafe { *p } }'
 refuse "workspace lints deny unsafe code" "unsafe-code" bash -c "cd '$WORK/fx-unsafe' && $(cmd lint)"
+mutate todo 'pub fn bad() { todo!() }'
+refuse "clippy rejects todo! in production code" "clippy::todo" bash -c "cd '$WORK/fx-todo' && $(cmd lint)"
+mutate unimplemented 'pub fn bad() { unimplemented!() }'
+refuse "clippy rejects unimplemented! in production code" "clippy::unimplemented" bash -c "cd '$WORK/fx-unimplemented' && $(cmd lint)"
+mutate mustuse '#[must_use]
+pub fn answer() -> i64 { 42 }
+pub fn bad() { answer(); }'
+refuse "rustc denies an ignored must_use value" "unused.must.use" bash -c "cd '$WORK/fx-mustuse' && $(cmd lint)"
 mutate dbg 'pub fn bad(x: i64) -> i64 { dbg!(x) }'
 refuse "clippy rejects dbg!" "dbg_macro" bash -c "cd '$WORK/fx-dbg' && $(cmd lint)"
 mutate pedantic 'pub fn bad(x: i64) -> i64 { let y = x as i32; i64::from(y) }'
@@ -181,7 +195,20 @@ echo "== nextest + proptest"
 if have nextest; then
   run "nextest passes with the ci profile (unit + proptest example)" bash -c "$(cmd test)"
   [ -s target/nextest/ci/junit.xml ] && ok "nextest ci profile writes junit.xml" || bad "nextest ci profile writes junit.xml"
-  run "doctests pass (nextest does not run them)" bash -c "$(cmd test-doc)"
+  out="$(bash -c "$(cmd test-doc)" 2>&1)" && printf '%s\n' "$out" | grep -Eq 'test result: ok\. [1-9]' && ok "doctests run and pass (nextest does not run them)" || bad "doctests run and pass (nextest does not run them)" "$out"
+  mutate testfail '#[cfg(test)]
+mod broken {
+    #[test]
+    fn broken_unit() {
+        assert_eq!(super::clamp(1, 0, 2), 2);
+    }
+}'
+  refuse "test command fails on a failing test" "broken_unit" bash -c "cd '$WORK/fx-testfail' && $(cmd test)"
+  mutate docfail '/// ```
+/// assert_eq!(1, 2);
+/// ```
+pub fn documented() {}'
+  refuse "test-doc command fails on a failing doctest" "doctest|documented" bash -c "cd '$WORK/fx-docfail' && $(cmd test-doc)"
   if cargo nextest list --workspace --all-features 2>&1 | grep -q 'prop_clamp_is_idempotent'; then ok "proptest example is picked up by nextest"; else bad "proptest example is picked up by nextest"; fi
 else
   skipped "nextest + proptest" "cargo-nextest is not installed"
@@ -199,7 +226,15 @@ if have deny; then
   refuse "deny.toml refuses a copyleft licence (permissive only)" "MPL-2.0" bash -c "cd '$WORK/fx-mpl' && $(cmd deps)"
   rm -rf "$WORK/fx-wild"; cp -r "$FX" "$WORK/fx-wild"
   sed -i 's/proptest = "=[0-9.]*"/proptest = "*"/' "$WORK/fx-wild/crates/fixture/Cargo.toml"
-  refuse "deny.toml refuses a wildcard dependency" "wildcard" bash -c "cd '$WORK/fx-wild' && cargo deny check bans"
+  refuse "deny.toml refuses a wildcard dependency" "wildcard" bash -c "cd '$WORK/fx-wild' && $(cmd deps)"
+  # A git dependency from a source the policy does not name (a local repository).
+  dep="$WORK/git-dep"; mkdir -p "$dep/src"
+  printf '[package]\nname = "git-dep"\nversion = "0.1.0"\nedition = "2024"\nlicense = "MIT"\n' > "$dep/Cargo.toml"
+  : > "$dep/src/lib.rs"
+  (cd "$dep" && git init -q && git config user.email t@example.invalid && git config user.name fixture && git add -A && git commit -q -m dep)
+  rm -rf "$WORK/fx-git"; cp -r "$FX" "$WORK/fx-git"
+  printf '\n[dependencies.git-dep]\ngit = "file://%s"\n' "$dep" >> "$WORK/fx-git/crates/fixture/Cargo.toml"
+  refuse "deny.toml refuses an unknown git source" "source-not-allowed" bash -c "cd '$WORK/fx-git' && $(cmd deps)"
 else
   skipped "cargo-deny" "cargo-deny is not installed"
 fi
@@ -216,14 +251,21 @@ echo "== cargo-mutants"
 if have mutants && have nextest; then
   out="$(cargo mutants --list 2>&1)" && ok "cargo mutants --list reads .cargo/mutants.toml" || bad "cargo mutants --list reads .cargo/mutants.toml" "$out"
   case "$out" in *clamp*) ok "cargo mutants --list finds mutants in clamp";; *) bad "cargo mutants --list finds mutants in clamp" "$out";; esac
-  a="$(cargo mutants --list --shard 0/2 2>&1 | wc -l)"; b="$(cargo mutants --list --shard 1/2 2>&1 | wc -l)"; t="$(cargo mutants --list 2>&1 | wc -l)"
-  [ "$((a + b))" = "$t" ] && [ "$a" -gt 0 ] && ok "--shard 0/2 and 1/2 partition the mutant list" || bad "--shard 0/2 and 1/2 partition the mutant list ($a+$b vs $t)"
+  t="$(cargo mutants --list 2>/dev/null | sort)"
+  a="$(cargo mutants --list --shard 0/2 2>/dev/null)"; b="$(cargo mutants --list --shard 1/2 2>/dev/null)"
+  [ -n "$a" ] && [ -n "$b" ] && [ "$(printf '%s\n%s\n' "$a" "$b" | sort)" = "$t" ] && ok "shards 0 and 1 of 2 partition the mutant list" || bad "shards 0 and 1 of 2 partition the mutant list" "$a
+--
+$b
+--
+$t"
+  out="$(SHARD=0/2 bash -c "$(cmd mutation-shard)" 2>&1)"; code=$?
+  if { [ "$code" = 0 ] || [ "$code" = 2 ]; } && printf '%s\n' "$out" | grep -Eq 'Found [1-9][0-9]* mutants?'; then ok "mutation-shard command tests its shard"; else bad "mutation-shard command tests its shard (exit $code)" "$out"; fi
+  refuse "mutation-shard refuses to run without SHARD" "set SHARD" bash -c "unset SHARD; $(cmd mutation-shard)"
   # A real diff run: change clamp, commit on a branch, mutate only the diff.
   git checkout -q -b change && sed -i 's/value < low/value <= low/' crates/fixture/src/lib.rs && git commit -qam change
   out="$(BASE_REF=main bash -c "$(cmd mutation-diff)" 2>&1)"; code=$?
-  if [ "$code" = 0 ]; then ok "cargo mutants --in-diff runs on the diff and every mutant is caught"
-  elif [ "$code" = 2 ]; then ok "cargo mutants --in-diff runs on the diff (exit 2: survivors reported, config works)"; echo "$out" | tail -n 5 | sed 's/^/        /'
-  else bad "cargo mutants --in-diff runs on the diff (exit $code)" "$out"; fi
+  # Exit 0 is every mutant caught, 2 is survivors; a run that found no mutant proves nothing.
+  if { [ "$code" = 0 ] || [ "$code" = 2 ]; } && printf '%s\n' "$out" | grep -Eq 'Found [1-9][0-9]* mutants?'; then ok "mutation-diff mutates the committed diff"; else bad "mutation-diff mutates the committed diff (exit $code)" "$out"; fi
   [ ! -e mutants.diff ] && ok "mutation-diff leaves no mutants.diff in the repository" || bad "mutation-diff leaves no mutants.diff in the repository"
   # Uncommitted work must be mutated too, not read as an empty diff.
   rm -rf "$WORK/fx-dirty"; cp -r "$FX" "$WORK/fx-dirty"
@@ -233,7 +275,8 @@ if have mutants && have nextest; then
     if printf '%s\n' "$out" | grep -Eq 'Found [1-9][0-9]* mutants?'; then ok "mutation-diff mutates uncommitted changes"; else bad "mutation-diff mutates uncommitted changes (no mutants found: dirty tree read as empty diff)" "$out"; fi
   else bad "mutation-diff mutates uncommitted changes (exit $code)" "$out"; fi
   [ ! -e "$WORK/fx-dirty/mutants.diff" ] && ok "mutation-diff leaves no mutants.diff after a dirty-tree run" || bad "mutation-diff leaves no mutants.diff after a dirty-tree run"
-  refuse "mutation-diff refuses a BASE_REF that looks like an option" "." bash -c "cd '$WORK/fx-dirty' && BASE_REF=--output=x $(cmd mutation-diff)"
+  refuse "mutation-diff refuses a BASE_REF that looks like an option" "Needed a single revision" bash -c "cd '$WORK/fx-dirty' && BASE_REF=--output=injected; $(cmd mutation-diff)"
+  [ -z "$(find "$WORK/fx-dirty" -name 'injected*')" ] && ok "a BASE_REF option is not passed to git" || bad "a BASE_REF option is not passed to git"
 else
   skipped "cargo-mutants" "cargo-mutants or cargo-nextest is not installed"
 fi
@@ -263,6 +306,9 @@ plant "static check fails when a TOML comment names a clippy.toml key" "FAIL  st
 plant "static check fails when Markdown repeats a configured threshold" "FAIL  static: README.md repeats no configured threshold" README.md "\nThe cognitive complexity threshold is 10.\n"
 plant "static check fails when Markdown names the ast-grep filter flag" "FAIL  static: README.md names no tool flag" README.md "\nPass --filter to pick one rule.\n"
 plant "static check fails when a rust-toolchain.toml is shipped" "FAIL  static: ships no rust-toolchain.toml" rust-toolchain.toml "[toolchain]\nchannel = \"stable\"\n"
+# Spelled in two halves so this script holds no ticket id itself.
+plant "static check fails on a ticket id" "FAIL  static: README.md has no ticket IDs" README.md "\nSee ABC""-123.\n"
+plant "static check fails on a ticket id that shares a standard's prefix" "FAIL  static: deny.toml has no ticket IDs" deny.toml "\n# SHA""-9999\n"
 rm -rf "$WORK/std-copy"; cp -r "$STD" "$WORK/std-copy"
 sed -i 's/ -D warnings//' "$WORK/std-copy/commands.toml"
 refuse "static check fails when the lint command stops denying warnings" "FAIL  static: commands.toml lint denies warnings" python3 -I "$WORK/std-copy/test/static_checks.py"

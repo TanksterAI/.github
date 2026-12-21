@@ -2,18 +2,90 @@ id: test-unseeded-random
 language: rust
 severity: error
 message: Unseeded randomness in a test. Seed the generator, or use a proptest strategy.
+note: >-
+  Calls that draw from the operating system or a thread-local generator, by full path,
+  by a name imported from rand, or by a `use ... as` alias in the same file.
+utils:
+  test-fn:
+    follows:
+      kind: attribute_item
+      regex: '^#\s*\[\s*(?:\w+::)*(?:test|rstest|test_case|test_log|quickcheck)\b'
+      stopBy:
+        not:
+          any:
+            - kind: attribute_item
+            - kind: line_comment
+            - kind: block_comment
 rule:
   kind: function_item
-  follows:
-    kind: attribute_item
-    regex: '^#\[(?:\w+::)*test\b'
-    stopBy:
-      not:
-        kind: attribute_item
-  has:
-    stopBy: end
-    any:
-      - pattern: rand::random($$$)
-      - pattern: rand::thread_rng()
-      - pattern: thread_rng()
-      - pattern: rand::rng()
+  matches: test-fn
+  any:
+      - has:
+          stopBy: end
+          kind: call_expression
+          has:
+            field: function
+            regex: '^(?:::)?(?:rand::(?:random|rng|thread_rng)|thread_rng)(?:::<.*>)?$'
+      - has:
+          stopBy: end
+          kind: call_expression
+          has:
+            field: function
+            regex: '^(?:fastrand::(?:[uif](?:8|16|32|64|128|size)|bool|char\w*|alphanumeric|alphabetic|digit|choice|shuffle|lowercase|uppercase)|(?:uuid::)?Uuid::(?:new_v4|now_v7))(?:::<.*>)?$'
+      - has:
+          stopBy: end
+          kind: call_expression
+          has:
+            field: function
+            regex: '(?:^|::)(?:from_entropy|from_os_rng)$'
+      - has:
+          stopBy: end
+          any:
+            - kind: identifier
+            - kind: type_identifier
+          regex: '^(?:OsRng|SysRng)$'
+      - all:
+          - inside:
+              stopBy: end
+              kind: source_file
+              has:
+                stopBy: end
+                kind: use_declaration
+                regex: '\brand::(?:random\b|\{[^}]*\brandom\b)'
+          - has:
+              stopBy: end
+              kind: call_expression
+              has:
+                field: function
+                regex: '^random(?:::<.*>)?$'
+      - all:
+          - inside:
+              stopBy: end
+              kind: source_file
+              has:
+                stopBy: end
+                kind: use_declaration
+                regex: '\brand::(?:rng\b|\{[^}]*\brng\b)'
+          - has:
+              stopBy: end
+              kind: call_expression
+              has:
+                field: function
+                regex: '^rng$'
+      - all:
+          - inside:
+              stopBy: end
+              kind: source_file
+              has:
+                stopBy: end
+                kind: use_as_clause
+                all:
+                  - has:
+                      field: path
+                      regex: '(?:^|::)rand::(?:random|rng|thread_rng)$'
+                  - has:
+                      field: alias
+                      pattern: $ALIAS
+          - has:
+              stopBy: end
+              pattern: $ALIAS($$$)
