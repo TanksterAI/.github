@@ -1,0 +1,30 @@
+# WARN-level rules: complexity, nesting and length. The ratchet command counts
+# the findings per linter against ratchet-baseline.json and fails when a count
+# rises. Nothing here fails the lint command. Copy to the repo root.
+version: "2"
+
+run:
+  tests: true
+
+linters:
+  default: none
+  enable:
+    - cyclop
+    - gocognit
+    - nestif
+    - funlen
+  settings:
+    cyclop:
+      max-complexity: 10
+    gocognit:
+      min-complexity: 15
+    nestif:
+      min-complexity: 3
+    funlen:
+      lines: 60
+      statements: 40
+
+issues:
+  max-issues-per-linter: 0
+  max-same-issues: 0
+  uniq-by-line: false
