@@ -12,8 +12,15 @@
   "coverage_floor": null,
   "waive_labels": {
     "size": "size/override",
-    "tests-with-change": "no-test-needed"
+    "tests-with-change": "no-test-needed",
+    "branch-age": "branch-age/override"
   },
+  "release_routes": [
+    {
+      "head": "develop",
+      "base": "main"
+    }
+  ],
   "waive_body_prefix": "no-test-needed:",
   "waiver_reason_prefix": "waiver-reason:",
   "min_waiver_reason_chars": 10,
@@ -51,17 +58,16 @@
       "go.sum",
       "Gemfile.lock",
       "composer.lock",
-      "*.lock"
+      "deno.lock",
+      "flake.lock"
     ],
     "generated": [
       "/dist/",
       "/build/",
-      "coverage/",
+      "/coverage/",
       ".next/",
       ".astro/",
       "__snapshots__/",
-      "*.min.js",
-      "*.min.css",
       "*.map",
       "*.snap",
       "*.pb.go",
@@ -69,9 +75,10 @@
       "worker-configuration.d.ts"
     ],
     "vendored": [
-      "vendor/",
+      "/vendor/",
+      "/e2e/vendor/",
       "node_modules/",
-      "third_party/"
+      "/third_party/"
     ]
   },
   "non_source": {
@@ -133,7 +140,8 @@
       "go.sum",
       "Gemfile.lock",
       "composer.lock",
-      "*.lock"
+      "deno.lock",
+      "flake.lock"
     ]
   },
   "non_source_code_groups": [
@@ -148,11 +156,14 @@
   "tests_exempt": [
     "*.d.ts",
     "*.config.*",
-    "*.config"
+    "*.config",
+    "*.min.js"
   ],
   "source_extensions": [
     ".ts",
     ".tsx",
+    ".mts",
+    ".cts",
     ".js",
     ".jsx",
     ".mjs",
@@ -165,6 +176,7 @@
     ".go",
     ".java",
     ".kt",
+    ".kts",
     ".rb",
     ".php"
   ],
@@ -198,7 +210,15 @@
       "multiline_quotes": [
         "`"
       ],
-      "regex_literals": true
+      "regex_literals": true,
+      "template_interpolation": true,
+      "jsx_extensions": [
+        ".tsx",
+        ".js",
+        ".jsx",
+        ".mjs",
+        ".cjs"
+      ]
     },
     "python": {
       "extensions": [
@@ -327,6 +347,11 @@
       "quotes": [
         "\"",
         "'"
+      ],
+      "unsure_open_quotes": true,
+      "unsure_patterns": [
+        "<<<",
+        "\\?>"
       ]
     },
     "ruby": {
@@ -342,6 +367,11 @@
       ],
       "source_first_line": [
         "#!"
+      ],
+      "unsure_open_quotes": true,
+      "unsure_patterns": [
+        "<<[~-]?[\"'`]?[A-Za-z_]",
+        "%[qQwWiIrsx]?[^\\w\\s=]"
       ]
     },
     "shell": {
@@ -407,6 +437,10 @@
       "quotes": [
         "\"",
         "'"
+      ],
+      "unsure_open_quotes": true,
+      "unsure_patterns": [
+        "\\$\\w*\\$"
       ]
     },
     "css": {
