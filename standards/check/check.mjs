@@ -101,9 +101,6 @@ const ONLY = {
 };
 // The quality.json step a runnable step answers to for skip and advisory.
 const stepKey = (step) => (step === "lint:typed" ? "lint" : step);
-// Built-in fallbacks for a repository that has no limits file (or an older one); a test pins them to the org file.
-export const DEFAULT_SOURCE_LIMIT = 400;
-export const DEFAULT_TOTAL_LIMIT = 2000;
 const WARN_RATIO = 0.75;
 const STEP_TIMEOUT_MS = 30 * 60 * 1000;
 // A probe may start a cold toolchain (rustup, uv), so a run waits; a session hook does not.
@@ -908,6 +905,12 @@ function baselineCheck(cwd, ref, command) {
 // Built-in fallbacks for a repository that has no org limits file (or an older one). Each is a copy of the org file's
 // value, and a test pins it to that file whenever the file can be read. The comment table has no fallback: without it
 // no language is known and every non-blank line counts as source (the conservative reading).
+// BEGIN copied from limits.json by test/refresh.mjs
+export const DEFAULT_SOURCE_LIMIT = 400;
+export const DEFAULT_TOTAL_LIMIT = 2000;
+export const DEFAULT_MAX_FILES = null;
+export const DEFAULT_MAX_AGE_DAYS = 2;
+export const DEFAULT_MAX_CLASSIFY = 1000000;
 export const DEFAULT_EXCLUDE = [
   "package-lock.json",
   "npm-shrinkwrap.json",
@@ -922,23 +925,23 @@ export const DEFAULT_EXCLUDE = [
   "go.sum",
   "Gemfile.lock",
   "composer.lock",
-  "*.lock",
+  "deno.lock",
+  "flake.lock",
   "/dist/",
   "/build/",
-  "coverage/",
+  "/coverage/",
   ".next/",
   ".astro/",
   "__snapshots__/",
-  "*.min.js",
-  "*.min.css",
   "*.map",
   "*.snap",
   "*.pb.go",
   "*_pb2.py",
   "worker-configuration.d.ts",
-  "vendor/",
+  "/vendor/",
+  "/e2e/vendor/",
   "node_modules/",
-  "third_party/",
+  "/third_party/",
 ];
 export const DEFAULT_NON_SOURCE = {
   tests: [
@@ -984,13 +987,16 @@ export const DEFAULT_NON_SOURCE = {
     "go.sum",
     "Gemfile.lock",
     "composer.lock",
-    "*.lock",
+    "deno.lock",
+    "flake.lock",
   ],
 };
 export const DEFAULT_NON_SOURCE_CODE_GROUPS = ["snapshots", "generated", "lockfiles"];
 export const DEFAULT_SOURCE_EXTENSIONS = [
   ".ts",
   ".tsx",
+  ".mts",
+  ".cts",
   ".js",
   ".jsx",
   ".mjs",
@@ -1003,13 +1009,12 @@ export const DEFAULT_SOURCE_EXTENSIONS = [
   ".go",
   ".java",
   ".kt",
+  ".kts",
   ".rb",
   ".php",
 ];
 export const DEFAULT_GENERATED_BY_MARKER = ["*.generated.*", "*.gen.*"];
-export const DEFAULT_MAX_CLASSIFY = 1000000;
-export const DEFAULT_MAX_FILES = null;
-export const DEFAULT_MAX_AGE_DAYS = 2;
+// END copied from limits.json
 const REPO_POLICY = ".github/pr-policy.json";
 const LIMITS_FILE = "standards/pr-policy/limits.json";
 const BINARY_SNIFF_BYTES = 8000;
@@ -1020,8 +1025,13 @@ const TEST_DIR = /^(tests?|__tests__|spec|specs|e2e|cypress)\//i;
 const TEST_NAME =
   /(^|\/)[^/]*\.(test|spec|e2e-spec|cy)\.[^/]+$|(^|\/)test_[^/]*\.py$|(^|\/)[^/]*_test\.(py|go|rs)$|(^|\/)tests\.py$|(^|\/)conftest\.py$/i;
 export const isTest = (p) => (TEST_DIR.test(p) || TEST_NAME.test(p)) && !DOC_EXT.test(p);
-// A file is generated when its name is in generated_by_marker AND its first bytes carry a generator's marker.
+// A file is generated when its name is in generated_by_marker AND its first lines carry a generator's marker.
 const GENERATED_MARKER = /code generated|@generated|auto-?generated|do not edit/i;
+const MARKER_LINES = 20;
+const saysGenerated = (buf) =>
+  GENERATED_MARKER.test(
+    buf.subarray(0, BINARY_SNIFF_BYTES).toString("utf8").split("\n", MARKER_LINES).join("\n"),
+  );
 // What a repository's .github/pr-policy.json may set, by type; the same table as the pull request policy.
 const CONFIG_TYPES = {
   max_changed_lines: "int",
@@ -1073,20 +1083,55 @@ export function globToRe(pattern) {
       i++;
     }
   }
-  return new RegExp(`${anchored ? "^" : "(?:^|.*/)"}${out}${isDir ? "/.+$" : "$"}`);
+  return new RegExp(`${anchored ? "^" : "(?:^|.*/)"}${out}${isDir ? "/.+$" : "$"}`, "s");
 }
 const excluded = (path, res) => res.some((re) => re.test(path));
 const strings = (v) => (Array.isArray(v) ? v.filter((x) => typeof x === "string") : []);
 
-const SPEC_FLAGS = ["regex_literals", "raw_strings", "heredoc"];
-const SPEC_LISTS = [
+export const SPEC_FLAGS = [
+  "regex_literals",
+  "raw_strings",
+  "heredoc",
+  "template_interpolation",
+  "unsure_open_quotes",
+];
+export const SPEC_LISTS = [
   "extensions",
   "line",
   "quotes",
   "multiline_quotes",
   "char_literal",
   "source_first_line",
+  "jsx_extensions",
+  "unsure_patterns",
 ];
+/**
+ * A Python regular expression of the limits file, matched at one position. Python's \w and \d are Unicode; anything not
+ * known to mean the same in both languages is refused, never guessed, so the limits file reads as unusable instead.
+ */
+function pythonRegex(source) {
+  let out = "";
+  let inClass = false;
+  for (let i = 0; i < source.length; i++) {
+    const c = source[i];
+    if (c === "\\") {
+      const e = source[++i] ?? "";
+      if (e === "w") out += inClass ? "\\p{L}\\p{N}_" : "[\\p{L}\\p{N}_]";
+      else if (e === "d") out += "\\p{Nd}";
+      else if (e === "s") out += "\\s";
+      else if (/[\^$\\.*+?()[\]{}|/]/.test(e) || (e === "-" && inClass)) out += `\\${e}`;
+      else if (/[^A-Za-z0-9]/.test(e)) out += e;
+      else throw new Error(`unsupported escape \\${e}`);
+      continue;
+    }
+    if (c === "[" && !inClass) {
+      inClass = true;
+      if (/^\[\^?\]/.test(source.slice(i))) throw new Error("unsupported ] at the start of a set");
+    } else if (c === "]") inClass = false;
+    out += c;
+  }
+  return new RegExp(out, "uy");
+}
 /** extension -> comment syntax, from the `comment_syntax` table of limits.json (the only place it is stated). */
 export function buildCommentTable(limits) {
   const table = limits.comment_syntax;
@@ -1100,7 +1145,7 @@ export function buildCommentTable(limits) {
       throw new Error(`comment_syntax.${name.slice(0, 40)} is not an object`);
     for (const k of Object.keys(spec))
       if (![...SPEC_LISTS, ...SPEC_FLAGS, "block", "nested_block"].includes(k))
-        throw new Error(`comment_syntax.${name.slice(0, 40)} has an unknown key`);
+        throw new Error(`comment_syntax.${name.slice(0, 40)} has an unknown key ${k.slice(0, 40)}`);
     const norm = {};
     for (const k of SPEC_LISTS) {
       const v = spec[k] ?? [];
@@ -1132,7 +1177,13 @@ export function buildCommentTable(limits) {
       norm[k] = v;
     }
     norm.multiline_quotes = [...norm.multiline_quotes].sort((a, b) => b.length - a.length);
-    for (const e of norm.extensions) byExt.set(e.toLowerCase(), norm);
+    try {
+      norm.unsure_patterns = norm.unsure_patterns.map(pythonRegex);
+    } catch (e) {
+      throw new Error(`comment_syntax.${name.slice(0, 40)}.unsure_patterns: ${e.message}`);
+    }
+    for (const e of norm.extensions)
+      byExt.set(e.toLowerCase(), { ...norm, jsx: norm.jsx_extensions.includes(e) });
   }
   return byExt;
 }
@@ -1140,6 +1191,15 @@ export function buildCommentTable(limits) {
 const CHAR_LITERAL = /'(?:\\[^']+|[^'\\])'/uy;
 const RAW_OPEN = /b?r(#*)"/y; // r"..", r#".."#, and the byte forms br"..", br#".."#
 const HEREDOC = /<<(-?)[ \t]*(['"]?)([A-Za-z_][A-Za-z0-9_]*)\2/y;
+const JSX_TAG = /<[A-Za-z_$>]/y;
+// What Python's str.isspace() accepts: JavaScript's \s differs on a few control characters and the byte-order mark.
+const SPACE = new Set(
+  "\t\n\v\f\r\x1c\x1d\x1e\x1f \x85\xa0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000",
+);
+const isBlank = (line) => {
+  for (const c of line) if (!SPACE.has(c)) return false;
+  return true;
+};
 const REGEX_PRECEDERS = new Set("(,=:[!&|?{};+-*%<>~^");
 const REGEX_KEYWORDS = new Set([
   "return",
@@ -1186,8 +1246,9 @@ function regexEnd(line, i) {
  * 'blank', 'comment' or 'source' for every line of a file: a port of classify_text in the pull request policy, and a
  * test runs both on the same text. Blank is whitespace only; comment is a line with a comment and no code;
  * everything else is source (code with a trailing comment, a line inside a string, regex literal, heredoc or raw
- * string, any line of a language the table does not know). It fails conservative: a block comment still open at the
- * end of the file, or one opened after code on its line, makes the rest of the file source.
+ * string, any line of a language the table does not know). It fails conservative: a block comment or string still open
+ * at the end of the file, a block opened after code on its line, the first JSX tag and, where the table says so, a
+ * string that runs past its line or an unsure pattern all make the rest of the file source.
  */
 export function classifyText(text, spec) {
   const lines = text.split("\n").map((l) => l.replace(/\r+$/, ""));
@@ -1196,9 +1257,10 @@ export function classifyText(text, spec) {
   let state = null; // { block, opener, closer, depth, start } | { str, start, escapes } | { heredoc, dash, start }
   let tail = ""; // recent code characters, across lines, for the regex decision
   let uncertainFrom = null;
+  const templates = []; // open `${` interpolations: { depth of braces, line the template started on }
   for (let no = 0; no < lines.length; no++) {
     const line = lines[no];
-    if (!line.trim()) {
+    if (isBlank(line)) {
       kinds.push("blank");
       continue;
     }
@@ -1231,7 +1293,7 @@ export function classifyText(text, spec) {
       }
       if (state && state.str !== undefined) {
         // inside a string that spans lines
-        const { str, escapes } = state;
+        const { str, start, escapes } = state;
         hasCode = true;
         while (i < n) {
           if (escapes && line[i] === "\\") i += 2;
@@ -1239,10 +1301,16 @@ export function classifyText(text, spec) {
             i += str.length;
             state = null;
             break;
+          } else if (spec.template_interpolation && str === "`" && line.startsWith("${", i)) {
+            templates.push({ depth: 0, start });
+            i += 2;
+            state = null;
+            tail = "{";
+            break;
           } else i++;
         }
         if (state) i = n;
-        else if (!tail.endsWith('"')) tail += '"';
+        else if (!/["{]$/.test(tail)) tail += '"';
         continue;
       }
       if (state) {
@@ -1253,7 +1321,7 @@ export function classifyText(text, spec) {
         continue;
       }
       const ch = line[i];
-      if (/\s/.test(ch)) {
+      if (SPACE.has(ch)) {
         i++;
         continue;
       }
@@ -1268,6 +1336,23 @@ export function classifyText(text, spec) {
         state = { block: true, opener: pair[0], closer: pair[1], depth: 1, start: no };
         i += pair[0].length;
         continue;
+      }
+      if (
+        uncertainFrom === null &&
+        (spec.unsure_patterns.some((p) => at(p, line, i)) ||
+          (spec.jsx && regexAllowed(tail) && at(JSX_TAG, line, i)))
+      )
+        uncertainFrom = no;
+      if (templates.length && (ch === "{" || ch === "}")) {
+        const open = templates[templates.length - 1];
+        if (ch === "}" && open.depth === 0) {
+          hasCode = true;
+          state = { str: "`", start: templates.pop().start, escapes: true };
+          tail = "";
+          i++;
+          continue;
+        }
+        open.depth += ch === "{" ? 1 : -1;
       }
       if (spec.regex_literals && ch === "/" && regexAllowed(tail)) {
         const end = regexEnd(line, i);
@@ -1313,6 +1398,9 @@ export function classifyText(text, spec) {
       if (spec.quotes.includes(ch)) {
         i++;
         while (i < n && line[i] !== ch) i += line[i] === "\\" ? 2 : 1;
+        // A backslash at the end of the line: the string goes on.
+        if (i > n) state = { str: ch, start: no, escapes: true };
+        else if (i === n && spec.unsure_open_quotes && uncertainFrom === null) uncertainFrom = no;
         i++;
         tail += '"';
       } else if (spec.char_literal.includes(ch)) {
@@ -1332,8 +1420,10 @@ export function classifyText(text, spec) {
     }
     kinds.push(hasCode ? "source" : hasComment ? "comment" : "source");
   }
-  if (state)
-    uncertainFrom = uncertainFrom === null ? state.start : Math.min(uncertainFrom, state.start);
+  if (state || templates.length) {
+    const { start } = templates[0] ?? state;
+    uncertainFrom = uncertainFrom === null ? start : Math.min(uncertainFrom, start);
+  }
   if (uncertainFrom !== null)
     for (let k = uncertainFrom; k < kinds.length; k++)
       if (kinds[k] !== "blank") kinds[k] = "source";
@@ -1622,6 +1712,12 @@ const isUtf8 = (buf) => {
 /** A NUL byte near the start of bytes that are not UTF-8 text. */
 const isBinary = (buf) => buf.subarray(0, BINARY_SNIFF_BYTES).includes(0) && !isUtf8(buf);
 
+/** The extension as Python's os.path.splitext gives it: a name that only starts with dots has none. */
+export const extensionOf = (path) =>
+  (/\.[^.]*$/.exec(path.slice(path.lastIndexOf("/") + 1).replace(/^\.+/, "")) || [
+    "",
+  ])[0].toLowerCase();
+
 /** The size picture of the work in progress: the merge base against the working tree, plus untracked files. */
 export function measureSize(cwd, base, lim) {
   const top = repoTop(cwd);
@@ -1690,9 +1786,7 @@ export function measureSize(cwd, base, lim) {
   const generated = (p) => {
     if (!excluded(p, lim.markers)) return false;
     const buf = readHead(p) ?? readBase(p);
-    return (
-      buf !== null && GENERATED_MARKER.test(buf.subarray(0, BINARY_SNIFF_BYTES).toString("utf8"))
-    );
+    return buf !== null && saysGenerated(buf);
   };
   load(
     rows
@@ -1706,7 +1800,11 @@ export function measureSize(cwd, base, lim) {
       .filter((row) => row.dash && !isCode(row.path) && !isExcluded(row.path))
       .map((row) => row.old),
   );
-  const whole = rows.some((row) => row.dash) ? allHunks(top, mb, false) : null;
+  let every = null; // the diff with whitespace changes in it, read only when a file needs it
+  const linesFound = (row) => {
+    every ??= allHunks(top, mb, false);
+    return (every.get(row.path) || []).reduce((s, h) => s + h[1] + h[3], 0);
+  };
   const kept = [],
     binary = new Set();
   for (const row of rows) {
@@ -1720,7 +1818,7 @@ export function measureSize(cwd, base, lim) {
       if (sides.some((b) => b && isBinary(b))) {
         row.n = 0;
         binary.add(row.path);
-      } else row.n = (whole.get(row.path) || []).reduce((s, h) => s + h[1] + h[3], 0);
+      } else row.n = linesFound(row);
     } else if (row.binary) {
       row.n = 0;
       binary.add(row.path);
@@ -1739,14 +1837,17 @@ export function measureSize(cwd, base, lim) {
       .map((row) => row.old),
   );
   for (const row of judged) {
-    const ext = (/\.[^./]*$/.exec(row.path) || [""])[0].toLowerCase();
-    const spec = lim.table.get(ext) || null;
+    const spec = lim.table.get(extensionOf(row.path)) || null;
     let added, removed;
     if (row.fresh) {
       added = Array.from({ length: row.n }, (_, i) => i + 1);
       removed = [];
     } else {
       const found = spaced.get(row.path) || [];
+      if (!found.length && linesFound(row) !== row.n) {
+        counts.source += row.n; // not merely whitespace: its lines were not found
+        continue;
+      }
       added = found.flatMap(([, , c, d]) => Array.from({ length: d }, (_, i) => c + i));
       removed = found.flatMap(([a, b]) => Array.from({ length: b }, (_, i) => a + i));
     }

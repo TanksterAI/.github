@@ -12,8 +12,15 @@
   "coverage_floor": null,
   "waive_labels": {
     "size": "size/override",
-    "tests-with-change": "no-test-needed"
+    "tests-with-change": "no-test-needed",
+    "branch-age": "branch-age/override"
   },
+  "release_routes": [
+    {
+      "head": "develop",
+      "base": "main"
+    }
+  ],
   "waive_body_prefix": "no-test-needed:",
   "waiver_reason_prefix": "waiver-reason:",
   "min_waiver_reason_chars": 10,
@@ -31,11 +38,7 @@
     "why",
     "wip"
   ],
-  "exempt_authors": [
-    "renovate[bot]",
-    "dependabot[bot]",
-    "tankster-standards-sync[bot]"
-  ],
+  "exempt_authors": ["renovate[bot]", "dependabot[bot]", "tankster-standards-sync[bot]"],
   "exclude": {
     "lockfiles": [
       "package-lock.json",
@@ -51,28 +54,23 @@
       "go.sum",
       "Gemfile.lock",
       "composer.lock",
-      "*.lock"
+      "deno.lock",
+      "flake.lock"
     ],
     "generated": [
       "/dist/",
       "/build/",
-      "coverage/",
+      "/coverage/",
       ".next/",
       ".astro/",
       "__snapshots__/",
-      "*.min.js",
-      "*.min.css",
       "*.map",
       "*.snap",
       "*.pb.go",
       "*_pb2.py",
       "worker-configuration.d.ts"
     ],
-    "vendored": [
-      "vendor/",
-      "node_modules/",
-      "third_party/"
-    ]
+    "vendored": ["/vendor/", "/e2e/vendor/", "node_modules/", "/third_party/"]
   },
   "non_source": {
     "tests": [
@@ -101,24 +99,9 @@
       "*.fixture.*",
       "*.fixtures.*"
     ],
-    "snapshots": [
-      "__snapshots__/",
-      "*.snap",
-      "*.snapshot"
-    ],
-    "docs": [
-      "docs/",
-      "*.md",
-      "*.mdx",
-      "*.rst",
-      "*.txt",
-      "*.adoc"
-    ],
-    "generated": [
-      "*.pb.go",
-      "*_pb2.py",
-      "worker-configuration.d.ts"
-    ],
+    "snapshots": ["__snapshots__/", "*.snap", "*.snapshot"],
+    "docs": ["docs/", "*.md", "*.mdx", "*.rst", "*.txt", "*.adoc"],
+    "generated": ["*.pb.go", "*_pb2.py", "worker-configuration.d.ts"],
     "lockfiles": [
       "package-lock.json",
       "npm-shrinkwrap.json",
@@ -133,26 +116,18 @@
       "go.sum",
       "Gemfile.lock",
       "composer.lock",
-      "*.lock"
+      "deno.lock",
+      "flake.lock"
     ]
   },
-  "non_source_code_groups": [
-    "snapshots",
-    "generated",
-    "lockfiles"
-  ],
-  "generated_by_marker": [
-    "*.generated.*",
-    "*.gen.*"
-  ],
-  "tests_exempt": [
-    "*.d.ts",
-    "*.config.*",
-    "*.config"
-  ],
+  "non_source_code_groups": ["snapshots", "generated", "lockfiles"],
+  "generated_by_marker": ["*.generated.*", "*.gen.*"],
+  "tests_exempt": ["*.d.ts", "*.config.*", "*.config", "*.min.js"],
   "source_extensions": [
     ".ts",
     ".tsx",
+    ".mts",
+    ".cts",
     ".js",
     ".jsx",
     ".mjs",
@@ -165,6 +140,7 @@
     ".go",
     ".java",
     ".kt",
+    ".kts",
     ".rb",
     ".php"
   ],
@@ -172,287 +148,111 @@
   "comment_syntax": {
     "_comment": "Per language: the extensions it covers, line comment prefixes (line), block comment [open, close] pairs (block; nested_block if they nest), string delimiters that end at the end of the line (quotes), string delimiters that may span lines (multiline_quotes), character literal delimiters that are not strings when they do not close (char_literal), and line starts that count as source on the first line of a file (source_first_line, for a shebang). A language not listed has no comments: every non-blank line counts as source. Python docstrings are strings and count as source.",
     "typescript_javascript": {
-      "extensions": [
-        ".ts",
-        ".tsx",
-        ".mts",
-        ".cts",
-        ".js",
-        ".jsx",
-        ".mjs",
-        ".cjs"
-      ],
-      "line": [
-        "//"
-      ],
-      "block": [
-        [
-          "/*",
-          "*/"
-        ]
-      ],
-      "quotes": [
-        "\"",
-        "'"
-      ],
-      "multiline_quotes": [
-        "`"
-      ],
-      "regex_literals": true
+      "extensions": [".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs"],
+      "line": ["//"],
+      "block": [["/*", "*/"]],
+      "quotes": ["\"", "'"],
+      "multiline_quotes": ["`"],
+      "regex_literals": true,
+      "template_interpolation": true,
+      "jsx_extensions": [".tsx", ".js", ".jsx", ".mjs", ".cjs"]
     },
     "python": {
-      "extensions": [
-        ".py"
-      ],
-      "line": [
-        "#"
-      ],
-      "quotes": [
-        "\"",
-        "'"
-      ],
-      "multiline_quotes": [
-        "\"\"\"",
-        "'''"
-      ],
-      "source_first_line": [
-        "#!"
-      ]
+      "extensions": [".py"],
+      "line": ["#"],
+      "quotes": ["\"", "'"],
+      "multiline_quotes": ["\"\"\"", "'''"],
+      "source_first_line": ["#!"]
     },
     "rust": {
-      "extensions": [
-        ".rs"
-      ],
-      "line": [
-        "//"
-      ],
-      "block": [
-        [
-          "/*",
-          "*/"
-        ]
-      ],
+      "extensions": [".rs"],
+      "line": ["//"],
+      "block": [["/*", "*/"]],
       "nested_block": true,
-      "quotes": [
-        "\""
-      ],
-      "char_literal": [
-        "'"
-      ],
-      "multiline_quotes": [
-        "\""
-      ],
+      "quotes": ["\""],
+      "char_literal": ["'"],
+      "multiline_quotes": ["\""],
       "raw_strings": true
     },
     "go": {
-      "extensions": [
-        ".go"
-      ],
-      "line": [
-        "//"
-      ],
-      "block": [
-        [
-          "/*",
-          "*/"
-        ]
-      ],
-      "quotes": [
-        "\""
-      ],
-      "multiline_quotes": [
-        "`"
-      ],
-      "char_literal": [
-        "'"
-      ]
+      "extensions": [".go"],
+      "line": ["//"],
+      "block": [["/*", "*/"]],
+      "quotes": ["\""],
+      "multiline_quotes": ["`"],
+      "char_literal": ["'"]
     },
     "java": {
-      "extensions": [
-        ".java"
-      ],
-      "line": [
-        "//"
-      ],
-      "block": [
-        [
-          "/*",
-          "*/"
-        ]
-      ],
-      "quotes": [
-        "\"",
-        "'"
-      ],
-      "multiline_quotes": [
-        "\"\"\""
-      ]
+      "extensions": [".java"],
+      "line": ["//"],
+      "block": [["/*", "*/"]],
+      "quotes": ["\"", "'"],
+      "multiline_quotes": ["\"\"\""]
     },
     "kotlin": {
-      "extensions": [
-        ".kt",
-        ".kts"
-      ],
-      "line": [
-        "//"
-      ],
-      "block": [
-        [
-          "/*",
-          "*/"
-        ]
-      ],
+      "extensions": [".kt", ".kts"],
+      "line": ["//"],
+      "block": [["/*", "*/"]],
       "nested_block": true,
-      "quotes": [
-        "\"",
-        "'"
-      ],
-      "multiline_quotes": [
-        "\"\"\""
-      ]
+      "quotes": ["\"", "'"],
+      "multiline_quotes": ["\"\"\""]
     },
     "php": {
-      "extensions": [
-        ".php"
-      ],
-      "line": [
-        "//"
-      ],
-      "block": [
-        [
-          "/*",
-          "*/"
-        ]
-      ],
-      "quotes": [
-        "\"",
-        "'"
-      ]
+      "extensions": [".php"],
+      "line": ["//"],
+      "block": [["/*", "*/"]],
+      "quotes": ["\"", "'"],
+      "unsure_open_quotes": true,
+      "unsure_patterns": ["<<<", "\\?>"]
     },
     "ruby": {
-      "extensions": [
-        ".rb"
-      ],
-      "line": [
-        "#"
-      ],
-      "quotes": [
-        "\"",
-        "'"
-      ],
-      "source_first_line": [
-        "#!"
-      ]
+      "extensions": [".rb"],
+      "line": ["#"],
+      "quotes": ["\"", "'"],
+      "source_first_line": ["#!"],
+      "unsure_open_quotes": true,
+      "unsure_patterns": ["<<[~-]?[\"'`]?[A-Za-z_]", "%[qQwWiIrsx]?[^\\w\\s=]"]
     },
     "shell": {
-      "extensions": [
-        ".sh",
-        ".bash",
-        ".zsh"
-      ],
-      "line": [
-        "#"
-      ],
-      "multiline_quotes": [
-        "\"",
-        "'"
-      ],
-      "source_first_line": [
-        "#!"
-      ],
+      "extensions": [".sh", ".bash", ".zsh"],
+      "line": ["#"],
+      "multiline_quotes": ["\"", "'"],
+      "source_first_line": ["#!"],
       "heredoc": true
     },
     "yaml": {
-      "extensions": [
-        ".yml",
-        ".yaml"
-      ],
-      "line": [
-        "#"
-      ],
-      "quotes": [
-        "\"",
-        "'"
-      ]
+      "extensions": [".yml", ".yaml"],
+      "line": ["#"],
+      "quotes": ["\"", "'"]
     },
     "toml": {
-      "extensions": [
-        ".toml"
-      ],
-      "line": [
-        "#"
-      ],
-      "quotes": [
-        "\"",
-        "'"
-      ],
-      "multiline_quotes": [
-        "\"\"\"",
-        "'''"
-      ]
+      "extensions": [".toml"],
+      "line": ["#"],
+      "quotes": ["\"", "'"],
+      "multiline_quotes": ["\"\"\"", "'''"]
     },
     "sql": {
-      "extensions": [
-        ".sql"
-      ],
-      "line": [
-        "--"
-      ],
-      "block": [
-        [
-          "/*",
-          "*/"
-        ]
-      ],
-      "quotes": [
-        "\"",
-        "'"
-      ]
+      "extensions": [".sql"],
+      "line": ["--"],
+      "block": [["/*", "*/"]],
+      "quotes": ["\"", "'"],
+      "unsure_open_quotes": true,
+      "unsure_patterns": ["\\$\\w*\\$"]
     },
     "css": {
-      "extensions": [
-        ".css"
-      ],
-      "block": [
-        [
-          "/*",
-          "*/"
-        ]
-      ],
-      "quotes": [
-        "\"",
-        "'"
-      ]
+      "extensions": [".css"],
+      "block": [["/*", "*/"]],
+      "quotes": ["\"", "'"]
     },
     "scss": {
-      "extensions": [
-        ".scss"
-      ],
-      "line": [
-        "//"
-      ],
-      "block": [
-        [
-          "/*",
-          "*/"
-        ]
-      ],
-      "quotes": [
-        "\"",
-        "'"
-      ]
+      "extensions": [".scss"],
+      "line": ["//"],
+      "block": [["/*", "*/"]],
+      "quotes": ["\"", "'"]
     },
     "html": {
-      "extensions": [
-        ".html",
-        ".htm"
-      ],
-      "block": [
-        [
-          "<!--",
-          "-->"
-        ]
-      ]
+      "extensions": [".html", ".htm"],
+      "block": [["<!--", "-->"]]
     }
   }
 }
