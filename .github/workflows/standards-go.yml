@@ -40,6 +40,12 @@ jobs:
           go-version: ${{ steps.go-version.outputs.version }}
           cache: false
 
+      - name: Install the pinned ast-grep
+        run: |
+          v=$(python3 -c "import tomllib; print(tomllib.load(open('standards/go/versions.toml','rb'))['cross-language']['ast-grep'])")
+          python3 -m pip install --quiet "ast-grep-cli==$v"
+          echo "AST_GREP=$(command -v ast-grep)" >> "$GITHUB_ENV"
+
       - name: Run the lint-rule proofs
         env:
           REQUIRE_ALL: "1"
