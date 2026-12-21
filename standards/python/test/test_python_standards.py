@@ -854,7 +854,7 @@ class MutmutDiffUnit(unittest.TestCase):
         return {
             str(p): p.read_bytes()
             for p in Path().rglob("*")
-            if p.is_file() and ".git" not in p.parts
+            if p.is_file() and not {".git", "__pycache__"} & set(p.parts)
         }
 
     def _refused(self, *files: str) -> str:
