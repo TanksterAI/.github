@@ -17,4 +17,4 @@ rule:
       not:
         regex: '\(\s*0\s*\)$'
     - kind: import_from_statement
-      regex: '^from\s+(?:time|asyncio|anyio|trio)\s+import\b[\s\S]*\bsleep\b'
+      regex: '^from\s+(?:time|asyncio|anyio|trio)\s+import[\s\S]*\bsleep\b'

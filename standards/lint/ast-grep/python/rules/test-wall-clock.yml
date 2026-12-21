@@ -15,4 +15,4 @@ rule:
     - kind: call
       regex: '^(?:\w+\.)?(?:datetime|date)\.(?:now|today|utcnow)\('
     - kind: import_from_statement
-      regex: '^from\s+time\s+import\b[\s\S]*\b(?:time|monotonic|perf_counter)(?:_ns)?\b'
+      regex: '^from\s+time\s+import[\s\S]*\b(?:time|monotonic|perf_counter)(?:_ns)?\b'

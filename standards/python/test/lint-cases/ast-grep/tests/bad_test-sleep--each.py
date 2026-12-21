@@ -15,4 +15,5 @@ async def test_wait() -> None:
     await trio.sleep(1)
     await asyncio.sleep(0.1)
     time.sleep(0.1)
+    await asyncio.sleep(float(0) + 1)
     assert gather

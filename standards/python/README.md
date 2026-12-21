@@ -62,7 +62,9 @@ Every pin, with the date it was checked against PyPI, is in `versions.toml`.
    later change can only lower it.
 7. **Run the baseline once and fix what it finds**, in this order: `format-check`,
    `lint`, `typecheck`, `test`, `coverage`, `imports`, `deadcode`, `ast`, `ratchet`. See
-   `commands.md`.
+   `commands.md`. If `mutation` later exits 2 because the managed block holds another key,
+   uv has put its dependency group inside the markers: `versions.toml` says how that
+   happens and how to fix it.
 8. **Set the coverage floor to today's number**, not the 80 in the fragment, if the
    repo is below it. The floor only goes up.
 
@@ -135,6 +137,25 @@ explained in `mutmut-diff.py` and the commands file.
   which `tests/conftest.py` registers before any test module is collected.
 - Code outside functions is not mutated by mutmut 3. That is a mutmut limit, not a
   gap in this setup.
+
+## Known limits of the ast-grep rules
+
+The rules read one file's syntax, not its types or its imports, so these get past them.
+Review still has to catch them.
+
+- **Aliases.** `import time as t`, `import datetime as d`, `import uuid as u`,
+  `from contextlib import suppress as quiet`, and a name bound in the file, such as
+  `m = pytest.mark`. (Aliasing `pytest`, `unittest`, `random` or `mark` in an import is
+  refused.)
+- **Skips by another road.** `__test__ = False`, `collect_ignore`, `pytest.exit`,
+  `@unittest.case.skip` and `from _pytest.outcomes import skip`.
+- **Randomness.** NumPy's global generator and an unseeded `default_rng()`, `secrets`,
+  `os.urandom`, and an explicit `None` seed: `random.Random(None)`, `random.seed(None)`.
+- **Clocks.** `time.localtime()` and the other `time` calls that read the clock without
+  naming it.
+- **Casts.** The keyword form, `cast(typ=Any, val=x)`.
+- **Assertions that prove nothing.** `assert 1 == 1`, or an assertion no path reaches. Only
+  `assert True` is refused.
 
 ## Not included on purpose
 

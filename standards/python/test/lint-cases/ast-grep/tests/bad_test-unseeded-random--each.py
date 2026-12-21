@@ -16,3 +16,4 @@ def test_ids() -> None:
     assert Random()
     assert random.SystemRandom()
     assert pick()
+    random.seeded()

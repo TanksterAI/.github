@@ -15,3 +15,7 @@ class TestThing:
 def test_a_name_that_only_ends_like_a_check() -> None:
     log.fail("x")
     reraises("x")
+
+
+def test_a_check_named_only_in_a_string() -> None:
+    log.info("assert_same(1, 1)")

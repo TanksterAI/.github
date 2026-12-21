@@ -1,6 +1,9 @@
 # ruff: noqa: F401, B018  # reason: a re-export module
 # The word noqa in a sentence is not a marker, and neither is type: ignore.
 # This checks that every pragma: no cover has a reason, and it is no nosecond clock.
+# type: ignored fields are listed below, and so are the noqasar ones.
+# nosecond of delay is allowed.
+# noqasar is no word at all.
 import os  # NoQA: F401  # reason: imported for its side effect
 
 # ruff: disable[E501]  # reason: a table of long lines

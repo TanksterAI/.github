@@ -22,3 +22,6 @@ if x:  # PRAGMA: NO COVER
 if y:  # pragma no cover
     pass
 #: ast-grep-ignore: some-rule
+import j  # noqa  # type: ignore[import-not-found]  # reason: only the second is named
+#: 1 ast-grep-ignore: some-rule
+# _ ast-grep-ignore: some-rule, other-rule

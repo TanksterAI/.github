@@ -13,8 +13,8 @@ rule:
     - kind: attribute
       regex: '^(?:pytest|unittest|(?:pytest\.)?mark)\.(?:skip|skipif|skipIf|skipUnless|xfail|importorskip|expectedFailure|SkipTest)$'
     - kind: attribute
-      regex: '^\w+\.skipTest$'
+      regex: '\.skipTest$'
     - kind: import_from_statement
-      regex: '^from\s+(?:pytest|unittest)(?:\.\w+)*\s+import\b[\s\S]*\b(?:skip|skipIf|skipUnless|xfail|importorskip|expectedFailure|SkipTest|mark\s+as)\b'
+      regex: '^from\s+(?:pytest|unittest)(?:\.\w+)*\s+import[\s\S]*\b(?:skip|skipIf|skipUnless|xfail|importorskip|expectedFailure|SkipTest|mark\s+as)\b'
     - kind: import_statement
-      regex: '\b(?:pytest|unittest)\s+as\b'
+      regex: '(?:import|,)\s*(?:pytest|unittest)\s+as\s'

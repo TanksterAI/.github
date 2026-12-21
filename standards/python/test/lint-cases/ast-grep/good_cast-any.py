@@ -5,7 +5,13 @@ class AnyWidget:
     """A name that only starts like Any."""
 
 
-a = cast("int", 1)
-b = cast(int, 2)
-c = cast("dict[str, Any]", {})
-d: list[Any] = [cast("AnyWidget", "x")]
+def forecast(kind: object, days: int) -> tuple[object, int]:
+    return kind, days
+
+
+def widen(value: object) -> list[Any]:
+    a = cast("int", value)
+    b = cast(int | None, value)
+    c = cast("dict[str, Any]", value)
+    d = cast("AnyWidget", value)
+    return [a, b, c, d, forecast(Any, 1)]

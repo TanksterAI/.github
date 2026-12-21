@@ -2189,10 +2189,16 @@ class CommandsContract(unittest.TestCase):
             f"{line}  # {ignore}\n": False,
             f"{line}  #\u00a0{ignore}\n": False,
             f"{line}  #: {ignore}\n": False,
+            f"{line}  # 1 {ignore}\n": False,
+            f"# 2026 {ignore}\n\n{line}\n": False,
+            f"{line}  # _{ignore}\n": False,
+            f"{line}  # \u0663 {ignore}\n": False,
+            f"{line}  # 1 {ignore}: nested-ternary\n": False,
             f"{line}  # {ignore}  # reason: none given\n": False,
             f"{line}  # {ignore}: nested-ternary, ignore-needs-reason  # reason: x\n": False,
             f"{line}  # {ignore}: nested-ternary # reason: b, ignore-needs-reason\n": False,
             f"{line}  # {ignore}: nested-ternary  # reason: a fixture\n": True,
+            f"{line}  # {ignore}: nested-ternary, cast-any  # reason: a fixture\n": True,
         }
         try:
             for suffix in (".py", ".pyi", ".py3", ".bzl"):

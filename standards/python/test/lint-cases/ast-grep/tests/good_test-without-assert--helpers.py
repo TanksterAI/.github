@@ -9,8 +9,10 @@ def assert_same(left: object, right: object) -> None:
 
 
 class Shape:
+    sides = 4
+
     def _assert_square(self) -> None:
-        assert self
+        assert self.sides == 4
 
 
 def test_mock() -> None:

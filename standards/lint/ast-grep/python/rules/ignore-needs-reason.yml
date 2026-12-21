@@ -12,6 +12,6 @@ note: >-
   mypy-inline-config.
 rule:
   kind: comment
-  regex: '#\s*(?:(?:(?:ruff|flake8):\s*)?(?i:noqa)\b|(?:type|pyright|ty):\s*ignore\b|nosec\b|(?i:pragma):?\s*(?i:no\s*cover)|ruff:\s*(?:ignore|disable|file-ignore)\b)|#\W*ast-grep-ignore|pylint:\s*(?:disable|skip-file)'
+  regex: '#\s*(?:(?:(?:ruff|flake8):\s*)?(?i:noqa)\b|(?:type|pyright|ty):\s*ignore\b|nosec\b|(?i:pragma):?\s*(?i:no\s*cover)|ruff:\s*(?:ignore|disable|file-ignore))|#\P{Alphabetic}*ast-grep-ignore|pylint:\s*(?:disable|skip-file)'
   not:
-    regex: '^#\s*(?:(?:(?:type|pyright|ty):\s*ignore\[[^\]]+\]|(?:(?:ruff|flake8):\s*)?(?i:noqa):\s*[A-Z]+[0-9]+(?:[\s,]+[A-Z]+[0-9]+)*|ruff:\s*(?:ignore|disable|file-ignore)\[[^\]]+\]|nosec:?\s+B[0-9]+(?:[\s,]+B[0-9]+)*|pylint:\s*disable(?:-next)?=[\w-]+(?:\s*,\s*[\w-]+)*|(?i:pragma):?\s*(?i:no\s*cover)|ast-grep-ignore:\s*[\w-]+)\s+#\s*)+reason:\s*\S'
+    regex: '^#\s*(?:(?:(?:type|pyright|ty):\s*ignore\[[^\]]+\]|(?:(?:ruff|flake8):\s*)?(?i:noqa):\s*[A-Z]+[0-9]+(?:[\s,]+[A-Z]+[0-9]+)*|ruff:\s*(?:ignore|disable|file-ignore)\[[^\]]+\]|nosec:?\s+B[0-9]+(?:[\s,]+B[0-9]+)*|pylint:\s*disable(?:-next)?=[\w-]+(?:\s*,\s*[\w-]+)*|(?i:pragma):?\s*(?i:no\s*cover)|ast-grep-ignore:\s*[\w-]+(?:\s*,\s*[\w-]+)*)\s+#\s*)+reason:\s*\S'

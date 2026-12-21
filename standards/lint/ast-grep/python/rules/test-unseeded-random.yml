@@ -18,12 +18,12 @@ rule:
     - pattern: Random()
     - pattern: random.seed()
     - kind: import_from_statement
-      regex: '^from\s+random\s+import\b'
+      regex: '^from\s+random\s+import'
       not:
-        regex: '\bimport\s+\(?\s*Random\s*,?\s*\)?$'
+        regex: 'import\s+\(?\s*Random\s*,?\s*\)?$'
     - kind: import_statement
-      regex: '(?:\bimport|,)\s*random\s+as\b'
+      regex: '(?:import|,)\s*random\s+as\s'
     - kind: attribute
       regex: '^uuid\.uuid[1467]$'
     - kind: import_from_statement
-      regex: '^from\s+uuid\s+import\b[\s\S]*\buuid[1467]\b'
+      regex: '^from\s+uuid\s+import[\s\S]*\buuid[1467]\b'

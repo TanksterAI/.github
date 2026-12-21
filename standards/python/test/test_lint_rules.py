@@ -349,7 +349,7 @@ class AstGrepRules(unittest.TestCase):
         expected = {
             "bad_comment-ticket-id--each.py": 9,
             "bad_comment-banner--each.py": 2,
-            "bad_ignore-needs-reason--each.py": 22,
+            "bad_ignore-needs-reason--each.py": 25,
             "bad_except-swallowed--each.py": 7,
             "bad_cast-any--each.py": 7,
             "bad_mypy-inline-config--each.py": 4,
@@ -357,10 +357,10 @@ class AstGrepRules(unittest.TestCase):
             "bad_suppress-blind--each.py": 5,
             "tests/bad_hypothesis-settings-in-profiles--each.py": 2,
             "tests/bad_pytest-skip-banned--each.py": 23,
-            "tests/bad_test-sleep--each.py": 8,
-            "tests/bad_test-unseeded-random--each.py": 12,
+            "tests/bad_test-sleep--each.py": 9,
+            "tests/bad_test-unseeded-random--each.py": 13,
             "tests/bad_test-wall-clock--each.py": 11,
-            "tests/bad_test-without-assert--each.py": 4,
+            "tests/bad_test-without-assert--each.py": 5,
         }
         shipped = {self.rel(p) for p in case_files("ast-grep")[0] if p.stem.endswith("--each")}
         self.assertEqual(shipped, set(expected))
@@ -410,24 +410,25 @@ class AstGrepRules(unittest.TestCase):
         ]
         self.assertEqual(found, [])
 
-    def test_mypy_accepts_the_good_type_ignores_and_an_override(self) -> None:
+    def test_every_good_sample_passes_strict_mypy_and_an_override_works(self) -> None:
         d = TMP / "mypy-good"
-        d.mkdir(exist_ok=True)
+        shutil.rmtree(d, ignore_errors=True)
+        d.mkdir()
         write_pyproject(d / "pyproject.toml")
         with (d / "pyproject.toml").open("a", encoding="utf-8") as handle:
             handle.write(
                 "\n# reason: generated\n[[tool.mypy.overrides]]\n"
                 'module = "generated"\nignore_errors = true\n'
             )
-        names = ["good_ignore-needs-reason.py", "good_mypy-inline-config.py"]
-        for name in names:
-            shutil.copy(CASES / "ast-grep" / name, d / name.replace("-", "_"))
+        names = ["generated.py"]
         (d / "generated.py").write_text('x: int = "a"\n', encoding="utf-8")
+        for path in case_files("ast-grep")[1]:
+            names.append(path.name.replace("-", "_"))
+            shutil.copy(path, d / names[-1])
         argv = [tool("mypy"), "--cache-dir=/dev/null"]
-        for name in [*(n.replace("-", "_") for n in names), "generated.py"]:
-            with self.subTest(file=name):
-                r = sh([*argv, name], d)
-                self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        r = sh([*argv, *names], d)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn(f"{len(names)} source files", r.stdout)
         shutil.copy(CASES / "ast-grep" / "bad_mypy-inline-config.py", d / "inline.py")
         r = sh([*argv, "inline.py"], d)
         self.assertIn("Unrecognized option", r.stdout, "mypy now takes a reason: lift the ban")
