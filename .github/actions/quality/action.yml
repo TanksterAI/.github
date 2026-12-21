@@ -17,7 +17,9 @@ inputs:
     description: Which lane to run. Unknown values mean the default, which is the no-op.
     default: off
   mode:
-    description: Which set of steps to run; see the script's --help.
+    description: >-
+      Which set of steps to run; see the script's --help. "fast" looks at staged
+      files, which a CI checkout has none of, so the enforce lane fails it.
     default: all
   mutation:
     description: Also run the diff-scoped mutation step ("true" or "false").

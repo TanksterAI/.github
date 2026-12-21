@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { makeRepo, makeTools, run, git, write, TS_PKG } from './helpers.mjs';
+import { makeRepo, makeTools, run, git, write, TS_PKG, TS_FULL } from './helpers.mjs';
 
 const check = await import(join(dirname(fileURLToPath(import.meta.url)), '..', 'check.mjs'));
 const ALL = ['npm', 'python3', 'python'];
@@ -64,11 +64,39 @@ test('lint_scope may go from diff to all, never back', () => {
   assert.equal(run(dir, ['--base', 'main'], { bin: makeTools(ALL).bin }).code, 1);
 });
 
-test('base without a quality.json: nothing to ratchet against', () => {
-  const dir = makeRepo({ 'package.json': TS_PKG });
+// ---- a base without a quality.json: the first one is held to the built-in defaults
+
+function adoption(head, pkg = TS_FULL) {
+  const dir = makeRepo({ 'package.json': pkg });
   git(dir, 'checkout', '-q', '-b', 'topic');
-  write(dir, '.github/quality.json', JSON.stringify(q({ floors: { coverage_lines: 10 } }))); commit(dir);
-  assert.equal(run(dir, ['--base', 'main'], { bin: makeTools(ALL).bin }).code, 0);
+  write(dir, '.github/quality.json', JSON.stringify(head)); commit(dir);
+  return dir;
+}
+
+test('a first quality.json that loosens nothing is accepted, enforced or not', () => {
+  for (const head of [q({}), q({ floors: { coverage_lines: 10 } }), q({ advisory: ['mutation'], skip: [], lint_scope: 'all' }), q({ strict_missing: true, advisory: [] }), q({ lint_profile: 'repo', lint_scope: 'all', trunk: true })]) {
+    for (const args of [[], ['--enforce']]) {
+      const r = run(adoption(head), ['--base', 'main', ...args], { bin: makeTools(ALL).bin });
+      assert.equal(r.code, 0, JSON.stringify(head) + r.all);
+      assert.match(r.out, /note: no \.github\/quality\.json at the base commit: this one is held to the built-in defaults/);
+      assert.doesNotMatch(r.all, /NOT VERIFIED/);
+    }
+  }
+});
+
+test('a first quality.json cannot skip or soften a step, narrow the lint, or (enforced) turn strict_missing off', () => {
+  for (const [head, want] of [[q({ skip: [...check.STEPS] }), /ratchet: skip gained "test"/], [q({ advisory: ['test'] }), /ratchet: advisory gained "test"/], [q({ lint_scope: 'diff' }), /lint_scope went from "all"/]]) {
+    for (const args of [[], ['--enforce']]) {
+      const t = makeTools(ALL);
+      const r = run(adoption(head), ['--base', 'main', ...args], { bin: t.bin });
+      assert.equal(r.code, 1, JSON.stringify(head) + r.all);
+      assert.match(r.out, want);
+      assert.ok(t.calls().some((c) => c.includes('test:coverage')), 'the suite still runs');
+    }
+  }
+  const off = adoption(q({ strict_missing: false }));
+  assert.equal(run(off, ['--base', 'main'], { bin: makeTools(ALL).bin }).code, 0, 'false is the default outside --enforce');
+  assert.match(run(off, ['--base', 'main', '--enforce'], { bin: makeTools(ALL).bin }).out, /strict_missing was turned off/);
 });
 
 test('base taken from GITHUB_BASE_REF when --base is absent', () => {
@@ -143,18 +171,11 @@ test('a base quality.json that is not JSON is the same: loud, exit 2 when enforc
 
 test('a verifiable ratchet under --enforce does not exit 2', () => {
   const dir = repoWithBase(q({ floors: { coverage_lines: 70 } }));
+  write(dir, 'package.json', TS_FULL);
   write(dir, '.github/quality.json', JSON.stringify(q({ floors: { coverage_lines: 80 } }))); commit(dir);
   const r = run(dir, ['--enforce', '--base', 'main'], { bin: makeTools(ALL).bin });
   assert.equal(r.code, 0, r.all);
   assert.doesNotMatch(r.all, /NOT VERIFIED/);
-});
-
-test('a base without any quality.json is a note, not an unverified ratchet', () => {
-  const dir = makeRepo({ 'package.json': TS_PKG });
-  git(dir, 'checkout', '-q', '-b', 'topic');
-  write(dir, '.github/quality.json', JSON.stringify(q({}))); commit(dir);
-  const r = run(dir, ['--enforce', '--base', 'main'], { bin: makeTools(ALL).bin });
-  assert.equal(r.code, 0, r.all);
 });
 
 // ---- false positive: base says advisory [] and head omits the key

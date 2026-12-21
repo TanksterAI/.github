@@ -4,9 +4,8 @@ import { readFileSync, existsSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { makeRepo, makeTools, TS_PKG } from './helpers.mjs';
+import { writeFileSync } from 'node:fs';
+import { makeRepo, makeTools, tempDir, TS_PKG, TS_FULL } from './helpers.mjs';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..', '..', '..');
 const ACTION = join(ROOT, '.github/actions/quality/action.yml');
@@ -79,7 +78,7 @@ test('action: the usage rules are written where a caller reads them: pull_reques
 // second runs only when its `if:` (lane is advisory or enforce) holds.
 function runAction(lane, dir, t, extra = {}) {
   const [s1, s2] = steps();
-  const outFile = join(mkdtempSync(join(tmpdir(), 'gho-')), 'out');
+  const outFile = join(tempDir('gho-'), 'out');
   writeFileSync(outFile, '');
   const path = `${t.bin}:/usr/bin:/bin:${dirname(process.execPath)}`;
   const first = runStep(s1, { INPUT_LANE: lane, GITHUB_OUTPUT: outFile, PATH: path }, dir);
@@ -112,7 +111,7 @@ test('action: lane=enforce (any case) runs check.mjs and fails the step when a c
 });
 
 test('action: lane=enforce passes when everything passes', () => {
-  const dir = makeRepo({ 'package.json': TS_PKG });
+  const dir = makeRepo({ 'package.json': TS_FULL });
   const r = runAction('enforce', dir, makeTools(['npm']));
   assert.equal(r.second.status, 0, r.second.stdout + r.second.stderr);
 });

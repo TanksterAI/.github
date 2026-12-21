@@ -1,11 +1,10 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, mkdirSync, writeFileSync, chmodSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { mkdirSync, writeFileSync, chmodSync } from 'node:fs';
 import { join } from 'node:path';
 import { dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { makeRepo, makeTools, run, git, write, installCheck, TS_PKG } from './helpers.mjs';
+import { makeRepo, makeTools, run, git, write, installCheck, tempDir, TS_PKG } from './helpers.mjs';
 
 const check = await import(join(dirname(fileURLToPath(import.meta.url)), '..', 'check.mjs'));
 const ALL = ['npm', 'python3', 'python', 'cargo'];
@@ -54,7 +53,7 @@ test('--preflight runs no repo command', () => {
 });
 
 test('--preflight outside a git repo does not crash', () => {
-  const dir = mkdtempSync(join(tmpdir(), 'nogit-'));
+  const dir = tempDir('nogit-');
   const r = run(dir, ['--preflight'], { bin: makeTools([]).bin });
   assert.equal(r.code, 0, r.all);
   assert.match(r.out, /not a git repository/);

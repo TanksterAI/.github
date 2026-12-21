@@ -4,10 +4,8 @@ import { readFileSync, existsSync, readdirSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync } from 'node:fs';
 import * as helpers from './helpers.mjs';
 const { realSeed, realLimits } = helpers;
-import { tmpdir } from 'node:os';
 
 const HERE = join(dirname(fileURLToPath(import.meta.url)), '..');
 const ROOT = join(HERE, '..', '..');
@@ -45,11 +43,11 @@ test('lefthook.yml calls check.mjs for pre-commit (--fast) and pre-push (--full)
 });
 
 test('lefthook.yml is accepted by lefthook 2.3.3 (skipped when it cannot be installed offline)', { timeout: 120000 }, (t) => {
-  const dir = mkdtempSync(join(tmpdir(), 'lh-'));
+  const dir = helpers.tempDir('lh-');
   const inst = spawnSync('npm', ['install', '--no-audit', '--no-fund', '--ignore-scripts=false', 'lefthook@2.3.3'], { cwd: dir, encoding: 'utf8' });
   const bin = join(dir, 'node_modules/.bin/lefthook');
   if (inst.status !== 0 || !existsSync(bin)) return t.skip('lefthook not installable here');
-  const repo = mkdtempSync(join(tmpdir(), 'lh-repo-'));
+  const repo = helpers.tempDir('lh-repo-');
   spawnSync('git', ['init', '-q'], { cwd: repo });
   spawnSync('cp', [join(HERE, 'lefthook.yml'), join(repo, 'lefthook.yml')]);
   const v = spawnSync(bin, ['validate'], { cwd: repo, encoding: 'utf8' });
@@ -159,12 +157,13 @@ test('the drift check fails on a planted number and a planted list', () => {
 
 // ---- the fixtures are copies of files other branches own: they must not drift once those are reachable
 
-import { realRust, fixtureCovers, unreachable } from './helpers.mjs';
+import { realRust, fixtureCovers, landed, unreachable } from './helpers.mjs';
 test('the limits and Rust fixtures carry every value of the real files', async (t) => {
   const { real } = realLimits();
   if (real === null) return unreachable(t, 'limits.json');
   assert.equal(readFileSync(join(HERE, 'test/fixtures/limits.json'), 'utf8'), real, 'limits.json: refresh the fixture from its branch');
   for (const [name, got] of [['rust-commands.toml', realRust().commands.real], ['rust-versions.toml', realRust().versions.real]]) {
+    if (got === null && landed(`standards/rust/${name.slice('rust-'.length)}`)) return unreachable(t, name);
     if (got === null) return t.skip(`${name}: limits.json compared; Rust is not in this tree yet`);
     assert.equal(fixtureCovers(readFileSync(join(HERE, 'test/fixtures', name), 'utf8'), got, check.parseTomlStrings), null, `${name}: refresh the fixture from its branch`);
   }

@@ -3,17 +3,16 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { buildCommentTable, classifyText, loadLimits, measureSize } from '../check.mjs';
-import { git, makeRepo, realLimits, realPolicy, unreachable, write } from './helpers.mjs';
+import { git, makeRepo, realLimits, realPolicy, tempDir, unreachable, write } from './helpers.mjs';
 
 function policyDir() {
   const policy = realPolicy();
   const { real: limits } = realLimits();
   if (policy === null || limits === null) return null;
-  const dir = mkdtempSync(join(tmpdir(), 'check-parity-'));
+  const dir = tempDir('check-parity-');
   writeFileSync(join(dir, 'pr_policy.py'), policy);
   writeFileSync(join(dir, 'limits.json'), limits);
   return dir;

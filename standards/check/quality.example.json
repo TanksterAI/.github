@@ -7,6 +7,6 @@
   },
   "advisory": ["mutation"],
   "skip": [],
-  "strict_missing": false,
+  "strict_missing": true,
   "lint_scope": "all"
 }

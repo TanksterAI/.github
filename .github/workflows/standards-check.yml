@@ -8,7 +8,9 @@ on:
   pull_request:
     paths:
       - "standards/check/**"
+      - "standards/lint/**"
       - "standards/pr-policy/**"
+      - "standards/typescript/**"
       - "standards/*/commands.toml"
       - "standards/*/versions.toml"
       - "standards/template/common/quality.json"

@@ -5,9 +5,7 @@
   "description": "Per-repository quality policy read by standards/check/check.mjs. It is read from the base commit too, and a pull request may not loosen it: floors only go up, nothing may be added to skip or advisory, strict_missing and lint_scope only tighten. The schema is the one place that states defaults.",
   "type": "object",
   "additionalProperties": false,
-  "required": [
-    "version"
-  ],
+  "required": ["version"],
   "properties": {
     "$schema": {
       "type": "string"
@@ -57,9 +55,7 @@
           "mutation"
         ]
       },
-      "default": [
-        "mutation"
-      ]
+      "default": ["mutation"]
     },
     "skip": {
       "description": "Steps that are not run at all. Entries cannot be added.",
@@ -93,10 +89,7 @@
     },
     "lint_scope": {
       "description": "diff: format and lint only files changed against the base. all: the whole repository (today's behaviour). Once all it cannot go back to diff.",
-      "enum": [
-        "diff",
-        "all"
-      ],
+      "enum": ["diff", "all"],
       "default": "all"
     },
     "lint_profile": {

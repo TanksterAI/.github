@@ -2,11 +2,10 @@
 // test row; the preflight of lint:typed and knip; the wrapper for the Python mutation step; temp files; env notes.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readdirSync, readFileSync, writeFileSync, chmodSync, mkdtempSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { readdirSync, readFileSync, writeFileSync, chmodSync } from 'node:fs';
 import { join } from 'node:path';
-import { makeRepo, makeTools, run, git, write, installCheck, realPython, realGo, realRust, TS_PKG } from './helpers.mjs';
-import { fixtureCovers, unreachable } from './helpers.mjs';
+import { makeRepo, makeTools, run, git, write, installCheck, realPython, realGo, realRust, tempDir, TS_PKG } from './helpers.mjs';
+import { fixtureCovers, landed, unreachable } from './helpers.mjs';
 import { parseTomlStrings } from '../check.mjs';
 
 const PY = { 'pyproject.toml': '[project]\nname = "x"\n', 'a.py': 'x = 1\n', '.ast-grep/python/sgconfig.yml': 'ruleDirs: []\n' };
@@ -87,11 +86,30 @@ test('ratchet: exit 1 (a count rose) fails the run; any other failure (no baseli
 
 test('a command that is not installed (exit 127) is MISSING, named, not a failure', () => {
   const dir = makeRepo(PY);
-  const t = makeTools(PYTOOLS); astGrep(t);
-  shim(t.bin, 'vulture', 'exit 127');
+  const t = makeTools(PYTOOLS.filter((n) => n !== 'vulture')); astGrep(t);
   const r = run(dir, ['--full'], { bin: t.bin, script: installAll() });
-  assert.match(r.out, /MISSING\s+python\s+deadcode\s+deadcode: command not found \(exit 127\)/);
+  assert.match(r.out, /MISSING\s+python\s+deadcode\s+deadcode: vulture: command not found \(exit 127\)/);
   assert.equal(r.code, 0, r.all);
+});
+
+test('an installed command that itself exits 127 is a failure, whatever its message says', () => {
+  const dir = makeRepo(PY);
+  const t = makeTools(PYTOOLS); astGrep(t);
+  shim(t.bin, 'python', 'case "$*" in "-m pytest") echo "sh: 1: pytest: not found" >&2; exit 127;; esac\nexit 0');
+  const r = run(dir, ['--full'], { bin: t.bin, script: installAll() });
+  assert.match(r.out, /FAIL\s+python\s+test\s+test: exit 127/);
+  assert.equal(r.code, 1, r.all);
+});
+
+test('every command string of the real files: a tool it needs is named when it is absent, and not blamed when it is there', () => {
+  // go's ratchet is a compound string: golangci-lint is there and exits 127, then the reverse.
+  const dir = makeRepo(GO);
+  const script = installAll();
+  const t = makeTools(['go', 'python3', 'golangci-lint']);
+  shim(t.bin, 'golangci-lint', 'case "$*" in *--version*) exit 0;; esac\nexit 127');
+  assert.match(run(dir, ['--only', 'ratchet'], { bin: t.bin, script }).out, /WARN\s+go\s+ratchet\s+ratchet: exit 127/);
+  const none = makeTools(['go', 'python3']);
+  assert.match(run(dir, ['--only', 'ratchet'], { bin: none.bin, script }).out, /MISSING\s+go\s+ratchet\s+ratchet: golangci-lint: command not found/);
 });
 
 // ---- Go
@@ -200,7 +218,7 @@ test('the mutmut-diff wrapper comes from the base commit, not from an edited wor
 // ---- the review's findings
 
 test('temp files made for a mutation run are removed when it ends', () => {
-  const tmp = mkdtempSync(join(tmpdir(), 'check-tmp-'));
+  const tmp = tempDir('check-tmp-');
   const dir = makeRepo({ 'package.json': pkg(), 'a.ts': 'a\n' });
   git(dir, 'checkout', '-q', '-b', 'topic'); write(dir, 'a.ts', 'b\n'); git(dir, 'commit', '-qam', 'c');
   run(dir, ['--mutation', '--base', 'main'], { bin: makeTools(['npm']).bin, env: { TMPDIR: tmp } });
@@ -226,8 +244,8 @@ test('the fixtures carry every value of the real files', (t) => {
   for (const [r, f] of [[realPython(), 'python'], [realGo(), 'go'], [realRust(), 'rust']]) {
     for (const k of ['commands', 'versions']) {
       const { real } = r[k];
-      // Go is merged, so its files must be here; a language still on its own branch is compared once it merges.
-      if (real === null && f === 'go') return unreachable(t, `${f} ${k}`);
+      // A file that has been on this branch must still be here; one whose slice has not merged is compared once it has.
+      if (real === null && landed(`standards/${f}/${k}.toml`)) return unreachable(t, `${f} ${k}`);
       if (real === null) { unmerged.push(`${f} ${k}`); continue; }
       assert.equal(fixtureCovers(readFileSync(join(import.meta.dirname, 'fixtures', `${f}-${k}.toml`), 'utf8'), real, parseTomlStrings), null, `${f}-${k}.toml drifted from the merged file`);
     }

@@ -1,0 +1,387 @@
+// Ways a run could pass without checking: the enforce lane, a base that cannot be compared with, a check that runs in a
+// subdirectory, the index a commit hook is given, tools that do not answer, the per-rule count baseline.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { chmodSync, copyFileSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { CHECK, git, installCheck, landed, makeRepo, makeTools, realPython, run, tempDir, TS_FULL, TS_PKG, write } from './helpers.mjs';
+
+const ALL = ['npm', 'python3', 'python', 'ruff', 'mypy', 'pytest', 'mutmut', 'cargo'];
+const q = (o = {}) => ({ version: 1, ...o });
+const PY = { 'pyproject.toml': '[project]\nname = "x"\n', 'a.py': 'x = 1\n' };
+const RS = { 'Cargo.toml': '[package]\nname="x"\nversion="0.1.0"\n', 'src/lib.rs': '//a' };
+const shim = (bin, name, body) => { writeFileSync(join(bin, name), `#!/bin/sh\n${body}\n`); chmodSync(join(bin, name), 0o755); };
+const commit = (dir) => { git(dir, 'add', '-A'); git(dir, 'commit', '-qm', 'edit'); };
+const topic = (files) => { const dir = makeRepo(files); git(dir, 'checkout', '-q', '-b', 'topic'); return dir; };
+const inside = (dir, sub) => join(dir, sub);
+
+// ---- a check that runs in a subdirectory is judged by that directory's base files
+
+test('from a subdirectory the ratchet compares that directory\'s quality.json with its own base copy', () => {
+  const dir = topic({ 'app/package.json': TS_FULL, 'app/.github/quality.json': q({ floors: { coverage_lines: 80 } }) });
+  write(dir, 'app/.github/quality.json', q({ floors: { coverage_lines: 5 }, skip: ['lint'] })); commit(dir);
+  const r = run(inside(dir, 'app'), ['--enforce', '--base', 'main'], { bin: makeTools(ALL).bin });
+  assert.equal(r.code, 1, r.all);
+  assert.match(r.out, /floors\.coverage_lines fell from 80 to 5/);
+  assert.match(r.out, /skip gained "lint"/);
+});
+
+test('from a subdirectory the root file does not stand in for the directory\'s own', () => {
+  const dir = topic({ 'app/package.json': TS_FULL, '.github/quality.json': q({ skip: ['lint'] }) });
+  write(dir, 'app/.github/quality.json', q({ skip: ['lint'] })); commit(dir);
+  assert.match(run(inside(dir, 'app'), ['--base', 'main'], { bin: makeTools(ALL).bin }).out, /ratchet: skip gained "lint"/);
+});
+
+test('from a subdirectory changed and staged files are named from there, and only its own are taken', () => {
+  const files = { 'app/package.json': TS_PKG, 'app/a.ts': 'a', 'other.ts': 'o', 'app/.github/quality.json': q({ lint_scope: 'diff' }) };
+  const dir = topic(files);
+  write(dir, 'app/a.ts', 'a2'); write(dir, 'other.ts', 'o2'); git(dir, 'add', '-A');
+  const lint = (args) => { const t = makeTools(ALL); run(inside(dir, 'app'), args, { bin: t.bin }); return t.calls().find((c) => c.includes('run --silent lint')); };
+  assert.match(lint(['--fast']), /-- a\.ts$/);
+  git(dir, 'commit', '-qm', 'c');
+  assert.match(lint(['--base', 'main']), /-- a\.ts$/);
+});
+
+// ---- the index a commit hook is given
+
+function hookRepo() {
+  const dir = makeRepo({ 'package.json': TS_PKG, 'a.ts': 'a\n', 'b.ts': 'b\n' });
+  const t = makeTools(['npm']);
+  write(dir, '.git/hooks/pre-commit', `#!/bin/sh\nPATH="${t.bin}:$PATH" exec "${process.execPath}" "${CHECK}" --fast\n`);
+  chmodSync(join(dir, '.git/hooks/pre-commit'), 0o755);
+  write(dir, 'a.ts', 'a2\n'); write(dir, 'b.ts', 'b2\n');
+  return { dir, linted: () => t.calls().filter((c) => c.includes('run --silent lint')) };
+}
+
+test('a real pre-commit hook checks what `git commit -a` commits', () => {
+  const { dir, linted } = hookRepo();
+  git(dir, 'commit', '-am', 'all');
+  assert.deepEqual(linted(), ['npm run --silent lint -- a.ts b.ts']);
+});
+
+test('a real pre-commit hook checks what `git commit <file>` commits, and only that', () => {
+  const { dir, linted } = hookRepo();
+  git(dir, 'add', 'b.ts');
+  git(dir, 'commit', '-m', 'one', 'a.ts');
+  assert.deepEqual(linted(), ['npm run --silent lint -- a.ts']);
+});
+
+test('a real pre-commit hook checks the staged files of a plain commit', () => {
+  const { dir, linted } = hookRepo();
+  git(dir, 'add', 'b.ts');
+  git(dir, 'commit', '-m', 'staged');
+  assert.deepEqual(linted(), ['npm run --silent lint -- b.ts']);
+});
+
+test('staged files that git cannot list: everything is checked, not nothing', () => {
+  const dir = makeRepo({ 'package.json': TS_PKG });
+  write(dir, 'broken', 'not an index');
+  const t = makeTools(['npm']);
+  const r = run(dir, ['--fast'], { bin: t.bin, env: { GIT_INDEX_FILE: join(dir, 'broken') } });
+  assert.match(r.out, /could not list the staged files: the whole repository is checked/);
+  assert.ok(t.calls().includes('npm run --silent lint'), t.calls().join('\n'));
+});
+
+// ---- no merge base
+
+function unrelated() {
+  const dir = topic({ 'package.json': TS_FULL, 'a.ts': 'a', '.github/quality.json': q({ lint_scope: 'diff' }) });
+  git(dir, 'checkout', '-q', '--orphan', 'island');
+  write(dir, 'a.ts', 'changed'); commit(dir);
+  return dir;
+}
+
+test('a base with no merge base is not verified: exit 2 when enforced, a loud WARN otherwise', () => {
+  const dir = unrelated();
+  const hard = run(dir, ['--enforce', '--base', 'main'], { bin: makeTools(ALL).bin });
+  assert.equal(hard.code, 2, hard.all);
+  assert.match(hard.out, /NOT VERIFIED: no merge base between main and HEAD/);
+  const soft = run(dir, ['--base', 'main', '--json'], { bin: makeTools(ALL).bin });
+  assert.equal(soft.code, 0, soft.all);
+  assert.equal(JSON.parse(soft.out).ratchet.verified, false);
+});
+
+test('without a merge base the diff-scoped steps check everything, and mutation does not run', () => {
+  const t = makeTools(ALL);
+  const r = run(unrelated(), ['--mutation', '--base', 'main'], { bin: t.bin });
+  assert.ok(t.calls().includes('npm run --silent lint'), t.calls().join('\n'));
+  assert.match(r.out, /MISSING\s+typescript\s+mutation\s+no merge base/);
+});
+
+test('without a merge base the size alarm says it counts uncommitted work only', () => {
+  const dir = unrelated();
+  write(dir, 'new.ts', 'x\ny\n');
+  assert.match(run(dir, ['--size-alarm', '--base', 'main'], { bin: makeTools([]).bin }).out, /ok 2\/\d+ source lines.*no merge base with main; uncommitted work only/);
+});
+
+test('a shallow checkout has no merge base: the enforce lane fails', () => {
+  const origin = topic({ 'package.json': TS_FULL });
+  write(origin, 'a.ts', 'a'); commit(origin);
+  git(origin, 'checkout', '-q', 'main'); write(origin, 'b.ts', 'b'); commit(origin);
+  const dir = join(tempDir('check-shallow-'), 'clone');
+  git(origin, 'clone', '-q', '--depth', '1', '--no-single-branch', '--branch', 'topic', `file://${origin}`, dir);
+  const r = run(dir, ['--enforce'], { bin: makeTools(ALL).bin, env: { GITHUB_BASE_REF: 'main' } });
+  assert.equal(r.code, 2, r.all);
+});
+
+test('a base file git cannot read is not an absent one: exit 2 when enforced', () => {
+  for (const object of ['main:.github', 'main:.github/quality.json']) {   // the directory's tree, then the file itself
+    const dir = topic({ 'package.json': TS_FULL, '.github/quality.json': q({ floors: { coverage_lines: 80 } }) });
+    write(dir, '.github/quality.json', q({ floors: { coverage_lines: 5 } })); commit(dir);
+    const id = git(dir, 'rev-parse', object);
+    rmSync(join(dir, '.git/objects', id.slice(0, 2), id.slice(2)), { force: true });
+    const r = run(dir, ['--enforce', '--base', 'main'], { bin: makeTools(ALL).bin });
+    assert.equal(r.code, 2, r.all);
+    assert.match(r.out, /NOT VERIFIED: \.github\/quality\.json at main cannot be read/);
+  }
+});
+
+// ---- --enforce: nothing passes unchecked
+
+test('enforced, a run of no step fails: --fast in a CI checkout, a repository with every step skipped', () => {
+  const clean = topic({ 'package.json': TS_FULL, '.github/quality.json': q() });
+  const fast = run(clean, ['--fast', '--enforce', '--base', 'main'], { bin: makeTools(ALL).bin });
+  assert.equal(fast.code, 1, fast.all);
+  assert.match(fast.out, /--enforce: no step ran.*staged files/);
+  assert.equal(run(clean, ['--fast', '--base', 'main'], { bin: makeTools(ALL).bin }).code, 0, 'the commit hook is not enforced');
+  const off = topic({ 'package.json': TS_FULL, '.github/quality.json': q({ skip: ['format', 'lint', 'typecheck', 'knip', 'test', 'coverage'] }) });
+  assert.match(run(off, ['--enforce', '--base', 'main'], { bin: makeTools(ALL).bin }).out, /--enforce: no step ran/);
+});
+
+test('enforced, a missing script or tool fails unless the base says otherwise', () => {
+  const dir = topic({ 'package.json': TS_PKG });
+  assert.equal(run(dir, ['--base', 'main'], { bin: makeTools(ALL).bin }).code, 0);
+  assert.equal(run(dir, ['--enforce', '--base', 'main'], { bin: makeTools(ALL).bin }).code, 1);
+  const lax = topic({ 'package.json': TS_PKG, '.github/quality.json': q({ strict_missing: false }) });
+  assert.equal(run(lax, ['--enforce', '--base', 'main'], { bin: makeTools(ALL).bin }).code, 0, 'reviewed on the base');
+});
+
+test('enforced, manifests only in a subdirectory fail: nothing was found to check', () => {
+  const dir = topic({ 'app/package.json': TS_FULL });
+  const r = run(dir, ['--enforce', '--base', 'main'], { bin: makeTools(ALL).bin });
+  assert.equal(r.code, 1, r.all);
+  assert.match(r.out, /strict_missing: no language found/);
+});
+
+test('enforced, Python without pytest-cov fails', () => {
+  const dir = topic(PY);
+  const t = makeTools(ALL);
+  shim(t.bin, 'pytest', 'exit 0');   // --help names no --cov
+  const r = run(dir, ['--enforce', '--base', 'main'], { bin: t.bin });
+  assert.equal(r.code, 1, r.all);
+  assert.match(r.out, /MISSING\s+python\s+coverage\s+pytest-cov plugin is not installed/);
+});
+
+test('in a uv repository pytest-cov is looked for, and the suite run, through uv', () => {
+  const dir = topic({ ...PY, 'uv.lock': '' });
+  const t = makeTools(['uv', 'mypy', 'ruff', 'pytest']);
+  shim(t.bin, 'pytest', 'exit 0');   // one on PATH without the plugin must not be asked
+  const r = run(dir, ['--only', 'coverage', '--base', 'main'], { bin: t.bin });
+  assert.match(r.out, /PASS\s+python\s+coverage/);
+  assert.ok(t.calls().includes('uv run --frozen pytest -q --cov --cov-branch'), t.calls().join('\n'));
+});
+
+// ---- tools that do not answer, steps that do not end
+
+const quick = (s) => s.replace('const PROBE_TIMEOUT_MS = 60 * 1000;', 'const PROBE_TIMEOUT_MS = 500;');
+
+test('a tool that answers slowly is installed', () => {
+  const dir = topic({ 'package.json': TS_FULL });
+  const t = makeTools([]);
+  shim(t.bin, 'npm', 'case "$*" in --version) sleep 5;; esac\nexit 0');
+  const r = run(dir, ['--only', 'lint', '--enforce', '--base', 'main'], { bin: t.bin });
+  assert.equal(r.code, 0, r.all);
+  assert.match(r.out, /PASS\s+typescript\s+lint/);
+});
+
+test('a probe that gets no answer is not "not installed": said so, and it fails when enforced whatever strict_missing says', () => {
+  const dir = topic({ 'package.json': TS_FULL, '.github/quality.json': q({ strict_missing: false }) });
+  const t = makeTools([]);
+  shim(t.bin, 'npm', 'case "$*" in --version) exec sleep 3;; esac\nexit 0');
+  const script = installCheck({ patch: quick });
+  const soft = run(dir, ['--only', 'lint', '--base', 'main'], { bin: t.bin, script });
+  assert.equal(soft.code, 0, soft.all);
+  assert.match(soft.out, /MISSING\s+typescript\s+lint\s+npm --version gave no answer within 0\.5 s/);
+  const hard = run(dir, ['--only', 'lint', '--enforce', '--base', 'main'], { bin: t.bin, script });
+  assert.equal(hard.code, 1, hard.all);
+  assert.match(hard.out, /FAIL\s+typescript\s+lint/);
+});
+
+test('a step that runs out of time fails', () => {
+  const dir = topic({ 'package.json': TS_FULL });
+  const t = makeTools([]);
+  shim(t.bin, 'npm', 'case "$*" in *test*) exec sleep 3;; esac\nexit 0');
+  const script = installCheck({ patch: (s) => s.replace('const STEP_TIMEOUT_MS = 30 * 60 * 1000;', 'const STEP_TIMEOUT_MS = 500;') });
+  const r = run(dir, ['--only', 'test', '--base', 'main'], { bin: t.bin, script });
+  assert.equal(r.code, 1, r.all);
+  assert.match(r.out, /FAIL\s+typescript\s+test\s+timed out/);
+});
+
+test('a step stops at its first failing command', () => {
+  const t = makeTools(['cargo'], { failOn: { cargo: ['nextest run'] } });
+  const r = run(topic(RS), ['--only', 'test', '--base', 'main'], { bin: t.bin, script: installCheck() });
+  assert.equal(r.code, 1, r.all);
+  assert.match(r.out, /FAIL\s+rust\s+test\s+test: exit 1/);
+  assert.ok(!t.calls().some((c) => c.includes('--doc')), t.calls().join('\n'));
+});
+
+test('a failing lint:typed row does not claim the suite ran', () => {
+  const t = makeTools(['npm'], { failOn: { npm: ['lint:typed'] } });
+  const r = run(topic({ 'package.json': TS_FULL }), ['--base', 'main'], { bin: t.bin });
+  assert.match(r.out, /FAIL\s+typescript\s+lint:typed\s+exit 1$/m);
+});
+
+// ---- the per-rule count baseline
+
+const COUNTS = 'ratchet-baseline.json';
+function counted(base, head, quality = null) {
+  const dir = topic({ ...PY, ...(base === null ? {} : { [COUNTS]: base }), ...(quality ? { '.github/quality.json': quality } : {}) });
+  if (head === null) git(dir, 'rm', '-q', '--ignore-unmatch', COUNTS); else write(dir, COUNTS, head);
+  write(dir, 'a.py', 'x = 2\n'); commit(dir);
+  return dir;
+}
+const python = () => installCheck({ python: { commands: realPython().commands.text, versions: realPython().versions.text } });
+const ratchet = (dir, args = [], python3 = 'exit 0') => {
+  const t = makeTools(ALL);
+  shim(t.bin, 'python3', python3);
+  return run(dir, ['--only', 'ratchet', '--base', 'main', ...args], { bin: t.bin, script: python() });
+};
+
+test('a pull request may lower the baseline, never raise it, add a rule to it, spoil it or delete it', () => {
+  const base = { E501: 3, C901: 2 };
+  assert.equal(ratchet(counted(base, { E501: 1 }), ['--enforce']).code, 0);
+  for (const [head, want] of [
+    [{ E501: 9, C901: 2 }, /ratchet-baseline\.json was raised: E501 3 -> 9/],
+    [{ E501: 3, C901: 2, X1: 1 }, /raised: X1 0 -> 1/],
+    [{ E501: 3, toString: 4 }, /raised: toString 0 -> 4/],
+    [null, /ratchet-baseline\.json was deleted/],
+    ['{ nope', /not an object of rule to count/],
+    [{ E501: '3' }, /not an object of rule to count/],
+  ]) {
+    const r = ratchet(counted(base, head));
+    assert.equal(r.code, 1, JSON.stringify(head) + r.all);
+    assert.match(r.out, want);
+  }
+  assert.equal(ratchet(counted(base, null, q({ advisory: ['ratchet'] }))).code, 0, 'advisory on the base stays advisory');
+});
+
+test('a first baseline is accepted and pointed out; none at all is a WARN, and a failure when enforced', () => {
+  const first = ratchet(counted(null, { E501: 3 }), ['--enforce']);
+  assert.equal(first.code, 0, first.all);
+  assert.match(first.out, /PASS\s+python\s+ratchet\s+ratchet-baseline\.json is not at the base commit/);
+  const none = counted(null, null);
+  assert.match(ratchet(none, [], 'exit 2').out, /WARN\s+python\s+ratchet/);
+  assert.equal(ratchet(none, [], 'exit 2').code, 0);
+  assert.equal(ratchet(none, ['--enforce'], 'case "$*" in *ratchet.py*) exit 2;; esac').code, 1);
+});
+
+test('a base baseline that cannot be read is not compared, and says so', () => {
+  const r = ratchet(counted('{ nope', { E501: 3 }));
+  assert.match(r.out, /WARN\s+python\s+ratchet\s+ratchet-baseline\.json at the base commit is not an object/);
+  assert.equal(ratchet(counted('{ nope', { E501: 3 }), ['--enforce']).code, 1);
+});
+
+// ---- the mutation wrapper: whose code runs
+
+const TELL = (log) => `for a; do case "$a" in *mutmut-diff.py) cat "$a" >> "${log}"; echo "$a" >> "${log}";; esac; done\nexit 0`;
+function mutation(dir, script, cwd = dir, env = {}) {
+  const t = makeTools(ALL);
+  const log = join(t.bin, 'wrapper.log');
+  writeFileSync(log, '');
+  shim(t.bin, 'python3', TELL(log));
+  const r = run(cwd, ['--only', 'mutation', '--base', 'main'], { bin: t.bin, script, env });
+  return { r, log: readFileSync(log, 'utf8') };
+}
+function swapped(path, extra = {}) {
+  const dir = topic({ ...PY, [path]: '# from the base\n', ...extra });
+  write(dir, path, '# from the pull request\n'); write(dir, 'a.py', 'x = 2\n'); commit(dir);
+  return dir;
+}
+
+test('the wrapper that runs has the base commit\'s text, not the branch\'s', () => {
+  const { r, log } = mutation(swapped('scripts/mutmut-diff.py'), installCheck());
+  assert.match(log, /# from the base/, r.all);
+  assert.doesNotMatch(log, /pull request/);
+});
+
+test('a wrapper next to a check.mjs outside the repository is the one that runs', () => {
+  const script = installCheck({ python: { wrapper: '# next to the script\n' } });
+  const { r, log } = mutation(swapped('scripts/mutmut-diff.py'), script);
+  assert.match(log, /# next to the script/, r.all);
+  assert.ok(log.includes(join(dirname(script), '..', 'python', 'mutmut-diff.py')), log);
+});
+
+test('a wrapper next to a check.mjs inside the repository is the pull request\'s own, from its root and from a subdirectory', () => {
+  const dir = swapped('standards/python/mutmut-diff.py', { 'app/pyproject.toml': PY['pyproject.toml'], 'app/b.py': 'y = 1\n' });
+  write(dir, 'app/b.py', 'y = 2\n'); commit(dir);
+  const script = join(dir, 'standards/check/check.mjs');
+  mkdirSync(dirname(script), { recursive: true });
+  copyFileSync(CHECK, script);
+  for (const cwd of [dir, inside(dir, 'app')]) {
+    const { r, log } = mutation(dir, script, cwd);
+    assert.match(log, /# from the base/, cwd + r.all);
+    assert.doesNotMatch(log, /pull request/, cwd);
+  }
+});
+
+test('limits next to a check.mjs inside the repository are the base\'s from a subdirectory too', () => {
+  const limits = (n) => ({ max_source_lines: n });
+  const dir = topic({ 'app/a.ts': 'a\n', 'standards/pr-policy/limits.json': limits(50) });
+  write(dir, 'standards/pr-policy/limits.json', limits(99999)); write(dir, 'app/b.ts', 'x\n'.repeat(60)); commit(dir);
+  const script = join(dir, 'standards/check/check.mjs');
+  mkdirSync(dirname(script), { recursive: true });
+  copyFileSync(CHECK, script);
+  assert.match(run(inside(dir, 'app'), ['--size-alarm', '--base', 'main'], { bin: makeTools([]).bin, script }).out, /OVER \d+\/50 source lines/);
+});
+
+test('the wrapper\'s temporary copy is removed', () => {
+  const tmp = tempDir('check-tmp-');
+  const { log } = mutation(swapped('scripts/mutmut-diff.py'), installCheck(), undefined, { TMPDIR: tmp });
+  assert.ok(log.includes(tmp), log);
+  assert.deepEqual(readdirSync(tmp).filter((n) => n.startsWith('check-')), []);
+});
+
+// ---- the size alarm runs after every agent turn
+
+test('the size alarm starts git a fixed number of times, however many files changed', () => {
+  const count = (n) => {
+    const files = Object.fromEntries(Array.from({ length: n }, (_, i) => [`src/f${i}.ts`, 'a\nb\n']));
+    const dir = topic(files);
+    for (const f of Object.keys(files)) write(dir, f, 'a\nc\n');
+    commit(dir);
+    const t = makeTools([]);
+    const log = join(t.bin, 'git.log');
+    const real = spawnSync('sh', ['-c', 'command -v git'], { encoding: 'utf8' }).stdout.trim();
+    shim(t.bin, 'git', `echo x >> "${log}"\nexec "${real}" "$@"`);
+    assert.match(run(dir, ['--size-alarm', '--base', 'main'], { bin: t.bin }).out, new RegExp(` ${2 * n}/\\d+ source lines`));
+    return readFileSync(log, 'utf8').trim().split('\n').length;
+  };
+  assert.equal(count(40), count(2));
+});
+
+test('the size alarm counts files whatever they are called and whatever their lines look like', () => {
+  const odd = ['sp ace.ts', 'tab\there.ts', 'quo"te.ts', 'back\\slash.ts', 'new\nline.ts', 'é.ts', '[glob]*.ts', '-dash.ts'];
+  const dir = topic({ ...Object.fromEntries(odd.map((f) => [f, 'one\n// two\n'])), 'gone.ts': 'g\n', 'moved.ts': 'm\nn\no\np\nq\nr\n', 'plain.ts': '-- a/x\n++ b/y\nz\n' });
+  for (const f of odd) write(dir, f, 'uno\n// dos\n');
+  git(dir, 'rm', '-q', 'gone.ts');
+  git(dir, 'mv', 'moved.ts', 'renamed here.ts'); write(dir, 'renamed here.ts', 'm\nn\no\np\nq\nR\n');
+  write(dir, 'plain.ts', '-- c/x\n++ d/y\n@@ -1 +1 @@\nz\n');
+  git(dir, 'config', 'diff.noprefix', 'true');
+  commit(dir);
+  const limits = readFileSync(join(import.meta.dirname, 'fixtures/limits.json'), 'utf8');
+  // Per odd name one source line out and in (and one comment each way); gone 1; renamed 2; plain 2 out, 3 in.
+  const out = run(dir, ['--size-alarm', '--base', 'main'], { bin: makeTools([]).bin, script: installCheck({ limits }) }).out;
+  assert.match(out, new RegExp(` ${odd.length * 2 + 1 + 2 + 5}/\\d+ source lines.* ${odd.length * 4 + 8}/\\d+ total.*; ${odd.length * 2} comment and 0 blank`));
+});
+
+// ---- the drift tests switch on when a language lands
+
+test('a file that was ever on the branch counts as landed; one that was not does not', () => {
+  const dir = makeRepo({ 'here.toml': 'x', 'gone.toml': 'x' });
+  git(dir, 'rm', '-q', 'gone.toml'); git(dir, 'commit', '-qm', 'drop');
+  assert.equal(landed('here.toml', dir), true);
+  assert.equal(landed('gone.toml', dir), true);
+  assert.equal(landed('never.toml', dir), false);
+});
+

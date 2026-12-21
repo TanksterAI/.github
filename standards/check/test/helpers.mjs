@@ -1,11 +1,23 @@
 // Test helpers: throw-away git repos in temp dirs, and fake tools on PATH.
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, mkdirSync, writeFileSync, chmodSync, readFileSync, existsSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, writeFileSync, chmodSync, readFileSync, existsSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 export const CHECK = join(dirname(fileURLToPath(import.meta.url)), '..', 'check.mjs');
+
+// Every fixture directory this process makes is removed when it ends, whether its tests pass, fail or are interrupted
+// (a signal ends a process without its exit event, so it is caught, cleaned up after and raised again). Nothing else is touched.
+const made = [];
+const sweep = () => { for (const d of made.splice(0)) { try { rmSync(d, { recursive: true, force: true }); } catch { /* best effort */ } } };
+process.on('exit', sweep);
+for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.once(signal, () => { sweep(); process.kill(process.pid, signal); });
+export function tempDir(prefix) {
+  const dir = mkdtempSync(join(tmpdir(), prefix));
+  made.push(dir);
+  return dir;
+}
 
 export function git(cwd, ...args) {
   const r = spawnSync('git', args, { cwd, encoding: 'utf8', env: { ...process.env, GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@t', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@t' } });
@@ -22,7 +34,7 @@ export function write(dir, rel, content) {
 
 /** A repo on branch main with the given files committed. */
 export function makeRepo(files = {}) {
-  const dir = mkdtempSync(join(tmpdir(), 'check-fixture-'));
+  const dir = tempDir('check-fixture-');
   git(dir, 'init', '-q', '-b', 'main');
   for (const [rel, content] of Object.entries(files)) write(dir, rel, typeof content === 'string' ? content : JSON.stringify(content, null, 2));
   git(dir, 'add', '-A');
@@ -36,7 +48,7 @@ export function makeRepo(files = {}) {
  * probes always succeed unless `broken` is set. Returns { bin, log(), calls() }.
  */
 export function makeTools(names, { failOn = {}, broken = [] } = {}) {
-  const bin = mkdtempSync(join(tmpdir(), 'check-bin-'));
+  const bin = tempDir('check-bin-');
   const logFile = join(bin, 'calls.log');
   writeFileSync(logFile, '');
   for (const name of names) {
@@ -79,6 +91,8 @@ export const TS_PKG = {
   name: 'x',
   scripts: { lint: 'biome lint .', 'format:check': 'biome format .', typecheck: 'tsc --noEmit', test: 'node --test', 'test:coverage': 'c8 node --test', 'test:mutation': 'stryker run', 'test:mutation:diff': 'node standards/typescript/mutate-diff.mjs --base origin/main' },
 };
+// Every script the default run asks for: what a repository needs to pass where missing ones fail (--enforce).
+export const TS_FULL = { ...TS_PKG, scripts: { ...TS_PKG.scripts, 'lint:typed': 'eslint typed', knip: 'knip' } };
 export const exists = existsSync;
 
 /**
@@ -86,18 +100,22 @@ export const exists = existsSync;
  * being checked: that copy can be a pull request's own). So a Rust test installs a copy of check.mjs
  * into a throw-away standards/ tree that holds the given commands.toml and versions.toml, and runs that.
  */
-export function installCheck({ commands = realRust().commands.text, versions = realRust().versions.text, limits = null, python = null, go = null } = {}) {
-  const root = mkdtempSync(join(tmpdir(), 'check-install-'));
+export function installCheck({ commands = realRust().commands.text, versions = realRust().versions.text, limits = null, python = null, go = null, patch = (source) => source } = {}) {
+  const root = tempDir('check-install-');
   mkdirSync(join(root, 'standards/check'), { recursive: true });
   mkdirSync(join(root, 'standards/rust'), { recursive: true });
   const script = join(root, 'standards/check/check.mjs');
-  writeFileSync(script, readFileSync(CHECK, 'utf8'));
+  const source = readFileSync(CHECK, 'utf8');
+  const patched = patch(source);
+  if (arguments[0]?.patch && patched === source) throw new Error('the patch changed nothing');
+  writeFileSync(script, patched);
   if (commands !== null) writeFileSync(join(root, 'standards/rust/commands.toml'), commands);
   if (versions !== null) writeFileSync(join(root, 'standards/rust/versions.toml'), versions);
   for (const [lang, v] of [['python', python], ['go', go]]) {
     if (!v) continue;
     mkdirSync(join(root, `standards/${lang}`), { recursive: true });
     if (v.commands != null) writeFileSync(join(root, `standards/${lang}/commands.toml`), v.commands);
+    if (v.wrapper != null) writeFileSync(join(root, `standards/${lang}/mutmut-diff.py`), v.wrapper);
     if (v.versions != null) writeFileSync(join(root, `standards/${lang}/versions.toml`), v.versions);
   }
   if (limits !== null) { mkdirSync(join(root, 'standards/pr-policy'), { recursive: true }); writeFileSync(join(root, 'standards/pr-policy/limits.json'), limits); }
@@ -130,6 +148,19 @@ export const realPolicy = () => {
 export function unreachable(t, what) {
   if (process.env.REQUIRE_REAL) throw new Error(`REQUIRE_REAL is set but ${what} cannot be read: fetch the standards/* branches`);
   t.skip(`${what} is not reachable from this checkout`);
+}
+/**
+ * Whether a file has ever been on this branch, so its absence is a loss and not a slice still to come. It needs the
+ * history, which CI checks out in full; where REQUIRE_REAL is set, a history that cannot be read is a failure.
+ */
+export function landed(path, cwd = REPO_ROOT) {
+  const shallow = spawnSync('git', ['rev-parse', '--is-shallow-repository'], { cwd, encoding: 'utf8' });
+  const r = spawnSync('git', ['rev-list', '-1', 'HEAD', '--', path], { cwd, encoding: 'utf8' });
+  if (r.status !== 0 || shallow.stdout.trim() !== 'false') {
+    if (process.env.REQUIRE_REAL) throw new Error('REQUIRE_REAL is set but the history cannot be read: check out with fetch-depth 0');
+    return false;
+  }
+  return r.stdout.trim() !== '';
 }
 /**
  * Every value the real command or version file holds is in the fixture, unchanged. The fixture may hold more: a

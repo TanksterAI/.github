@@ -20,13 +20,25 @@ text from a pull request or an agent interpolated into them: the base ref
 reaches them as `BASE_REF`, after a safe-name check. The Rust toolchain channel
 and the pinned ast-grep version come from `versions.toml` there. ast-grep is
 checked against that pin and reported MISSING on a mismatch; this script makes
-no network call, so it never installs it. A ratchet fails the run only when a
-count rose (its exit 1); any other failure, such as a missing baseline, is a
-warning: the baseline is created once, with `--init`, in a reviewed commit. Go's
-`arch` step runs only for a repository that has a `.go-arch-lint.yml`.
+no network call, so it never installs it. Go's `arch` step runs only for a
+repository that has a `.go-arch-lint.yml`. In a repository with a `uv.lock`,
+Python's own commands are looked for, and run, through `uv run --frozen` first.
 
-The Python mutation wrapper (`mutmut-diff.py`) is taken from next to this file,
-else from the base commit, never from the working tree.
+A command that is not installed is MISSING. One that is installed and itself
+exits with the shell's "not found" code has failed.
+
+The Python mutation wrapper (`mutmut-diff.py`) is taken from next to this file
+unless that copy lies inside the checked repository, else from the base commit,
+never from the working tree.
+
+## The per-rule count baseline
+
+The `ratchet` step compares today's counts with `ratchet-baseline.json`. That
+file is itself held to the base commit's copy: a pull request may lower a
+number, never raise one, add a rule or delete the file. Its first version is
+created once, with `--init`, in a reviewed commit, and the row says so. When
+nothing could be compared (no baseline, unusable input) the row is a warning,
+and a failure where `strict_missing` is on.
 
 ## What the sync must ship next to this file
 
@@ -47,6 +59,7 @@ against the working tree, plus untracked files. Source lines leave out comment,
 blank and whitespace-only lines (the `comment_syntax` table in `limits.json`),
 tests, and the `non_source` groups; the total sums every line outside `exclude`.
 What each group applies to, and every limit, is in `limits.json`; read it there.
+It starts git a fixed number of times, however many files changed.
 
 ## Where it lives
 
@@ -56,13 +69,20 @@ use it.
 
 ## The ratchet must be verifiable
 
-A pull request may not loosen `.github/quality.json`; `check.mjs` compares it
-with the file on the base commit. If the base ref cannot be resolved (a shallow
-checkout, a wrong branch name) or the base file is unusable, nothing can be
-compared. That is printed as `ratchet NOT VERIFIED` and recorded in the JSON
+A pull request may not loosen `.github/quality.json`; `check.mjs` compares the
+one in the directory it runs in with that directory's file on the base commit.
+When the base has none, the first one is held to the schema's defaults: it may
+tighten them, not loosen them. If the base ref cannot be resolved (a wrong
+branch name), it shares no history with the branch (a shallow checkout) or the
+base file is unusable, the comparison is not complete. That is printed as `ratchet NOT VERIFIED` and recorded in the JSON
 output, never passed over quietly. With `--enforce` (what the CI enforce lane
 passes) it exits 2; without it, or with `--advisory`, it is a warning and the
 exit code is unchanged.
+
+`--enforce` also closes the other ways to pass without checking: `strict_missing`
+is on unless the base commit's file turns it off, a tool that gives no answer in
+time fails, and so does a run in which no step ran. `--fast` looks at staged
+files, which a CI checkout does not have, so the enforce lane needs another mode.
 
 ## Floors and the environment contract
 
