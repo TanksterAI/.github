@@ -27,7 +27,7 @@ const ticketRule = readFileSync(
   existsSync(nearby) ? nearby : new URL(`./standards/lint/${idRule}`, import.meta.url),
   'utf8',
 );
-const [, ticketId] = /- regex: '(.+)'/.exec(ticketRule);
+const [, ticketId] = /^\s*regex: '(.+)'$/m.exec(ticketRule);
 const [, standardIds] = /not:\s*regex: '(.+)'/.exec(ticketRule);
 
 /**

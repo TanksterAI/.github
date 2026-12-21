@@ -1,0 +1,14 @@
+id: comment-decoration
+language: Tsx
+severity: error
+message: A trailing banner, a box drawing or an emoji in a comment. Use a plain sentence.
+note: >-
+  Covers what the banner rule, which looks at the start of a line, does not: a run of banner
+  characters after text, a box-drawing character anywhere and emoji.
+rule:
+  kind: comment
+  any:
+    - regex: '[-=*#~_+/]{5,}|[\x{2500}-\x{257F}]'
+      not:
+        regex: '(?m)^\s*(?:#|//+|/\*+)?\s*[-=*#~_+/\x{2500}-\x{257F}]{4,}'
+    - regex: '[\p{Extended_Pictographic}--[©®™]]'
