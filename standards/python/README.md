@@ -24,11 +24,14 @@ Every pin, with the date it was checked against PyPI, is in `versions.toml`.
 | `pyproject.fragment.toml` | the standard tables, identical in every repo, which repos do not edit |
 | `pyproject.repo.toml` | the repo-owned tables (paths, package names, the mutmut block): a seed a repo copies once and then owns |
 | `ruff.toml` | the Ruff tables of both files merged, for a repo with no `pyproject.toml` |
-| `commands.md` | the commands every repo exposes, and when each runs (the commands themselves are in `commands.toml`) |
+| `ruff-ratchet.toml` | the complexity rules, counted and never allowed to rise |
+| `commands.toml` | the commands every repo exposes, exactly |
+| `commands.md` | what each command is for, and when it runs |
+| `versions.toml` | every pinned version |
 | `hypothesis_conftest.py` | the Hypothesis profiles (dev, ci, mutation), loaded before any test is collected |
 | `hypothesis_example_test.py` | a property test, run under those profiles |
 | `mutmut-diff.py` | puts the files a branch changed into mutmut's `only_mutate` |
-| `test/test_python_standards.py` | proves all of the above on a fixture project |
+| `test/` | proves all of the above, and the ast-grep rules in `lint/ast-grep/python/`, with the pinned tools |
 
 ## Adopt it in a repo
 
@@ -42,21 +45,33 @@ Every pin, with the date it was checked against PyPI, is in `versions.toml`.
    from then on the repo owns them. Every table is in exactly one of the two
    files. Keep the `# >>> mutmut-diff` / `# <<< mutmut-diff` markers, which sit
    inside the `[tool.mutmut]` table of the repo file.
-3. **Copy three files.** `mutmut-diff.py` to `scripts/mutmut-diff.py`,
+3. **Copy the helper and the test files.** `mutmut-diff.py` to `scripts/mutmut-diff.py`,
    `hypothesis_conftest.py` to `tests/conftest.py`, and `hypothesis_example_test.py`
    to `tests/test_properties.py` (then replace the example function with your own
    code). Add `mutants/`, `*.mutmut-diff.lock`, `*.mutmut-diff.tmp` and
    `*.mutmut-diff.saved` to `.gitignore`.
-4. **Run the baseline once and fix what it finds**, in this order: `format-check`,
-   `lint`, `typecheck`, `test`, `coverage`. See `commands.md`.
-5. **Set the coverage floor to today's number**, not the 80 in the fragment, if the
+4. **Copy the ast-grep rules.** The whole of `lint/ast-grep/python/` (the config and its
+   `rules/` directory) to `.ast-grep/python/`, where the `ast` command looks for it.
+5. **Copy the ratchet.** `ruff-ratchet.toml` to the repo root and `lint/ratchet.py` to
+   `scripts/ratchet.py`; run the repo's formatter over the copied script. The config
+   extends `ruff.toml`: in a repo whose Ruff tables are in `pyproject.toml`, make it extend
+   that file instead.
+6. **Create the baseline.** Write the ratchet's Ruff report to a file as the `ratchet`
+   command does, then run `scripts/ratchet.py` on it with its update and init options (its
+   docstring shows how). Commit `ratchet-baseline.json` and put it under code owners: a
+   later change can only lower it.
+7. **Run the baseline once and fix what it finds**, in this order: `format-check`,
+   `lint`, `typecheck`, `test`, `coverage`, `imports`, `deadcode`, `ast`, `ratchet`. See
+   `commands.md`.
+8. **Set the coverage floor to today's number**, not the 80 in the fragment, if the
    repo is below it. The floor only goes up.
 
 ### Existing repos: strict typing without a big bang
 
 `strict = true` will report many errors on an untyped codebase. Do not turn it
 down. Instead list the modules that are not clean yet in the repo's mypy table as
-per-module overrides with errors ignored, and fix them one by one.
+per-module overrides with errors ignored, each with a comment that says why, and fix
+them one by one. Options inside a module are banned: mypy accepts no reason there.
 
 Each entry is a visible debt line in review. Do not add an entry for new code.
 
@@ -89,6 +104,8 @@ explained in `mutmut-diff.py` and the commands file.
 - File names are escaped, so a file called `a[1].py` matches only itself. The
   rendered line is a valid TOML string for any name, including emoji and
   control characters.
+- A changed `__init__.py` is not mutated either. The script names each one it skips, so
+  keep logic out of those files.
 - Test files are never selected: anything under a `tests/` or `test/` directory,
   `test_*.py`, `*_test.py` and `conftest.py`. A source root of `.` selects the
   whole tree.

@@ -10,14 +10,9 @@ files:
   - '**/conftest.py'
 rule:
   any:
-    - pattern: time.time()
-    - pattern: time.time_ns()
-    - pattern: time.monotonic()
-    - pattern: time.perf_counter()
-    - pattern: datetime.now($$$)
-    - pattern: datetime.datetime.now($$$)
-    - pattern: datetime.today()
-    - pattern: datetime.utcnow()
-    - pattern: date.today()
+    - kind: call
+      regex: '^time\.(?:time|monotonic|perf_counter)(?:_ns)?\('
+    - kind: call
+      regex: '^(?:\w+\.)?(?:datetime|date)\.(?:now|today|utcnow)\('
     - kind: import_from_statement
-      regex: '^from\s+time\s+import\b[\s\S]*\b(?:time|time_ns|monotonic|perf_counter)\b'
+      regex: '^from\s+time\s+import\b[\s\S]*\b(?:time|monotonic|perf_counter)(?:_ns)?\b'

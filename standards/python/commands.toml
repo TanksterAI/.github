@@ -25,9 +25,10 @@ imports = "PYTHONPATH=src {bin} lint-imports"
 deadcode = "{bin} vulture"
 # Comment, test-hygiene and nesting rules Ruff cannot express (ast-grep).
 # A suppression with no rule id, or one naming the rule that polices
-# suppressions, silences that rule on its own line, so grep catches those two.
+# suppressions, silences that rule on its own line, so grep catches those two
+# in every file type ast-grep reads as Python.
 # grep exits 1 for "no match"; a match or a grep error fails the command.
-ast = "{bin} ast-grep scan --config ${AST_GREP_CONFIG:-.ast-grep/python/sgconfig.yml} . && { grep -rnE --include='*.py' --exclude-dir=.venv --exclude-dir=mutants --exclude-dir=node_modules '#[[:space:]]*ast-grep-ignore([[:space:]]*$|[[:space:]]*[^:[:space:]]|[[:space:]]*:[^#]*ignore-needs-reason)' .; test $? -eq 1; }"
+ast = "{bin} ast-grep scan --config ${AST_GREP_CONFIG:-.ast-grep/python/sgconfig.yml} . && { grep -rnE --include='*.py' --include='*.pyi' --include='*.py3' --include='*.bzl' --exclude-dir=.venv --exclude-dir=mutants --exclude-dir=node_modules '#[^[:alnum:]]*ast-grep-ignore([[:space:]]*$|[[:space:]]*[^:[:space:]]|[[:space:]]*:.*ignore-needs-reason)' .; test $? -eq 1; }"
 # WARN-level rules: counted per rule, never allowed to rise (lint/ratchet.py).
 # The report is a file, not a pipe, so a non-zero exit from the tool stops the
 # command (a pipe would hide it: plain POSIX sh has no pipefail).

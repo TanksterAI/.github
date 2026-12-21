@@ -3,10 +3,5 @@ language: python
 severity: error
 message: A cast to Any switches the type checker off. Cast to the real type, or narrow with a check.
 rule:
-  any:
-    - pattern: cast(Any, $X)
-    - pattern: cast(typing.Any, $X)
-    - pattern: cast("Any", $X)
-    - pattern: typing.cast(typing.Any, $X)
-    - pattern: typing.cast(Any, $X)
-    - pattern: typing.cast("Any", $X)
+  kind: call
+  regex: '^(?:\w+\.)?cast\(\s*["'']?(?:\w+\.)?Any["'']?\s*,'

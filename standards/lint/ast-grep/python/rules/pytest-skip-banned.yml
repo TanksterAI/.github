@@ -1,7 +1,7 @@
 id: pytest-skip-banned
 language: python
 severity: error
-message: "A skip, xfail or importorskip in a test. A test that does not run is a gap nothing reports: fix it, or delete it in its own change."
+message: "A skip, xfail or importorskip in a test. A test that does not run is a gap nothing reports: fix it, or delete it in its own change. An alias that would hide one is banned too."
 files:
   - '**/tests/**'
   - '**/test/**'
@@ -10,17 +10,11 @@ files:
   - '**/conftest.py'
 rule:
   any:
-    - pattern: pytest.skip($$$)
-    - pattern: pytest.xfail($$$)
-    - pattern: pytest.importorskip($$$)
-    - pattern: $M.skip($$$)
-    - pattern: $M.skip
-    - pattern: $M.skipif($$$)
-    - pattern: $M.skipUnless($$$)
-    - pattern: $M.skipTest($$$)
-    - pattern: $M.xfail($$$)
-    - pattern: $M.xfail
-    - pattern: skip($$$)
-    - pattern: skipif($$$)
-    - pattern: xfail($$$)
-    - pattern: importorskip($$$)
+    - kind: attribute
+      regex: '^(?:pytest|unittest|(?:pytest\.)?mark)\.(?:skip|skipif|skipIf|skipUnless|xfail|importorskip|expectedFailure|SkipTest)$'
+    - kind: attribute
+      regex: '^\w+\.skipTest$'
+    - kind: import_from_statement
+      regex: '^from\s+(?:pytest|unittest)(?:\.\w+)*\s+import\b[\s\S]*\b(?:skip|skipIf|skipUnless|xfail|importorskip|expectedFailure|SkipTest|mark\s+as)\b'
+    - kind: import_statement
+      regex: '\b(?:pytest|unittest)\s+as\b'

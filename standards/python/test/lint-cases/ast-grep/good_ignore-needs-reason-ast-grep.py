@@ -1,2 +1,2 @@
 # ast-grep-ignore: some-rule  # reason: re-exported
-import os
+x = 1

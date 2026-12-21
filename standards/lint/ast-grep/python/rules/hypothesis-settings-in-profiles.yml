@@ -10,4 +10,4 @@ files:
   - '**/conftest.py'
 rule:
   kind: decorator
-  pattern: '@settings($$$)'
+  regex: '^@(?:hypothesis\.)?settings\('

@@ -28,8 +28,10 @@ import sys
 import tempfile
 import tomllib
 import unittest
+from collections.abc import Iterator
 from pathlib import Path
 from types import ModuleType
+from typing import ClassVar
 from unittest import mock
 
 HERE = Path(__file__).resolve().parent
@@ -581,6 +583,10 @@ def git(cwd: Path, *args: str) -> str:
     return r.stdout
 
 
+SAVED = "pyproject.toml.mutmut-diff.saved"
+LOCK = "pyproject.toml.mutmut-diff.lock"
+
+
 class MutmutDiffUnit(unittest.TestCase):
     def setUp(self) -> None:
         self.m = load_mutmut_diff()
@@ -690,6 +696,7 @@ class MutmutDiffUnit(unittest.TestCase):
     def test_restore_flag_that_fails_is_exit_2_with_no_traceback(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             cfg = self._config(tmp)
+            self.m.write_block(cfg, self.m.FILLED + 'only_mutate = ["src/a.py"]\n')
             err = io.StringIO()
             with (
                 mock.patch.object(self.m, "write_block", side_effect=OSError("permission denied")),
@@ -700,13 +707,292 @@ class MutmutDiffUnit(unittest.TestCase):
             self.assertIn("could not empty the managed block", err.getvalue())
             self.assertNotIn("Traceback", err.getvalue())
 
+    def test_restore_leaves_a_selection_it_did_not_write(self) -> None:
+        """A run killed before it saved its copy has not touched the block, so there is
+        nothing to undo: emptying it would lose the owner's own selection."""
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg = self._config(tmp)
+            text = cfg.read_text(encoding="utf-8")
+            text = text.replace("only_mutate = []", 'only_mutate = ["src/kept.py"]')
+            cfg.write_text(text, encoding="utf-8")
+            err = io.StringIO()
+            with contextlib.redirect_stderr(err):
+                self.assertEqual(self.m.main(["--restore", "--config", str(cfg)]), 0)
+            self.assertEqual(cfg.read_text(encoding="utf-8"), text)
+            self.assertIn("left as it is", err.getvalue())
+
+    def test_line_endings_are_preserved(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg = self._config(tmp)
+            crlf = cfg.read_bytes().replace(b"\n", b"\r\n")
+            cfg.write_bytes(crlf)
+            args = ["--files", "src/a.py", "--config", str(cfg)]
+            with contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(self.m.main([*args, "--write"]), 0)
+            filled = cfg.read_bytes()
+            self.assertIn(b'only_mutate = ["src/a.py"]\r\n', filled)
+            self.assertEqual(filled.count(b"\n"), filled.count(b"\r\n"))
+            self.assertEqual(self.m.main(["--restore", "--config", str(cfg)]), 0)
+            self.assertEqual(cfg.read_bytes(), crlf)
+
+            def fake_run(cmd: list[str], **_: object) -> subprocess.CompletedProcess[str]:
+                return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+
+            with (
+                mock.patch.object(self.m.subprocess, "run", fake_run),
+                contextlib.redirect_stdout(io.StringIO()),
+            ):
+                self.assertEqual(
+                    self.m.run_mutmut(cfg, 'only_mutate = ["src/a.py"]\n', max_survivors=None), 0
+                )
+            self.assertEqual(cfg.read_bytes(), crlf)
+
+    def test_a_block_with_anything_else_in_it_is_refused(self) -> None:
+        begin, end = "# >>> mutmut-diff\n", "# <<< mutmut-diff\n"
+        rest = "a = 1\n" * 50
+        bad = {
+            "stray begin": begin + rest + begin + "only_mutate = []\n" + end,
+            "stray end": begin + "only_mutate = []\n" + end + rest + end,
+            "extra key": begin + "only_mutate = []\ndebug = true\n" + end,
+            "extra key alone": begin + "debug = true\n" + end,
+            "a cache directory": begin + 'mutants_dir = "x"\n' + end,
+            "extra table": begin + "only_mutate = []\n[tool.x]\na = 1\n" + end,
+            "wrong type": begin + "only_mutate = [1]\n" + end,
+            "not TOML": begin + "only_mutate = [\n" + end,
+            "end first": end + "only_mutate = []\n" + begin,
+        }
+        for name, block in bad.items():
+            with self.subTest(case=name), tempfile.TemporaryDirectory() as tmp:
+                cfg = Path(tmp) / "pyproject.toml"
+                cfg.write_text("[tool.mutmut]\n" + block, encoding="utf-8")
+                before = cfg.read_bytes()
+                for call in (
+                    lambda c=cfg: self.m.write_block(c, "only_mutate = []\n"),
+                    lambda c=cfg: self.m.main(["--restore", "--config", str(c)]),
+                    lambda c=cfg: self.m.run_mutmut(c, "only_mutate = []\n", max_survivors=None),
+                ):
+                    with (
+                        contextlib.redirect_stderr(io.StringIO()),
+                        self.assertRaises(SystemExit) as caught,
+                    ):
+                        call()
+                    self.assertEqual(caught.exception.code, 2)
+                self.assertEqual(cfg.read_bytes(), before)
+
+    def test_a_directory_as_config_is_exit_2(self) -> None:
+        for args in (["--write"], ["--restore"], []):
+            with (
+                self.subTest(args=args),
+                tempfile.TemporaryDirectory() as tmp,
+                contextlib.chdir(tmp),
+                contextlib.redirect_stderr(io.StringIO()) as err,
+            ):
+                code = self.m.main(["--files", "src/a.py", "--config", ".", *args])
+                self.assertEqual(code, 2)
+                self.assertIn("directory", err.getvalue())
+
+    def test_a_skipped_init_file_is_named(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg = self._config(tmp)
+            err = io.StringIO()
+            with contextlib.redirect_stderr(err):
+                files = ["src/pkg/__init__.py", "docs/__init__.py", "src/tests/__init__.py"]
+                code = self.m.main(["--config", str(cfg), "--files", *files])
+            self.assertEqual(code, 3)
+            self.assertIn("skipped: 'src/pkg/__init__.py'\n", err.getvalue())
+
+    def test_a_write_keeps_the_file_mode(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg = self._config(tmp)
+            for mode in (0o640, 0o664):
+                cfg.chmod(mode)
+                self.m.write_block(cfg, "only_mutate = []\n")
+                self.assertEqual(cfg.stat().st_mode & 0o777, mode)
+
+    CACHE: ClassVar[dict[str, str]] = {
+        "mutants/mutmut-stats.json": '{"tests_by_mangled_function_name": {}}',
+        "mutants/src/a.py": "mutated = 1\n",
+        "mutants/src/a.py.meta": '{"exit_code_by_key": {}}',
+        "mutants/src/a.py.spans": '{"version": 1, "spans": {}}',
+    }
+
+    @contextlib.contextmanager
+    def _project(self, *settings: str, files: dict[str, str] | None = None) -> Iterator[Path]:
+        """A git project in the working directory, with src/a.py and the files given."""
+        with tempfile.TemporaryDirectory() as tmp, contextlib.chdir(tmp):
+            cfg = self._config(tmp)
+            text = cfg.read_text(encoding="utf-8")
+            for line in settings:
+                key = line.split(" =")[0]
+                text = re.sub(rf"(?m)^{key} = .*\n", "", text)
+                text = text.replace("[tool.mutmut]\n", f"[tool.mutmut]\n{line}\n")
+            cfg.write_text(text, encoding="utf-8")
+            for name, content in {"src/a.py": "x = 1\n", **(files or {})}.items():
+                path = Path(name)
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(content, encoding="utf-8")
+            git(Path(tmp), "init", "-q")
+            yield Path("pyproject.toml")
+
+    @staticmethod
+    def _tree() -> dict[str, bytes]:
+        return {
+            str(p): p.read_bytes()
+            for p in Path().rglob("*")
+            if p.is_file() and ".git" not in p.parts
+        }
+
+    def _refused(self, *files: str) -> str:
+        """--run exits 2 before mutmut starts, and every file is as it was."""
+        before = self._tree()
+        err = io.StringIO()
+        with (
+            mock.patch.object(self.m.subprocess, "run", side_effect=AssertionError("ran")),
+            contextlib.redirect_stderr(err),
+        ):
+            try:
+                code = self.m.main(["--run", "--files", *(files or ("src/a.py",))])
+            except SystemExit as exc:
+                code = exc.code
+        self.assertEqual(code, 2, err.getvalue())
+        self.assertEqual(self._tree(), before)
+        self.assertNotIn("Traceback", err.getvalue())
+        return err.getvalue()
+
+    def _passes(self) -> Path:
+        """--run succeeds, every project file is as it was, and mutmut had an empty directory
+        of its own that is gone afterwards."""
+        before = self._tree()
+        seen: list[Path] = []
+
+        def fake_run(cmd: list[str], **_: object) -> subprocess.CompletedProcess[str]:
+            if cmd[-1] == "run":
+                self.assertEqual(self._tree().keys() - before.keys(), {SAVED, LOCK})
+                table = tomllib.loads(Path("pyproject.toml").read_text(encoding="utf-8"))
+                cache = Path(table["tool"]["mutmut"]["mutants_dir"])
+                self.assertEqual(list(cache.iterdir()), [])
+                (cache / "src").mkdir()
+                seen.append(cache)
+            return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+
+        with (
+            mock.patch.object(self.m.subprocess, "run", fake_run),
+            contextlib.redirect_stdout(io.StringIO()),
+        ):
+            self.assertEqual(self.m.main(["--run", "--files", "src/a.py"]), 0)
+        self.assertEqual(self._tree(), before)
+        self.assertFalse(seen[0].exists())
+        self.assertFalse(seen[0].is_relative_to(Path.cwd()))
+        return seen[0]
+
+    def test_run_uses_a_new_private_cache_and_touches_no_project_file(self) -> None:
+        kept = {"mutants/src/b.py": "b\n", "mutants/notes.txt": "mine\n"}
+        with self._project(files={**self.CACHE, **kept}):
+            self.assertNotEqual(self._passes(), self._passes())
+        with self._project():
+            self._passes()
+
+    def test_run_never_follows_or_removes_a_link_named_mutants(self) -> None:
+        for target in (".", "src", "elsewhere", "mutants", "missing"):
+            with self.subTest(target=target), self._project(files={"elsewhere/src/a.py": "x"}):
+                Path("mutants").symlink_to(target)
+                self._passes()
+                self.assertTrue(Path("mutants").is_symlink())
+        with self._project(files={"mutants/x": "x", "elsewhere/a.py": "mine\n"}):
+            Path("mutants/src").symlink_to("../elsewhere")
+            self._passes()
+
+    def test_run_leaves_files_git_tracks_in_mutants(self) -> None:
+        with self._project(files=self.CACHE):
+            git(Path(), "add", "-f", "mutants/src/a.py")
+            self._passes()
+
+    def test_run_refuses_a_cache_directory_the_project_sets(self) -> None:
+        """No value is safe to reuse: "src" with a source root of "src" or "." names real code."""
+        real = {"src/src/a.py": "mine = 1\n", "pkg/src/a.py": "mine = 1\n"}
+        cases = (
+            ('mutants_dir = "src"',),
+            ('mutants_dir = "src"', 'source_paths = ["."]'),
+            ('mutants_dir = "pkg"', 'source_paths = ["src", "pkg/inner"]'),
+            ('mutants_dir = "pkg"', 'also_copy = ["pkg"]'),
+            *((f'mutants_dir = "{v}"',) for v in ("mutants", "tests", ".", "..", "", "../other")),
+            ("mutants_dir = 1",),
+        )
+        for settings in cases:
+            with self.subTest(settings=settings), self._project(*settings, files=real):
+                self.assertIn("mutants_dir", self._refused())
+
+    def test_run_refuses_a_block_an_interrupted_run_filled(self) -> None:
+        with self._project() as cfg:
+            self._killed_run(cfg)
+            self.m.saved_path(cfg).unlink()
+            self.assertIn("--restore", self._refused())
+            self.assertEqual(self.m.main(["--restore"]), 0)
+            self.assertEqual(self.m.read_block(cfg), "only_mutate = []\n")
+
+    def test_no_room_for_a_cache_is_exit_2(self) -> None:
+        full = mock.Mock(side_effect=OSError("no space left"))
+        with self._project(), mock.patch.object(self.m.tempfile, "TemporaryDirectory", full):
+            self.assertIn("no space left", self._refused())
+
+    def test_the_change_of_each_unkilled_mutant_is_shown_up_to_a_limit(self) -> None:
+        limit = self.m.SHOWN_MUTANTS
+        names = [f"pkg.a.x__mutmut_{i}" for i in range(limit + 3)]
+        results = "".join(f"    {n}: survived\n" for n in names)
+        results += "    pkg.a.y__mutmut_1: caught by type check\n"
+        shown: list[str] = []
+
+        def fake_run(cmd: list[str], **_: object) -> subprocess.CompletedProcess[str]:
+            if cmd[-2] == "show":
+                shown.append(cmd[-1])
+                return subprocess.CompletedProcess(cmd, cmd[-1] == names[1], "a diff\n", "")
+            return subprocess.CompletedProcess(cmd, 0, results, "")
+
+        out = io.StringIO()
+        with (
+            mock.patch.object(self.m.subprocess, "run", fake_run),
+            contextlib.redirect_stdout(out),
+        ):
+            self.m._mutmut_and_gate(None)
+        self.assertEqual(shown, names[:limit])
+        self.assertEqual(out.getvalue().count("a diff"), limit - 1)
+        self.assertIn(f"cannot show {names[1]}", out.getvalue())
+        self.assertIn("3 more unkilled mutants", out.getvalue())
+
+    def _killed_run(self, cfg: Path) -> None:
+        """The state SIGKILL leaves behind: the copy saved, the block filled."""
+        self.m._save_original(cfg, self.m.read_block(cfg))
+        filled = f'{self.m.FILLED}mutants_dir = "/gone"\nonly_mutate = ["src/a.py"]\n'
+        self.m.write_block(cfg, filled)
+
+    def test_restore_is_byte_identical_for_every_kind_of_block(self) -> None:
+        bodies = ("", "# mine\n", "only_mutate = []\n", 'only_mutate = ["src/kept.py"]\n')
+        for body in bodies:
+            for newline in ("\n", "\r\n"):
+                with self.subTest(body=body, newline=newline), self._project() as cfg:
+                    self.m.write_block(cfg, body)
+                    before = cfg.read_bytes().replace(b"\n", newline.encode())
+                    cfg.write_bytes(before)
+                    self._killed_run(cfg)
+                    self.assertNotEqual(cfg.read_bytes(), before)
+                    self.assertEqual(self.m.main(["--restore"]), 0)
+                    self.assertEqual(cfg.read_bytes(), before)
+                    self.assertFalse(self.m.saved_path(cfg).exists())
+
+    def test_restore_refuses_a_config_the_copy_was_not_taken_from(self) -> None:
+        with self._project() as cfg:
+            self._killed_run(cfg)
+            other = cfg.read_text(encoding="utf-8").replace("a = 1", "a = 2")
+            cfg.write_text(other, encoding="utf-8")
+            self.assertIn("changed outside the managed block", self._restore_refused(cfg))
+
     def test_restore_puts_back_the_saved_selection_and_removes_the_sidecar(self) -> None:
         """An interrupted run's original selection is restored from its sidecar file."""
         with tempfile.TemporaryDirectory() as tmp:
             cfg = self._config(tmp)
             saved = self.m.saved_path(cfg)
             original = 'only_mutate = ["src/kept.py"]\n'
-            saved.write_text(original, encoding="utf-8")
+            saved.write_text(self.m._saved_text(cfg, original), encoding="utf-8")
             self.assertEqual(self.m.main(["--restore", "--config", str(cfg)]), 0)
             self.assertIn(original.strip(), cfg.read_text(encoding="utf-8"))
             self.assertFalse(saved.exists())
@@ -766,7 +1052,6 @@ class MutmutDiffUnit(unittest.TestCase):
 
     def test_restore_refuses_a_copy_that_is_not_a_saved_selection(self) -> None:
         bad = (
-            "",
             'only_mutate = ["src/a.p',
             'only_mutate = ["src/a.py"]',
             "only_mutate = 1\n",
@@ -783,8 +1068,15 @@ class MutmutDiffUnit(unittest.TestCase):
                     ),
                     encoding="utf-8",
                 )
-                self.m.saved_path(cfg).write_text(text, encoding="utf-8")
+                saved = self.m.saved_path(cfg)
+                saved.write_text(self.m._saved_text(cfg, text), encoding="utf-8")
                 self.assertIn("nothing was changed", self._restore_refused(cfg))
+        # cut off in the first line, or written by something else
+        for text in ("", self.m.SAVED_HEADER[:20], "only_mutate = []\n"):
+            with self.subTest(text=text), tempfile.TemporaryDirectory() as tmp:
+                cfg = self._config(tmp)
+                self.m.saved_path(cfg).write_text(text, encoding="utf-8")
+                self.assertIn("not a saved selection", self._restore_refused(cfg))
 
     def test_restore_refuses_a_symlinked_copy(self) -> None:
         for target in ("other", "missing"):
@@ -1567,6 +1859,67 @@ class MutmutDiffCli(NeedsUv):
         self.assertEqual(gate.returncode, 1, gate.stdout + gate.stderr)
         self.assertEqual((d / "pyproject.toml").read_text(), before)
 
+    def gate(self, d: Path, *files: str) -> subprocess.CompletedProcess[str]:
+        env = {"PATH": f"{FIX.root / '.venv' / 'bin'}{os.pathsep}{os.environ['PATH']}"}
+        args = ["--files", *files, "--run", "--max-survivors", "0"]
+        return run([FIX.venv_bin("python"), str(MUTMUT_DIFF), *args], d, env)
+
+    def two_file_repo(self) -> Path:
+        """a.py is fully tested, b.py has a survivor (its only test proves too little)."""
+        d = self.make_repo()
+        body = "def {0}(x: int, y: int) -> int:\n    return x + y\n"
+        (d / "src/pkg/a.py").write_text(body.format("add"))
+        (d / "src/pkg/b.py").write_text(body.format("plus"))
+        (d / "tests/test_a.py").write_text(
+            "from pkg.a import add\n\n\ndef test_add() -> None:\n    assert add(1, 2) == 3\n"
+        )
+        (d / "tests/test_b.py").write_text(
+            "from pkg.b import plus\n\n\ndef test_plus() -> None:\n    assert plus(1, 0) == 1\n"
+        )
+        return d
+
+    def test_a_second_run_on_another_file_gives_that_files_own_verdict(self) -> None:
+        """mutmut caches by file and does not notice a new selection: b.py must be judged by
+        its own tests, whether it is as the first run left it or edited since."""
+        for edited in (False, True):
+            with self.subTest(edited=edited):
+                d = self.two_file_repo()
+                first = self.gate(d, "src/pkg/a.py")
+                self.assertEqual(first.returncode, 0, first.stdout + first.stderr)
+                if edited:
+                    b = d / "src/pkg/b.py"
+                    b.write_text(b.read_text() + "\n# touched\n")
+                second = self.gate(d, "src/pkg/b.py")
+                self.assertEqual(second.returncode, 1, second.stdout + second.stderr)
+                self.assertRegex(second.stdout, r"pkg\.b\.\S+: survived")
+                self.assertRegex(second.stdout, r"(?m)^-    return x \+ y$")  # the change
+                self.assertIn("mutmut-diff: no tests: 0", second.stdout)
+                self.assertNotIn("pkg.a.", second.stdout)
+
+    def test_a_better_test_clears_the_survivor_on_the_next_run(self) -> None:
+        d = self.two_file_repo()
+        self.assertEqual(self.gate(d, "src/pkg/b.py").returncode, 1)
+        test = d / "tests/test_b.py"
+        test.write_text(test.read_text().replace("plus(1, 0) == 1", "plus(1, 2) == 3"))
+        again = self.gate(d, "src/pkg/b.py")
+        self.assertEqual(again.returncode, 0, again.stdout + again.stderr)
+
+    def test_a_name_with_glob_characters_mutates_only_that_file(self) -> None:
+        """Unescaped, a[1].py is a pattern that matches a1.py and not itself."""
+        d = self.make_repo()
+        for name in ("a[1]", "a1"):
+            shutil.copy(d / "src/pkg/a.py", d / f"src/pkg/{name}.py")
+        (d / "tests/test_a.py").write_text(
+            "from importlib import import_module\n\n\ndef test_add() -> None:\n"
+            '    for name in ("a[1]", "a1"):\n'
+            '        assert import_module(f"pkg.{name}").add(1, 2) == 3\n'
+        )
+        r = self.gate(d, "src/pkg/a[1].py")
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)  # is_pos has no test
+        self.assertIn("pkg.a[1].", r.stdout)
+        self.assertNotIn("pkg.a1.", r.stdout)
+        self.assertFalse((d / "mutants").exists())
+
     def test_an_untested_file_fails_the_zero_survivor_gate(self) -> None:
         """A fully killed, covered file plus a file no test reaches: --max-survivors 0 must
         fail, because a mutant nothing runs is as unproven as one that survives."""
@@ -1660,24 +2013,33 @@ class CommandsContract(unittest.TestCase):
 
     def test_ast_command_refuses_a_suppression_that_would_hide_itself(self) -> None:
         need_uv(self)
-        sg = STD.parent / "lint" / "ast-grep" / "python" / "sgconfig.yml"
-        probe = FIX.root / "src" / "fixture_pkg" / "quiet.py"
+        # At the place the README says to copy them, so the command's default finds them.
+        rules = FIX.root / ".ast-grep" / "python"
+        shutil.copytree(STD.parent / "lint" / "ast-grep" / "python", rules)
         line = "v = 1 if True else (2 if True else 3)"
-        marker = "# ast-grep-" + "ignore"
+        ignore = "ast-grep-" + "ignore"
         cases = {
-            f"{line}  {marker}\n": False,
-            f"{line}  {marker}  # reason: none given\n": False,
-            f"{line}  {marker}: nested-ternary, ignore-needs-reason  # reason: x\n": False,
-            f"{line}  {marker}: nested-ternary  # reason: a fixture\n": True,
+            f"{line}  # {ignore}\n": False,
+            f"{line}  #\u00a0{ignore}\n": False,
+            f"{line}  #: {ignore}\n": False,
+            f"{line}  # {ignore}  # reason: none given\n": False,
+            f"{line}  # {ignore}: nested-ternary, ignore-needs-reason  # reason: x\n": False,
+            f"{line}  # {ignore}: nested-ternary # reason: b, ignore-needs-reason\n": False,
+            f"{line}  # {ignore}: nested-ternary  # reason: a fixture\n": True,
         }
         try:
-            for text, passes in cases.items():
-                with self.subTest(text=text):
-                    probe.write_text(text, encoding="utf-8")
-                    r = self.shell("ast", "uv", {"AST_GREP_CONFIG": str(sg)})
-                    self.assertEqual(r.returncode == 0, passes, r.stdout + r.stderr)
+            for suffix in (".py", ".pyi", ".py3", ".bzl"):
+                probe = FIX.root / "src" / "fixture_pkg" / f"quiet{suffix}"
+                for text, passes in cases.items():
+                    with self.subTest(text=text, suffix=suffix):
+                        probe.write_text(text, encoding="utf-8")
+                        r = self.shell("ast", "uv")
+                        self.assertEqual(r.returncode == 0, passes, r.stdout + r.stderr)
+                probe.unlink()
         finally:
-            probe.unlink(missing_ok=True)
+            shutil.rmtree(FIX.root / ".ast-grep")
+            for probe in (FIX.root / "src" / "fixture_pkg").glob("quiet.*"):
+                probe.unlink()
 
     def test_ratchet_command_passes_at_the_baseline_and_fails_above_it(self) -> None:
         need_uv(self)
@@ -1693,6 +2055,18 @@ class CommandsContract(unittest.TestCase):
         )
         complex_src.write_text(body, encoding="utf-8")
         try:
+            # The README's steps: format the copied script, then create the baseline once.
+            fmt = run([FIX.venv_bin("ruff"), "format", "scripts/ratchet.py"], FIX.root)
+            self.assertEqual(fmt.returncode, 0, fmt.stderr)
+            self.assertEqual(self.shell("format-check", "uv").returncode, 0)
+            report = self.commands()["ratchet"].split("&& ")[1].split(" >")[0]
+            init = "python3 scripts/ratchet.py --format ruff --baseline ratchet-baseline.json"
+            report = report.replace("{run}", "uv run --frozen")
+            line = f"{report} > r.json && {init} --update --init < r.json"
+            made = run(["bash", "-c", line], FIX.root)
+            (FIX.root / "r.json").unlink()
+            self.assertEqual(made.returncode, 0, made.stdout + made.stderr)
+            self.assertEqual(json.loads(base.read_text()), {"C901": 1, "PLR0911": 1})
             base.write_text("{}\n", encoding="utf-8")
             r = self.shell("ratchet", "uv")
             self.assertEqual(r.returncode, 1, r.stdout + r.stderr)

@@ -41,11 +41,12 @@ select = [
 [lint.per-file-ignores]
 # assert is how pytest tests are written; tests compare against literals, read
 # private members on purpose, and take fixtures they do not touch.
-"**/tests/**" = ["S101", "PLR2004", "SLF001", "ARG001", "ARG002"]
-"**/test/**" = ["S101", "PLR2004", "SLF001", "ARG001", "ARG002"]
-"**/test_*.py" = ["S101", "PLR2004", "SLF001", "ARG001", "ARG002"]
-"**/*_test.py" = ["S101", "PLR2004", "SLF001", "ARG001", "ARG002"]
-"**/conftest.py" = ["ARG001"]
+# S311 is off because it bans seeded generators too: lint/ast-grep bans the unseeded ones.
+"**/tests/**" = ["S101", "S311", "PLR2004", "SLF001", "ARG001", "ARG002"]
+"**/test/**" = ["S101", "S311", "PLR2004", "SLF001", "ARG001", "ARG002"]
+"**/test_*.py" = ["S101", "S311", "PLR2004", "SLF001", "ARG001", "ARG002"]
+"**/*_test.py" = ["S101", "S311", "PLR2004", "SLF001", "ARG001", "ARG002"]
+"**/conftest.py" = ["S311", "ARG001"]
 
 [lint.pylint]
 max-args = 5

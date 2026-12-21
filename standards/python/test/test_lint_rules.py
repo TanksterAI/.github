@@ -118,7 +118,7 @@ def case_files(kind: str) -> tuple[list[Path], list[Path]]:
 def case_target(path: Path, prefix: str) -> str:
     """bad_ERA001.py -> ERA001; bad_ignore-needs-reason-noqa.py -> ignore-needs-reason."""
     stem = path.stem[len(prefix) :].split("--")[0]
-    return re.sub(r"-(?:noqa|call|codeless|codeless-colon|nosec|pylint|pragma|mypy|ast-grep|import|alias|unittest|param)$", "", stem)
+    return re.sub(r"-(?:noqa|call|codeless|codeless-colon|nosec|pylint|pragma|ast-grep|import|alias|unittest|param)$", "", stem)
 
 
 class RuffRules(unittest.TestCase):
@@ -211,9 +211,12 @@ class RatchetRules(unittest.TestCase):
         (d / "deep.py").write_text(deep, encoding="utf-8")
         (d / "branchy.py").write_text(
             "def f(x: int) -> int:\n"
-            + "".join(f"    if x == {i}:\n        return {i}\n" for i in range(12))
+            + "".join(f"    if x == {i}:\n        return {i}\n" for i in range(13))
             + "    return 0\n",
             encoding="utf-8",
+        )
+        (d / "long.py").write_text(
+            "def g() -> None:\n" + "".join(f"    a{i} = {i}\n" for i in range(51)), encoding="utf-8"
         )
         main = sh(
             [
@@ -229,7 +232,7 @@ class RatchetRules(unittest.TestCase):
             d,
         )
         main_codes = {i["code"] for i in json.loads(main.stdout)}
-        self.assertFalse(main_codes & {"C901", "PLR0912", "PLR0915", "PLR1702"}, main_codes)
+        self.assertFalse(main_codes & {"C901", "PLR0911", "PLR0912", "PLR0915", "PLR1702"}, main_codes)
         ratchet = sh(
             [
                 tool("ruff"),
@@ -244,8 +247,7 @@ class RatchetRules(unittest.TestCase):
             d,
         )
         codes = {i["code"] for i in json.loads(ratchet.stdout)}
-        self.assertTrue({"C901", "PLR1702"} <= codes, codes)
-        self.assertNotIn("T201", codes)
+        self.assertEqual(codes, {"C901", "PLR0911", "PLR0912", "PLR0915", "PLR1702"})
 
     def test_extending_the_pyproject_form_works_too(self) -> None:
         d = TMP / "ratchet-pyproject"
@@ -347,12 +349,18 @@ class AstGrepRules(unittest.TestCase):
         expected = {
             "bad_comment-ticket-id--each.py": 9,
             "bad_comment-banner--each.py": 2,
-            "bad_ignore-needs-reason--each.py": 10,
-            "bad_except-swallowed--each.py": 4,
-            "bad_cast-any--each.py": 3,
-            "tests/bad_test-sleep--each.py": 4,
-            "tests/bad_test-wall-clock--each.py": 5,
-            "tests/bad_test-without-assert--each.py": 3,
+            "bad_ignore-needs-reason--each.py": 22,
+            "bad_except-swallowed--each.py": 7,
+            "bad_cast-any--each.py": 7,
+            "bad_mypy-inline-config--each.py": 4,
+            "bad_nested-ternary--each.py": 3,
+            "bad_suppress-blind--each.py": 5,
+            "tests/bad_hypothesis-settings-in-profiles--each.py": 2,
+            "tests/bad_pytest-skip-banned--each.py": 23,
+            "tests/bad_test-sleep--each.py": 8,
+            "tests/bad_test-unseeded-random--each.py": 12,
+            "tests/bad_test-wall-clock--each.py": 11,
+            "tests/bad_test-without-assert--each.py": 4,
         }
         shipped = {self.rel(p) for p in case_files("ast-grep")[0] if p.stem.endswith("--each")}
         self.assertEqual(shipped, set(expected))
@@ -385,6 +393,56 @@ class AstGrepRules(unittest.TestCase):
                 self.assertNotIn(
                     case_target(path, "good_"), self.findings.get(self.rel(path), set())
                 )
+
+    def test_the_good_samples_pass_ruff_too(self) -> None:
+        """What one tool asks for, the other must not refuse."""
+        d = stage("ast-good", CASES / "ast-grep")
+        for path in [*d.rglob("bad_*.py")]:
+            path.unlink()
+        shutil.copy(STD / "ruff.toml", d / "ruff.toml")
+        argv = [tool("ruff"), "check", "--no-cache", "--output-format", "json", "."]
+        found = [
+            (Path(i["filename"]).name, i["code"], i["location"]["row"])
+            for i in json.loads(sh(argv, d).stdout)
+            # The catalogue of marker forms silences nothing real, so its markers are unused.
+            if (Path(i["filename"]).name, i["code"])
+            != ("good_ignore-needs-reason--forms.py", "RUF100")
+        ]
+        self.assertEqual(found, [])
+
+    def test_mypy_accepts_the_good_type_ignores_and_an_override(self) -> None:
+        d = TMP / "mypy-good"
+        d.mkdir(exist_ok=True)
+        write_pyproject(d / "pyproject.toml")
+        with (d / "pyproject.toml").open("a", encoding="utf-8") as handle:
+            handle.write(
+                "\n# reason: generated\n[[tool.mypy.overrides]]\n"
+                'module = "generated"\nignore_errors = true\n'
+            )
+        names = ["good_ignore-needs-reason.py", "good_mypy-inline-config.py"]
+        for name in names:
+            shutil.copy(CASES / "ast-grep" / name, d / name.replace("-", "_"))
+        (d / "generated.py").write_text('x: int = "a"\n', encoding="utf-8")
+        argv = [tool("mypy"), "--cache-dir=/dev/null"]
+        for name in [*(n.replace("-", "_") for n in names), "generated.py"]:
+            with self.subTest(file=name):
+                r = sh([*argv, name], d)
+                self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        shutil.copy(CASES / "ast-grep" / "bad_mypy-inline-config.py", d / "inline.py")
+        r = sh([*argv, "inline.py"], d)
+        self.assertIn("Unrecognized option", r.stdout, "mypy now takes a reason: lift the ban")
+
+    def test_ruff_rewrites_a_blind_handler_into_what_suppress_blind_bans(self) -> None:
+        d = stage("blind", LINT / "ast-grep" / "python")
+        shutil.copy(STD / "ruff.toml", d / "ruff.toml")
+        code = d / "a.py"
+        code.write_text(
+            'try:\n    int("x")\nexcept Exception:\n    pass\n', encoding="utf-8"
+        )
+        sh([tool("ruff"), "check", "--no-cache", "--fix", "--unsafe-fixes", "a.py"], d)
+        self.assertIn("suppress(Exception)", code.read_text(encoding="utf-8"))
+        r = sh([tool("ast-grep"), "scan", "--json=compact", "a.py"], d)
+        self.assertIn("suppress-blind", {i["ruleId"] for i in json.loads(r.stdout)})
 
     def test_every_rule_has_a_bad_and_a_good_sample(self) -> None:
         ids = {p.stem for p in (LINT / "ast-grep" / "python" / "rules").glob("*.yml")}

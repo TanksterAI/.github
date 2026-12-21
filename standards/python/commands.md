@@ -47,7 +47,18 @@ Recover in this order: check that no run is active, delete the lock file, run
 killed run saved it in `pyproject.toml.mutmut-diff.saved`), then check the diff of
 the config file before committing. `--restore` refuses a saved copy it cannot verify
 (not a regular file, or not an `only_mutate` list) and changes nothing: compare it
-with the diff, then delete it by hand.
+with the diff, then delete it by hand. It also refuses when anything outside the block
+changed since the interrupted run (you switched branch, or edited a setting), because the
+saved selection belongs to the old file: so restore before you do either, or set the block
+by hand and delete the copy. With no saved copy it empties only a block the script itself
+filled: a selection of your own is left as it is.
+
+A mutation run gives mutmut a new, private cache directory and removes it afterwards,
+because mutmut does not notice a new selection and would reuse stale results. It never
+touches `mutants/`, and it refuses a `mutants_dir` setting. `mutmut show` has nothing to
+read after such a run, so the run prints the changes itself. The directory is under
+`TMPDIR`: if your tests look for the repository above them, point `TMPDIR` into it, at a
+directory git ignores and outside `source_paths`.
 
 Run `mutation` with the `HYPOTHESIS_PROFILE` environment variable set to
 `mutation`, so property tests are small and repeatable under mutmut.

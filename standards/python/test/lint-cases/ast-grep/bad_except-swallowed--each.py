@@ -20,3 +20,21 @@ def three() -> None:
     except (ValueError, TypeError) as exc:
         # nothing to do
         ...
+
+
+def four() -> None:
+    try:
+        int("x")
+    except ValueError:
+        pass
+    except TypeError:
+        "ignored " "twice"
+
+
+def five() -> None:
+    try:
+        int("x")
+    except ValueError:
+        ...
+        # nothing to do
+        ...

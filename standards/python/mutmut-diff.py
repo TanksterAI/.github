@@ -13,7 +13,7 @@ Usage (run from the directory that holds pyproject.toml):
 
     mutmut-diff.py --base origin/main              print the TOML line, change nothing
     mutmut-diff.py --base origin/main --write      fill the block in pyproject.toml
-    mutmut-diff.py --restore                       empty the block again
+    mutmut-diff.py --restore                       undo --write, or a killed --run
     mutmut-diff.py --base origin/main --run        write, `mutmut run`, report, restore
     mutmut-diff.py --files src/a.py src/b.py       use these names instead of git
 
@@ -22,16 +22,17 @@ mutant `mutmut results` lists that is not killed or caught by the type check:
 survived, no tests, timeout, suspicious, not checked, and any other status); 2 usage,
 config or mutmut error (among them: --run with a --config other than ./pyproject.toml, a
 lock held by another run, a saved selection that is pending or cannot be verified or
-removed, a failing `mutmut run` or `mutmut results`, and a managed block that could
-not be put back); 3 nothing to mutate (no changed
-source file that still exists). Exit 3 prints and writes nothing, because an
-empty `only_mutate` would mutate everything.
+removed, a managed block with a second marker or another key in it, a
+failing `mutmut run` or `mutmut results`, and a block that could not be put back);
+3 nothing to mutate (no changed source file that still exists). Exit 3 prints no
+selection and writes nothing, because an empty `only_mutate` would mutate everything.
 
 Only Python files under `source_paths` (read from `[tool.mutmut]`, default
 `src`) are kept. Deleted files, tests (anything under a `tests/` or `test/`
 directory, `test_*.py`, `*_test.py`, `conftest.py`) and `do_not_mutate` matches
-are dropped. A source root of "." selects the whole tree. Paths are taken
-relative to the directory the script runs in (`git diff --relative`).
+are dropped. So is `__init__.py`, and a message names each one: keep logic out of it.
+A source root of "." selects the whole tree. Paths are taken relative to the
+directory the script runs in (`git diff --relative`).
 
 One run at a time. Every write takes a lock file beside the config
 (`pyproject.toml.mutmut-diff.lock`) and removes it when done. A run killed
@@ -40,7 +41,11 @@ An edit made to the config by its owner in the moment between the script's read
 and its replace is not protected, so keep the config idle while a run goes.
 
 `--run` puts back only the managed block, never the rest of the file, so edits
-made to other tables while mutmut runs are kept.
+made to other tables while mutmut runs are kept. It gives mutmut a new, private
+cache directory (under TMPDIR) and removes it afterwards, because mutmut does not
+notice a new selection and would reuse stale results. `mutants/` is never touched.
+It prints the change each unkilled mutant makes, up to a limit, since `mutmut show`
+has no cache to read afterwards.
 Needs the Python floor in versions.toml (tomllib) and git. Standard library only.
 """
 
@@ -49,6 +54,7 @@ from __future__ import annotations
 import argparse
 import contextlib
 import fnmatch
+import hashlib
 import os
 import re
 import shutil
@@ -69,6 +75,11 @@ FIRST_PRINTABLE = 0x20
 DELETE = 0x7F
 TMP_SUFFIX = ".mutmut-diff.tmp"
 SAVED_SUFFIX = ".mutmut-diff.saved"
+# Marks a block the script filled, so --restore empties only what the script itself put there.
+FILLED = "# filled by mutmut-diff; --restore empties it\n"
+EMPTY = "only_mutate = []\n"
+# First line of a saved selection: the hash ties it to the config it was taken from.
+SAVED_HEADER = "# mutmut-diff saved block; sha256 of the rest of the config: "
 _BLOCK = re.compile(
     rf"(?P<begin>^{re.escape(BEGIN)}[^\n]*\n)(?P<body>.*?)(?P<end>^{re.escape(END)}[^\n]*$)",
     re.S | re.M,
@@ -78,6 +89,8 @@ _BLOCK = re.compile(
 # counts, the named ones ("survived": it got past the tests; "no tests": no test reaches it;
 # "timeout", "suspicious", "not checked": no verdict) and any other mutmut adds later.
 _RESULT_LINE = re.compile(r"^[ \t]*(\S+): ([^\n]*\S)[ \t]*$", re.M)
+PASSING_STATUSES = ("killed", "caught by type check")
+SHOWN_MUTANTS = 20
 _TEST_DIRS = frozenset({"test", "tests"})
 _TOML_ESCAPE = {'"': '\\"', "\\": "\\\\"}
 
@@ -130,20 +143,38 @@ def select_files(
     changed: list[str], *, source_paths: list[str], do_not_mutate: list[str]
 ) -> list[str]:
     """Changed names -> the Python source files mutmut should mutate, sorted, unique."""
+    names = _source_files(changed, source_paths=source_paths, do_not_mutate=do_not_mutate)
+    return [name for name in names if not _is_init(name)]
+
+
+def skipped_inits(
+    changed: list[str], *, source_paths: list[str], do_not_mutate: list[str]
+) -> list[str]:
+    """The changed __init__.py files select_files leaves out, so the caller can say so."""
+    return [
+        n
+        for n in _source_files(changed, source_paths=source_paths, do_not_mutate=do_not_mutate)
+        if _is_init(n)
+    ]
+
+
+def _is_init(name: str) -> bool:
+    return name.split("/")[-1] == "__init__.py"
+
+
+def _source_files(
+    changed: list[str], *, source_paths: list[str], do_not_mutate: list[str]
+) -> list[str]:
     roots = [_root(p) for p in source_paths]
-    out: set[str] = set()
-    for raw in changed:
-        name = _norm(raw)
-        if not name.endswith(".py") or name.endswith("/__init__.py") or name == "__init__.py":
-            continue
-        if not any(_under(name, r) for r in roots):
-            continue
-        if _is_test(name):
-            continue
-        if any(fnmatch.fnmatch(name, pat) for pat in do_not_mutate):
-            continue
-        out.add(name)
-    return sorted(out)
+    names = {_norm(raw) for raw in changed}
+    return sorted(
+        name
+        for name in names
+        if name.endswith(".py")
+        and any(_under(name, r) for r in roots)
+        and not _is_test(name)
+        and not any(fnmatch.fnmatch(name, pat) for pat in do_not_mutate)
+    )
 
 
 def toml_string(value: str) -> str:
@@ -249,9 +280,9 @@ def _string_list(
     return list(value)
 
 
-def read_config(path: Path) -> tuple[list[str], list[str]]:
+def _mutmut_table(path: Path) -> dict[str, object]:
     if not path.is_file():
-        return ["src"], []
+        return {}
     try:
         document = tomllib.loads(path.read_text(encoding="utf-8"))
     except (tomllib.TOMLDecodeError, UnicodeDecodeError, OSError) as exc:
@@ -263,6 +294,11 @@ def read_config(path: Path) -> tuple[list[str], list[str]]:
     table = tool.get("mutmut", {})
     if not isinstance(table, dict):
         raise _bad_config(path, "[tool.mutmut] must be a table")
+    return table
+
+
+def read_config(path: Path) -> tuple[list[str], list[str]]:
+    table = _mutmut_table(path)
     return _string_list(path, table, key="source_paths", default=["src"]), _string_list(
         path, table, key="do_not_mutate", default=[]
     )
@@ -303,27 +339,64 @@ def exclusive(config: Path) -> Iterator[None]:
             raise SystemExit(EXIT_USAGE) from None
 
 
-def read_block(path: Path) -> str:
-    """The text between the markers (what `--run` must put back)."""
-    text = path.read_text(encoding="utf-8") if path.is_file() else ""
+def _read_exact(path: Path) -> str:
+    """The text with its own line endings: a CRLF file must stay CRLF."""
+    if not path.is_file():
+        return ""
+    with path.open(encoding="utf-8", newline="") as handle:
+        return handle.read()
+
+
+def _find_block(path: Path, text: str) -> re.Match[str]:
+    """The one managed block. Anything the script would overwrite without having written it
+    (a stray marker's text, another key inside the block) is refused."""
+    begins = len(re.findall(rf"^{re.escape(BEGIN)}", text, re.M))
+    ends = len(re.findall(rf"^{re.escape(END)}", text, re.M))
     m = _BLOCK.search(text)
+    if begins > 1 or ends > 1:
+        raise _bad_config(path, f"needs one '{BEGIN}' and one '{END}' line, found {begins}, {ends}")
     if not m:
         raise _missing_block(path)
-    return m["body"]
+    try:
+        table = tomllib.loads(m["body"])
+    except tomllib.TOMLDecodeError as exc:
+        raise _bad_config(path, f"the managed block is not valid TOML: {exc}") from None
+    if FILLED.strip() in m["body"].splitlines():
+        table.pop("mutants_dir", None)  # a run's private cache directory
+    if not _may_be_block(table):
+        raise _bad_config(path, "the managed block may hold only only_mutate, a list of strings")
+    return m
+
+
+def _may_be_block(table: dict[str, object]) -> bool:
+    """Whether this is all an owner's managed block may hold: only_mutate, a list of strings, or
+    nothing."""
+    files = table.get("only_mutate", [])
+    return (
+        set(table) <= {"only_mutate"}
+        and isinstance(files, list)
+        and all(isinstance(f, str) for f in files)
+    )
+
+
+def read_block(path: Path) -> str:
+    """The text between the markers (what `--run` must put back)."""
+    return _find_block(path, _read_exact(path))["body"]
 
 
 def write_block(path: Path, body: str) -> None:
-    text = path.read_text(encoding="utf-8") if path.is_file() else ""
-    if not _BLOCK.search(text):
-        raise _missing_block(path)
-    new = _BLOCK.sub(lambda m: m["begin"] + body + m["end"], text, count=1)
+    text = _read_exact(path)
+    m = _find_block(path, text)
+    if m["begin"].endswith("\r\n"):
+        body = body.replace("\r\n", "\n").replace("\n", "\r\n")
+    new = text[: m.start("body")] + body + text[m.end("body") :]
     # Written beside the config, then renamed over it: a failed write leaves the old file whole.
     # mkstemp creates the file exclusively (O_EXCL), so a symlink planted at a guessable name
     # cannot redirect the write.
     fd, name = tempfile.mkstemp(dir=path.parent, prefix=path.name + ".", suffix=TMP_SUFFIX)
     tmp = Path(name)
     try:
-        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+        with os.fdopen(fd, "w", encoding="utf-8", newline="") as handle:
             handle.write(new)
         shutil.copymode(path, tmp)
         os.replace(tmp, path)
@@ -339,7 +412,7 @@ def count_unkilled(results_output: str) -> Counter[str]:
     count. Every other status does, so an unknown or new status fails closed.
     """
     counts = Counter(status for _name, status in _RESULT_LINE.findall(results_output))
-    for passing in ("killed", "caught by type check"):
+    for passing in PASSING_STATUSES:
         counts.pop(passing, None)
     return counts
 
@@ -358,19 +431,30 @@ def saved_path(config: Path) -> Path:
     return config.with_name(config.name + SAVED_SUFFIX)
 
 
+def _rest_hash(config: Path) -> str:
+    """Identifies the config an original selection came from: all of it but the block's body."""
+    text = _read_exact(config)
+    m = _find_block(config, text)
+    rest = text[: m.start("body")] + text[m.end("body") :]
+    return hashlib.sha256(rest.encode("utf-8")).hexdigest()
+
+
+def _saved_text(config: Path, original: str) -> str:
+    return f"{SAVED_HEADER}{_rest_hash(config)}\n{original}"
+
+
 def _save_original(config: Path, original: str) -> None:
     """Keep the block as it was, so --restore can put it back after an interrupted --run.
 
     The copy is written beside its final name and then hard-linked to it, so it appears
     complete or not at all, and a file or symlink already at that name makes this fail.
     """
-    if "only_mutate" not in original:
-        original += "only_mutate = []\n"
+    text = _saved_text(config, original)
     fd, name = tempfile.mkstemp(dir=config.parent, prefix=config.name + ".", suffix=TMP_SUFFIX)
     tmp = Path(name)
     try:
-        with os.fdopen(fd, "w", encoding="utf-8") as handle:
-            handle.write(original)
+        with os.fdopen(fd, "w", encoding="utf-8", newline="") as handle:
+            handle.write(text)
         os.link(tmp, saved_path(config))
     except FileExistsError:
         _refuse_pending(config)
@@ -391,7 +475,8 @@ def _saved_selection(config: Path) -> str | None:
     """The block an interrupted run saved, or None when there is none.
 
     The text goes into a tracked file, so anything but a regular file holding only an
-    `only_mutate` list of strings is refused, and the config is left as it is.
+    `only_mutate` list of strings is refused, and the config is left as it is. So is a copy
+    taken from another version of the config (a branch switched since, for example).
     """
     saved = saved_path(config)
     if not os.path.lexists(saved):
@@ -399,18 +484,19 @@ def _saved_selection(config: Path) -> str | None:
     if saved.is_symlink() or not saved.is_file():
         raise _bad_config(saved, "not a regular file: refusing to restore from it")
     try:
-        text = saved.read_text(encoding="utf-8")
+        header, _, text = _read_exact(saved).partition("\n")
         table = tomllib.loads(text)
     except (tomllib.TOMLDecodeError, UnicodeDecodeError) as exc:
         raise _bad_config(saved, f"not a saved selection, so nothing was changed: {exc}") from None
-    files = table.get("only_mutate")
-    if (
-        set(table) != {"only_mutate"}
-        or not isinstance(files, list)
-        or not all(isinstance(f, str) for f in files)
-        or not text.endswith("\n")
-    ):
+    whole = text == "" or text.endswith("\n")
+    if not header.startswith(SAVED_HEADER) or not whole or not _may_be_block(table):
         raise _bad_config(saved, "not a saved selection, so nothing was changed")
+    if header != SAVED_HEADER + _rest_hash(config):
+        raise _bad_config(
+            config,
+            "changed outside the managed block since the interrupted run (another branch, or an "
+            f"edit), so nothing was changed. Set the block by hand from {saved}, then delete it",
+        )
     return text
 
 
@@ -445,6 +531,25 @@ def _restore(config: Path, original: str) -> bool:
     return _drop_saved(config)
 
 
+def _show(results: str) -> None:
+    """The change each unkilled mutant makes. mutmut cannot show it once its cache is gone."""
+    names = [
+        name for name, status in _RESULT_LINE.findall(results) if status not in PASSING_STATUSES
+    ]
+    for name in names[:SHOWN_MUTANTS]:
+        r = subprocess.run(  # noqa: S603  # reason: this interpreter, fixed argv
+            [sys.executable, "-m", "mutmut", "show", name],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            check=False,
+        )
+        out(r.stdout if r.returncode == 0 else f"mutmut-diff: cannot show {name}")
+    if len(names) > SHOWN_MUTANTS:
+        out(f"mutmut-diff: {len(names) - SHOWN_MUTANTS} more unkilled mutants are not shown")
+
+
 def _mutmut_and_gate(max_survivors: int | None) -> int:
     run = subprocess.run([sys.executable, "-m", "mutmut", "run"], check=False)
     if run.returncode != 0:
@@ -463,6 +568,7 @@ def _mutmut_and_gate(max_survivors: int | None) -> int:
         err(res.stderr, end="")
         return EXIT_USAGE
     out(res.stdout, end="")
+    _show(res.stdout)
     unkilled = count_unkilled(res.stdout)
     out(f"mutmut-diff: survivors: {unkilled['survived']}")
     out(f"mutmut-diff: no tests: {unkilled['no tests']}")
@@ -483,6 +589,11 @@ def _mutmut_and_gate(max_survivors: int | None) -> int:
 def run_mutmut(config: Path, body: str, *, max_survivors: int | None) -> int:
     """Fill the block, run mutmut, gate, put the block back.
 
+    mutmut gets a private cache directory, removed afterwards. In a directory it has used
+    before, it does not notice that only_mutate changed: a file selected for the first time has
+    no mutants, or is judged by test statistics that never saw it ("no tests"). A fresh
+    directory has nothing stale in it, and nothing of the project's has to be deleted.
+
     Exit codes follow commands.md: 0 done, 1 gate tripped, 2 mutmut or config error. A
     failed write or restore is 2 (the restore is still attempted after a failed write, since a
     write can fail after it has replaced the file), and a failed restore is 2 even when the
@@ -495,6 +606,23 @@ def run_mutmut(config: Path, body: str, *, max_survivors: int | None) -> int:
     except (OSError, UnicodeDecodeError) as exc:
         err(f"mutmut-diff: cannot read the managed block in {config}: {exc}")
         return EXIT_USAGE
+    if "mutants_dir" in _mutmut_table(config):
+        raise _bad_config(
+            config,
+            "[tool.mutmut] sets mutants_dir, but --run gives mutmut a private directory. Remove "
+            "the setting; if an interrupted run left it in the managed block, run --restore",
+        )
+    try:
+        cache = tempfile.TemporaryDirectory(prefix="mutmut-diff-", ignore_cleanup_errors=True)
+    except OSError as exc:
+        err(f"mutmut-diff: cannot create a cache directory: {exc}")
+        return EXIT_USAGE
+    with cache:
+        filled = f"{FILLED}mutants_dir = {toml_string(cache.name)}\n{body}"
+        return _run_filled(config, original, filled=filled, max_survivors=max_survivors)
+
+
+def _run_filled(config: Path, original: str, *, filled: str, max_survivors: int | None) -> int:
     code = EXIT_USAGE
     try:
         _save_original(config, original)
@@ -503,7 +631,7 @@ def run_mutmut(config: Path, body: str, *, max_survivors: int | None) -> int:
         return EXIT_USAGE
     try:
         try:
-            write_block(config, body)
+            write_block(config, filled)
         except (OSError, UnicodeDecodeError) as exc:
             # The replace is atomic, so a failure before it leaves the config as it was.
             err(f"mutmut-diff: could not write the managed block in {config}: {exc}")
@@ -531,7 +659,9 @@ def _through_symlink(config: Path) -> bool:
 
 
 def _refused_target(config: Path, *, writes: bool, run: bool) -> str | None:
-    """Why --config cannot be written as asked, or None."""
+    """Why --config cannot be used as asked, or None."""
+    if os.path.isdir(config):
+        return f"mutmut-diff: --config {config} is a directory, not a file"
     # The atomic write replaces the path it is given. Through a symlink, whether the file itself
     # or a directory on the way, the replacement lands elsewhere than the file mutmut reads.
     if writes and _through_symlink(Path(config)):
@@ -550,11 +680,19 @@ def _refused_target(config: Path, *, writes: bool, run: bool) -> str | None:
 
 
 def _restore_command(config: Path) -> int:
-    """--restore: put back an interrupted run's saved selection, or else empty the block."""
+    """--restore: put back an interrupted run's saved selection, or else empty a block
+    --write filled. Any other selection is the owner's: a run killed before it saved a copy
+    had not touched it."""
     try:
         with exclusive(config):
             saved = _saved_selection(config)
-            write_block(config, "only_mutate = []\n" if saved is None else saved)
+            block = read_block(config)
+            if saved is not None:
+                write_block(config, saved)
+            elif FILLED.strip() in block.splitlines():
+                write_block(config, EMPTY)
+            elif tomllib.loads(block).get("only_mutate"):
+                err("mutmut-diff: this script did not fill the block, so it is left as it is")
             if not _drop_saved(config):
                 return EXIT_USAGE
     except (OSError, UnicodeDecodeError) as exc:
@@ -569,12 +707,28 @@ def _write_command(config: Path, body: str) -> int:
         with exclusive(config):
             if os.path.lexists(saved_path(config)):
                 _refuse_pending(config)
-            write_block(config, body)
+            write_block(config, FILLED + body)
     except (OSError, UnicodeDecodeError) as exc:
         err(f"mutmut-diff: could not write the managed block in {config}: {exc}")
         return EXIT_USAGE
     out(body, end="")
     return 0
+
+
+def _selection(config: Path, named: list[str] | None, *, base: str, worktree: bool) -> list[str]:
+    """The files to mutate: the names given, or what git says changed and still exists."""
+    source_paths, do_not_mutate = read_config(config)
+    changed = named or changed_files(base, worktree=worktree)
+    files = select_files(changed, source_paths=source_paths, do_not_mutate=do_not_mutate)
+    inits = skipped_inits(changed, source_paths=source_paths, do_not_mutate=do_not_mutate)
+    if not named:
+        # Checked against the final worktree: a file deleted since its commit is not mutated.
+        files = [f for f in files if _exists(f)]
+        inits = [f for f in inits if _exists(f)]
+    if inits:
+        names = ", ".join(map(repr, inits))
+        err(f"mutmut-diff: __init__.py is never mutated, skipped: {names}")
+    return files
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -584,7 +738,9 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--worktree", action="store_true", help="also include uncommitted changes")
     p.add_argument("--files", nargs="+", metavar="PATH", help="skip git, use these names")
     p.add_argument("--write", action="store_true", help="fill the managed block in --config")
-    p.add_argument("--restore", action="store_true", help="empty the managed block and exit")
+    p.add_argument(
+        "--restore", action="store_true", help="undo --write or a killed --run, and exit"
+    )
     p.add_argument("--run", action="store_true", help="write, mutmut run, report, restore")
     p.add_argument("--max-survivors", type=int, default=None, help="with --run: fail above N")
     args = p.parse_args(argv)
@@ -597,14 +753,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.restore:
         return _restore_command(args.config)
 
-    source_paths, do_not_mutate = read_config(args.config)
-    if args.files:
-        files = select_files(args.files, source_paths=source_paths, do_not_mutate=do_not_mutate)
-    else:
-        changed = changed_files(args.base, worktree=args.worktree)
-        # Checked against the final worktree: a file deleted since its commit is not mutated.
-        selected = select_files(changed, source_paths=source_paths, do_not_mutate=do_not_mutate)
-        files = [f for f in selected if _exists(f)]
+    files = _selection(args.config, args.files, base=args.base, worktree=args.worktree)
     if not files:
         err("mutmut-diff: no changed source files to mutate")
         return EXIT_NOTHING
