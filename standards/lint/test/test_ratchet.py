@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import json
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -35,6 +36,8 @@ def ruff_report(codes: list[str]) -> str:
 class Ratchet(unittest.TestCase):
     def setUp(self) -> None:
         self.dir = Path(tempfile.mkdtemp(prefix="ratchet-"))
+        # runs after a failing test too
+        self.addCleanup(shutil.rmtree, self.dir)
         self.base = self.dir / "baseline.json"
         self.base.write_text(json.dumps({"C901": 2, "PLR0912": 1}))
 
