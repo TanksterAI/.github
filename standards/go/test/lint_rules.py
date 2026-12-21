@@ -175,10 +175,14 @@ class GolangciRules(unittest.TestCase):
         cls.found = by_case(findings(cls.dir))
 
     def bad(self) -> list[Path]:
-        return sorted(p for p in (CASES / "golangci").iterdir() if p.is_dir() and p.name.startswith("bad_"))
+        found = sorted(p for p in (CASES / "golangci").iterdir() if p.is_dir() and p.name.startswith("bad_"))
+        self.assertTrue(found, f"no bad_ golangci samples in {CASES / 'golangci'}")
+        return found
 
     def good(self) -> list[Path]:
-        return sorted(p for p in (CASES / "golangci").iterdir() if p.is_dir() and p.name.startswith("good_"))
+        found = sorted(p for p in (CASES / "golangci").iterdir() if p.is_dir() and p.name.startswith("good_"))
+        self.assertTrue(found, f"no good_ golangci samples in {CASES / 'golangci'}")
+        return found
 
     def test_the_configuration_is_valid(self) -> None:
         result = run(["golangci-lint", "config", "verify", "--config", ".golangci.yml"], self.dir)
@@ -252,7 +256,9 @@ class RatchetedRules(unittest.TestCase):
 
     def test_each_bad_sample_is_counted(self) -> None:
         found = by_case(findings(self.dir, ".golangci-ratchet.yml"))
-        for case in sorted(p for p in (CASES / "ratchet").iterdir() if p.is_dir() and p.name.startswith("bad_")):
+        cases = sorted(p for p in (CASES / "ratchet").iterdir() if p.is_dir() and p.name.startswith("bad_"))
+        self.assertTrue(cases, f"no bad_ ratchet samples in {CASES / 'ratchet'}")
+        for case in cases:
             with self.subTest(case.name):
                 linters = {name for name, _ in found.get(case.name, [])}
                 self.assertIn(case.name.split("_", 1)[1], linters)
@@ -328,7 +334,9 @@ class AstGrepRules(unittest.TestCase):
         return re.sub(r"_test$", "", path.stem.split("_", 1)[1]).split("--", 1)[0]
 
     def samples(self, prefix: str) -> list[Path]:
-        return sorted(p for p in (CASES / "ast-grep").glob("*.go") if p.name.startswith(prefix))
+        found = sorted(p for p in (CASES / "ast-grep").glob("*.go") if p.name.startswith(prefix))
+        self.assertTrue(found, f"no {prefix}* ast-grep samples in {CASES / 'ast-grep'}")
+        return found
 
     def test_every_rule_has_a_bad_and_a_good_sample(self) -> None:
         ids = {p.stem for p in (LINT / "ast-grep" / "go" / "rules").glob("*.yml")}
@@ -353,13 +361,19 @@ class AstGrepRules(unittest.TestCase):
             match = re.search(r"^\s*regex: (.+)$", file.read_text(encoding="utf-8"), re.MULTILINE)
             return match.group(1) if match else None
 
+        others = sorted(p.name for p in (LINT / "ast-grep").iterdir() if p.is_dir() and p.name != "go")
+        if not others:
+            self.skipTest("no other language has ast-grep rules yet, so the comment regexes have nothing to match")
+        compared = 0
         for rule in ("comment-ticket-id", "comment-banner"):
             ours = regex("go", rule)
             self.assertIsNotNone(ours, rule)
-            for other in ("python", "rust"):
+            for other in others:
                 theirs = regex(other, rule)
-                if theirs is not None:
-                    self.assertEqual(ours, theirs, f"{rule} differs from {other}")
+                self.assertIsNotNone(theirs, f"{other} has no {rule} rule to match the Go one")
+                self.assertEqual(ours, theirs, f"{rule} differs from {other}")
+                compared += 1
+        self.assertEqual(compared, 2 * len(others), "the comparison must run for every rule and language")
 
 
 class AstCommand(unittest.TestCase):
