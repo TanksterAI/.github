@@ -33,6 +33,9 @@ repository first: it reads the other two from beside itself.
 | `test:mutation`       | Stryker over everything the config mutates, every mutant run afresh (`--force`)      | the score is under its break threshold   |
 | `check`               | `lint`, `format:check`, `typecheck`, `test`: the fast gate, run by the pre-push hook | any step fails                           |
 
+Workers and Astro also have `types`, which generates the types their code relies on. The typed lint
+scripts and `typecheck` run it first, because code whose types are missing passes typed lint.
+
 Also defined for every repo type: `knip` (unused files, exports and dependencies),
 `test:mutation:diff` (Stryker on what changed against the base branch) and `check:full` (`check` without
 the plain `test` step, plus `knip`, coverage and the diff-scoped mutation run, so the tests run

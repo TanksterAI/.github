@@ -3,22 +3,50 @@ language: Tsx
 severity: error
 message: A test must not depend on the real clock or on randomness.
 note: >-
-  Inject the time, or use fake timers. For random inputs use a seeded generator (property tests do
-  this for you).
+  Inject the time, or set the system time first, in the same block or in a before hook. Elapsed-time
+  clocks need fake timers. For random inputs use a seeded generator (property tests do this for you).
 files:
-  - '**/*.test.ts'
-  - '**/*.test.tsx'
-  - '**/*.test.mts'
-  - '**/*.test.js'
-  - '**/*.test.mjs'
-  - '**/*.spec.ts'
+  - '**/*.{test,spec}.{ts,tsx,mts,cts,js,jsx,mjs,cjs}'
   - '**/test/**'
   - '**/tests/**'
+  - '**/__tests__/**'
+utils:
+  timers-are-fake:
+    inside:
+      stopBy: end
+      follows:
+        stopBy:
+          kind: expression_statement
+          regex: '^(?:vi|jest)\.useRealTimers\('
+        kind: expression_statement
+        regex: '^(?:before(?:Each|All)\([\s\S]*\b)?(?:vi|jest)\.useFakeTimers\('
+  date-is-set:
+    inside:
+      stopBy: end
+      follows:
+        stopBy:
+          kind: expression_statement
+          regex: '^(?:vi|jest)\.useRealTimers\('
+        kind: expression_statement
+        regex: '^(?:before(?:Each|All)\([\s\S]*\b)?(?:vi|jest)\.(?:[\s\S]*\bsetSystemTime\(\s*[^)\s]|useFakeTimers\(\{[^}]*\bnow\b)'
 rule:
   any:
-    - pattern: Date.now()
-    - pattern: new Date()
-    - pattern: Math.random()
-    - pattern: performance.now()
-    - pattern: crypto.randomUUID()
-    - pattern: crypto.getRandomValues($$$)
+    - any:
+        - kind: call_expression
+          has:
+            field: function
+            regex: '^(?:(?:globalThis|window|global|self)\.)?Date(?:\.now)?$'
+        - kind: new_expression
+          regex: '^new\s+(?:(?:globalThis|window|global|self)\.)?Date\s*(?:\(\s*\))?$'
+      not:
+        matches: date-is-set
+    - kind: call_expression
+      has:
+        field: function
+        regex: '^(?:(?:globalThis|window|global|self)\.)?(?:performance\.now|process\.hrtime(?:\.bigint)?)$'
+      not:
+        matches: timers-are-fake
+    - kind: call_expression
+      has:
+        field: function
+        regex: '^(?:[\w$]+\.)*(?:Math\.random|Temporal\.Now\.\w+|randomUUID|randomBytes|randomInt|randomFill|randomFillSync|getRandomValues)$'

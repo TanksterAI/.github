@@ -87,9 +87,17 @@ const astGrep = (cwd) => {
 
 const biome = (cwd) => {
   const result = tool('biome', ['lint', '--reporter=json', '--max-diagnostics=none', '.'], cwd);
+  const { diagnostics } = report('biome', result);
+  // A file with a syntax error has no findings of its own, so counting on would lower the baseline.
+  const unread = diagnostics.find(
+    ({ severity, category }) => severity === 'error' && !/^(?:lint|suppressions)\//.test(category),
+  );
+  if (unread) {
+    throw new UsageError(`biome could not read ${unread.location?.path} (${unread.category})`);
+  }
   return tally(
-    report('biome', result)
-      .diagnostics.filter((diagnostic) => diagnostic.severity === 'warning')
+    diagnostics
+      .filter((diagnostic) => diagnostic.severity === 'warning')
       .map((diagnostic) => `biome/${diagnostic.category}`),
   );
 };

@@ -4,20 +4,16 @@ severity: error
 message: Do not reach up three or more folders in a mock or dynamic import path.
 note: Use a path alias instead of a long relative path.
 rule:
-  any:
-    - pattern: vi.mock($PATH)
-    - pattern: vi.mock($PATH, $$$)
-    - pattern: vi.doMock($PATH)
-    - pattern: vi.doMock($PATH, $$$)
-    - pattern: vi.importActual($PATH)
-    - pattern: jest.mock($PATH)
-    - pattern: jest.mock($PATH, $$$)
-    - pattern: jest.doMock($PATH)
-    - pattern: jest.doMock($PATH, $$$)
-    - pattern: jest.requireActual($PATH)
-    - pattern: import($PATH)
-    - pattern: require($PATH)
-constraints:
-  PATH:
-    kind: string
-    regex: '^[''"`](?:\.\./){3,}'
+  kind: call_expression
+  all:
+    - has:
+        field: function
+        regex: '^(?:(?:vi|jest)\.(?:mock|doMock|unmock|doUnmock)|vi\.(?:importActual|importMock)|jest\.(?:requireActual|requireMock)|import|require)$'
+    - has:
+        field: arguments
+        has:
+          nthChild: 1
+          any:
+            - kind: string
+            - kind: template_string
+          regex: '^[''"`](?:\.\./){3,}'

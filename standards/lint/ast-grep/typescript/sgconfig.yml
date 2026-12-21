@@ -7,5 +7,6 @@ languageGlobs:
     - '**/*.cts'
     - '**/*.tsx'
     - '**/*.js'
+    - '**/*.jsx'
     - '**/*.mjs'
     - '**/*.cjs'

@@ -12,59 +12,24 @@ import functional from 'eslint-plugin-functional';
 import sonarjs from 'eslint-plugin-sonarjs';
 import tseslint from 'typescript-eslint';
 
-const beside = new URL('./lint.config.json', import.meta.url);
-const settings = JSON.parse(
-  readFileSync(
-    existsSync(beside) ? beside : new URL('./standards/lint/lint.config.json', import.meta.url),
-    'utf8',
-  ),
-);
-
-// The standards and advisories that look like ticket ids are listed once, in the ast-grep rule.
-const idRule = 'ast-grep/typescript/rules/comment-ticket-id.yml';
-const nearby = new URL(`./${idRule}`, import.meta.url);
-const ticketRule = readFileSync(
-  existsSync(nearby) ? nearby : new URL(`./standards/lint/${idRule}`, import.meta.url),
-  'utf8',
-);
-const [, ticketId] = /^\s*regex: '(.+)'$/m.exec(ticketRule);
-const [, standardIds] = /not:\s*regex: '(.+)'/.exec(ticketRule);
-
-/**
- * The ast-grep rule passes a whole comment that names a listed standard. This finds a ticket id in
- * such a comment, by testing what is left once the listed ids are taken out.
- */
-const ticketIdBesideStandard = {
-  meta: {
-    type: 'problem',
-    schema: [],
-    messages: { ticket: 'A comment names a ticket id beside a standard. Remove the ticket id.' },
-  },
-  create: (context) => ({
-    Program: () => {
-      const listed = new RegExp(standardIds, 'g');
-      const ticket = new RegExp(ticketId);
-      // biome-ignore lint/complexity/noForEach: the functional rules forbid a loop statement here
-      context.sourceCode
-        .getAllComments()
-        .filter(({ value }) => value.search(listed) >= 0 && ticket.test(value.replace(listed, '')))
-        .forEach(({ loc }) => {
-          context.report({ loc, messageId: 'ticket' });
-        });
-    },
-  }),
+/** A file of the lint slice: under standards/lint in a repository, beside this one here. */
+const shipped = (name) => {
+  const inRepository = new URL(`./standards/lint/${name}`, import.meta.url);
+  return existsSync(inRepository) ? inRepository : new URL(`./${name}`, import.meta.url);
 };
+const settings = JSON.parse(readFileSync(shipped('lint.config.json'), 'utf8'));
+const { house } = await import(shipped('house.mjs').href);
 
-const sourceFiles = ['**/*.{ts,tsx,mts,cts,js,mjs,cjs}'];
+const sourceFiles = ['**/*.{ts,tsx,mts,cts,js,jsx,mjs,cjs}'];
 const typescriptFiles = ['**/*.{ts,tsx,mts,cts}'];
-const testFiles = ['**/*.{test,spec}.*', '**/test/**', '**/tests/**'];
+const testFiles = ['**/*.{test,spec}.*', '**/{test,tests,__tests__}/**'];
 
 const plugins = {
   '@typescript-eslint': tseslint.plugin,
   'eslint-comments': eslintComments,
   functional,
   sonarjs,
-  house: { rules: { 'ticket-id-beside-standard': ticketIdBesideStandard } },
+  house,
 };
 
 const untypedRules = {
@@ -87,8 +52,11 @@ const untypedRules = {
   'sonarjs/no-duplicate-string': ['error', { threshold: 3 }],
   // Functional style as far as a linter can see it.
   'functional/no-let': 'error',
-  'functional/no-loop-statements': 'error',
+  // Side effects over a list have one form, for...of: Biome bans forEach, and this bans the loops
+  // that need a counter or a condition.
+  'house/for-of-only': 'error',
   'house/ticket-id-beside-standard': 'error',
+  'house/suppression-reason': 'error',
 };
 
 const typedRules = {
@@ -102,10 +70,16 @@ const typedRules = {
 
 const relaxedInTests = {
   'functional/no-let': 'off',
-  'functional/no-loop-statements': 'off',
+  'house/for-of-only': 'off',
   'functional/immutable-data': 'off',
   'sonarjs/no-duplicate-string': 'off',
   '@typescript-eslint/no-unsafe-type-assertion': 'off',
+};
+
+/** A test must run and must be able to fail. */
+const testRules = {
+  'house/real-assertion': 'error',
+  'house/tests-run': 'error',
 };
 
 const base = [
@@ -116,7 +90,7 @@ const base = [
     plugins,
     rules: untypedRules,
   },
-  { files: testFiles, rules: relaxedInTests },
+  { files: testFiles, rules: { ...relaxedInTests, ...testRules } },
 ];
 
 /** The fast tier. Reports nothing about directives for rules only the typed tier runs. */

@@ -2,10 +2,32 @@ id: no-empty-promise-catch
 language: Tsx
 severity: error
 message: A promise rejection handler must handle the error, not swallow it.
-note: A .catch callback that is empty or only returns undefined hides failures.
+note: >-
+  A handler that is empty, or that only returns a fixed empty value, hides failures whatever it
+  calls its parameter. Report the error, translate it or run a real fallback.
 rule:
   any:
-    - pattern: $PROMISE.catch(() => {})
-    - pattern: $PROMISE.catch(() => undefined)
-    - pattern: $PROMISE.catch(() => void 0)
-    - pattern: $PROMISE.catch(function () {})
+    - any:
+        - kind: arrow_function
+        - kind: function_expression
+      regex: '^(?:async\s+)?(?:(?:\([^)]*\)|[\w$]+)(?:\s*:[^=]+)?\s*=>\s*|function\b[^{]*)(?:undefined|null|void 0|true|false|\[\]|''''|""|\(\{\}\)|\{(?:\s|//[^\n]*|/\*[\s\S]*?\*/|;|return\b\s*(?:undefined|null|void 0|true|false|\[\]|''''|""|\{\})?)*\})$'
+    - any:
+        - kind: identifier
+        - kind: member_expression
+      regex: '^(?:[\w$]+\.)*(?:noop|noOp|NOOP|doNothing)$'
+  inside:
+    kind: arguments
+    inside:
+      kind: call_expression
+      has:
+        field: function
+        regex: '\.(?:catch|then)$'
+  not:
+    nthChild: 1
+    inside:
+      kind: arguments
+      inside:
+        kind: call_expression
+        has:
+          field: function
+          regex: '\.then$'

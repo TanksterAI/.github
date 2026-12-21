@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { readFileSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { exec, makeLintProject, readJson, write } from './helpers.mjs';
+import { exec, makeLintProject, readJson, run, write } from './helpers.mjs';
 
 const counts = (dir) =>
   exec(process.execPath, [join(dir, 'standards', 'lint', 'counts.mjs')], { cwd: dir });
@@ -54,8 +54,20 @@ test('findings in vendored standards, fixtures and generated folders are not cou
     'standards/typescript/example.ts': '// TODO: not ours\nexport const a = 1;\n',
     'src/fixtures/sample.ts': '// TODO: sample\nexport const a = 1;\n',
     'dist/out.js': '// TODO: built\n',
+    'build/out.js': '// TODO: built\n',
+    'reports/out.js': '// TODO: built\n',
   });
   assert.equal(JSON.parse(counts(dir).stdout)['ast-grep/comment-markers'], undefined);
+});
+
+test('a syntax error leaves the baseline alone', () => {
+  const dir = makeLintProject(MARKER);
+  ratchet(dir, '--update', '--init');
+  const before = readFileSync(join(dir, 'lint-ratchet.json'), 'utf8');
+  write(dir, { 'src/marker.ts': 'export const = ;\n' });
+  const result = run('npm', ['run', '--silent', 'lint:ratchet:update'], { cwd: dir });
+  assert.notEqual(result.status, 0, result.out);
+  assert.equal(readFileSync(join(dir, 'lint-ratchet.json'), 'utf8'), before);
 });
 
 test('a tool that cannot run fails the pipe instead of counting nothing', () => {
@@ -117,6 +129,6 @@ test('--update refuses to raise a count and leaves the baseline alone', () => {
 
 test('a baseline that is not valid is a usage error, not a pass', () => {
   const dir = makeLintProject();
-  writeFileSync(join(dir, 'lint-ratchet.json'), '{ not json');
+  writeFileSync(join(dir, 'lint-ratchet.json'), '[]');
   assert.equal(ratchet(dir).status, 2);
 });

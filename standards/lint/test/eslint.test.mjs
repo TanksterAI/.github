@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, readFileSync, realpathSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
+import { pathToFileURL } from 'node:url';
 import { bin, eslint, exec, makeLintProject, write } from './helpers.mjs';
 
 /** Untyped rules run in the fast tier. Each case: a rule id, a bad file and a good one. */
@@ -12,10 +13,56 @@ const untyped = [
     good: 'export const count = (): number => 5;\n',
   },
   {
-    rule: 'functional/no-loop-statements',
-    bad: 'export const sum = (items: readonly number[]): number => {\n  const parts: number[] = [];\n  for (const item of items) {\n    parts.push(item);\n  }\n  return parts.length;\n};\n',
-    good: 'export const sum = (items: readonly number[]): number => items.length;\n',
+    rule: '@typescript-eslint/ban-ts-comment',
+    bad: '// @ts-nocheck the whole file came from a vendor\nexport const a = 1;\n',
+    good: '// This file came from a vendor.\nexport const a = 1;\n',
   },
+  {
+    rule: '@typescript-eslint/ban-ts-comment',
+    bad: "// @ts-expect-error too short\nexport const wrong: number = 'x';\n",
+    good: "// @ts-expect-error the value is wrong on purpose for the example\nexport const wrong: number = 'x';\n",
+  },
+  {
+    rule: 'eslint-comments/no-unlimited-disable',
+    bad: '/* eslint-disable -- the whole file came from a vendor */\nexport let a = 1;\na = 2;\n',
+    good: '/* eslint-disable functional/no-let -- the whole file came from a vendor */\nexport let a = 1;\na = 2;\n',
+  },
+  ...[
+    'for (let at = 0; at < 9; at += 1) run(at);',
+    'for (const key in table) run(key);',
+    'while (run(1)) run(2);',
+    'do run(1); while (run(2));',
+  ].map((loop) => ({
+    rule: 'house/for-of-only',
+    bad: `${loop}\n`,
+    good: 'for (const item of items) run(item);\nfor await (const item of items) run(item);\n',
+  })),
+  ...[
+    '// ast-grep-ignore',
+    '/* ast-grep-ignore */',
+    '// kept for now, ast-grep-ignore',
+    '// ast-grep-ignore: no-double-assertion',
+    '// ast-grep-ignore: no-double-assertion -- x',
+    '// ast-grep-ignore no-double-assertion -- the vendor type is wrong upstream',
+    '// eslint-disable-next-line functional/no-let -- .',
+    '/* eslint-disable functional/no-let -- because */',
+    '// biome-ignore lint/suspicious/noExplicitAny: .',
+    '// biome-ignore-all lint/suspicious/noExplicitAny: x',
+    '// biome-ignore-start lint/suspicious/noExplicitAny: ok ok',
+    '// @ts-expect-error xxxxxxxxxxxxxx',
+  ].map((comment) => ({
+    rule: 'house/suppression-reason',
+    bad: `const a = 1;\n${comment}\n\nexport const b = a;\n`,
+    good: [
+      '// ast-grep-ignore: no-double-assertion, comment-banner -- the vendor type is wrong upstream',
+      '/* eslint-disable functional/no-let -- the parser keeps its position here */',
+      '/* eslint-enable functional/no-let */',
+      '// biome-ignore lint/suspicious/noExplicitAny: the vendor type is any and cannot change',
+      '// biome-ignore-end lint/suspicious/noExplicitAny: x',
+      '// @ts-expect-error the value is wrong on purpose for the example',
+      'export const a = 1;\n',
+    ].join('\n'),
+  })),
   {
     rule: '@typescript-eslint/ban-ts-comment',
     bad: "// @ts-ignore\nexport const wrong: number = 'x';\n",
@@ -53,16 +100,125 @@ const untyped = [
   },
 ];
 
-for (const { rule, bad, good } of untyped) {
-  test(`untyped tier: ${rule} fires on bad code and stays quiet on good code`, () => {
-    const dir = makeLintProject({ 'src/case.ts': bad });
-    const flagged = eslint(dir, ['src/case.ts']);
-    assert.ok(flagged.rules.has(rule), `${rule} missing in ${[...flagged.rules].join()}`);
-    write(dir, { 'src/case.ts': good });
-    const clean = eslint(dir, ['src/case.ts']);
-    assert.ok(!clean.rules.has(rule), clean.messages.map((message) => message.message).join('\n'));
+/** What a test must not do, each beside what it should do instead. */
+const inTest = (body) => `it('a', (ctx) => {\n  ${body}\n});\n`;
+const hollow = [
+  ...['expect(run());', 'expect(run()).toBe;', 'expect(run()).not;', 'await expect(run());'],
+  ...['expect.soft(run());', 'ctx.expect(run());', 'expect(run()).resolves;'],
+  ...['expect(true).toBe(true);', 'expect(1 + 1).toEqual(2);', 'expect(!0).toBeTruthy();'],
+  ...['expect(`a`).toBe("a");', 'expect([1]).toEqual([2]);', 'expect({ a: 1 }).toEqual({ a: 2 });'],
+  ...['expect(undefined).toBeUndefined();', 'expect(true as boolean).toBe(true);'],
+  ...['expect.soft(true).toBe(true);', 'expect(out).toBe(out);', 'expect(out.a).toEqual(out.a);'],
+].map((body) => ({
+  rule: 'house/real-assertion',
+  file: 'case.test.ts',
+  bad: inTest(body),
+  good: [
+    ...[
+      'expect(run()).toBe(1);',
+      'await expect(run()).resolves.toBe(1);',
+      'expect.poll(run).toBe(1);',
+    ],
+    ...['expect(1).toBe(run());', 'expect(run()).toBe(run());', 'expect(out).to.be.ok;'],
+    ...[
+      'expect.assertions(1);',
+      // biome-ignore lint/suspicious/noTemplateCurlyInString: the snippet itself holds the template
+      'expect(`a${run()}`).toBe("a1");',
+      'expect(() => run(1)).toThrow();',
+    ],
+  ]
+    .map(inTest)
+    .join(''),
+}));
+const unrun = [
+  ...['it.skipIf(slow)', 'it.runIf(slow)', 'describe.skipIf(slow)', 'test.fails', 'it.failing'],
+  ...['test.concurrent.runIf(slow)', 'suite.skipIf(slow)', 'it.fails.each([1])'],
+]
+  .map((call) => `${call}('a', () => { run(); });\n`)
+  .concat([
+    "it.todo('a');\n",
+    "bench.todo('a');\n",
+    ...['skip', 'only', 'todo', 'fails'].map((key) => `it('a', { ${key}: true }, () => {});\n`),
+    "describe('a', { skip: process.env.CI === undefined }, () => {});\n",
+    "it('a', { skip }, () => {});\n",
+    "it.concurrent('a', () => {}, { 'skip': true });\n",
+    inTest('ctx.skip();'),
+    inTest('if (slow) ctx.skip();'),
+    inTest('run(() => ctx.todo());'),
+    "it('a', ({ skip }) => {\n  skip();\n});\n",
+    "it('a', function (t) {\n  t.skip();\n});\n",
+    'beforeEach((context) => context.skip());\n',
+  ])
+  .map((bad) => ({
+    rule: 'house/tests-run',
+    file: 'case.test.ts',
+    bad,
+    good: [
+      "it.each([{ skip: true }])('a', () => {});\nit.concurrent('a', () => {});\n",
+      "it('a', { retry: 2, skip: false }, () => {\n  cursor.skip(5);\n  skip(5);\n});\n",
+      "// eslint-disable-next-line house/tests-run -- needs a container runtime, which laptops lack\nit.skipIf(slow)('a', () => {});\n",
+      "register('a', { skip: true });\nstream.on('data', (chunk) => chunk.skip());\n",
+    ].join(''),
+  }));
+
+/** Lints every case in one project, so the tool starts once, and returns the rules per file. */
+const judge = (table, tier) => {
+  const dir = makeLintProject();
+  const name = (index, kind) => `src/${kind}-${index}/${table[index].file ?? 'case.ts'}`;
+  const files = table.flatMap((entry, index) => [
+    [name(index, 'bad'), entry.bad],
+    [name(index, 'good'), entry.good],
+  ]);
+  write(dir, Object.fromEntries(files));
+  const { messages } = eslint(dir, ['src'], tier);
+  return (index, kind) =>
+    messages.filter((message) => message.file === join(realpathSync(dir), name(index, kind)));
+};
+
+const provenIn = (tier, table) => {
+  test(`${tier} tier: each rule fires on its bad code and stays quiet on its good code`, () => {
+    const found = judge(table, { typed: tier === 'typed' });
+    const wrong = table.flatMap(({ rule, bad, good }, index) => {
+      const has = (kind) => found(index, kind).some((message) => message.ruleId === rule);
+      const broken = ['bad', 'good'].flatMap((kind) =>
+        found(index, kind).filter((message) => message.fatal),
+      );
+      return [
+        ...(has('bad') ? [] : [`${rule} missed: ${bad}`]),
+        ...(has('good') ? [`${rule} fired on: ${good}`] : []),
+        ...broken.map((message) => `${rule} case does not parse: ${message.message}`),
+      ];
+    });
+    assert.deepEqual(wrong, []);
   });
-}
+};
+provenIn('untyped', [...untyped, ...hollow, ...unrun]);
+
+test('every configured rule has a case, so none can be switched off unnoticed', async () => {
+  const dir = makeLintProject();
+  const config = await import(pathToFileURL(join(dir, 'eslint.shared.mjs')).href);
+  const on = config.typed.flatMap((entry) =>
+    Object.entries(entry.rules ?? {})
+      .filter(([, level]) => level !== 'off')
+      .map(([rule]) => rule),
+  );
+  const proven = [...untyped, ...hollow, ...unrun, ...typed].map((entry) => entry.rule);
+  assert.deepEqual([...new Set(on)].sort(), [...new Set(proven)].sort());
+});
+
+test('the test rules cover every spelling of a test file, and only those', () => {
+  const body = "it.todo('a');\n";
+  const names = ['test', 'spec']
+    .flatMap((kind) =>
+      ['ts', 'tsx', 'mts', 'cts', 'js', 'jsx', 'mjs', 'cjs'].map((e) => `src/a.${kind}.${e}`),
+    )
+    .concat(['test/helper.ts', 'src/tests/helper.ts', 'src/__tests__/helper.ts']);
+  const dir = makeLintProject(Object.fromEntries([...names, 'src/plain.ts'].map((n) => [n, body])));
+  const { messages } = eslint(dir, ['src', 'test']);
+  const hit = messages.filter((message) => message.ruleId === 'house/tests-run');
+  const root = realpathSync(dir);
+  assert.deepEqual(hit.map((m) => m.file.slice(root.length + 1)).sort(), names.sort());
+});
 
 const typed = [
   {
@@ -81,6 +237,11 @@ const typed = [
     good: "export const parsed = Number(JSON.parse('1'));\n",
   },
   {
+    rule: '@typescript-eslint/no-unnecessary-type-assertion',
+    bad: "const text: string = 'a';\nexport const same = text as string;\n",
+    good: "const text: unknown = 'a';\nexport const same = String(text);\n",
+  },
+  {
     rule: 'functional/immutable-data',
     bad: 'export const build = (): number[] => {\n  const items: number[] = [];\n  items.push(1);\n  return items;\n};\n',
     good: 'export const build = (): readonly number[] => [1];\n',
@@ -92,16 +253,7 @@ const typed = [
   },
 ];
 
-for (const { rule, bad, good } of typed) {
-  test(`typed tier: ${rule} fires on bad code and stays quiet on good code`, () => {
-    const dir = makeLintProject({ 'src/case.ts': bad });
-    const flagged = eslint(dir, ['src/case.ts'], { typed: true });
-    assert.ok(flagged.rules.has(rule), `${rule} missing in ${[...flagged.rules].join()}`);
-    write(dir, { 'src/case.ts': good });
-    const clean = eslint(dir, ['src/case.ts'], { typed: true });
-    assert.ok(!clean.rules.has(rule), clean.messages.map((message) => message.message).join('\n'));
-  });
-}
+provenIn('typed', typed);
 
 test('the clean repository passes both tiers', () => {
   const dir = makeLintProject();
@@ -155,14 +307,14 @@ test('a directive for a type-aware rule is not called unused by the fast tier', 
   assert.deepEqual(eslint(dir, ['src/typed-directive.ts'], { typed: true }).messages, []);
 });
 
-test('tests may use let and loops; the other rules still apply to them', () => {
+test('tests may use let and any loop; the other rules still apply to them', () => {
   const dir = makeLintProject({
     'test/loop.test.ts':
-      "import { expect, it } from 'vitest';\n\nit('loops', () => {\n  let total = 0;\n  for (const n of [1, 2]) {\n    total += n;\n  }\n  expect(total).toBe(3);\n});\n",
+      "import { expect, it } from 'vitest';\n\nit('loops', () => {\n  let total = 0;\n  while (total < 3) {\n    total += 1;\n  }\n  expect(total).toBe(3);\n});\n",
   });
   const result = eslint(dir, ['test/loop.test.ts']);
   assert.ok(!result.rules.has('functional/no-let'));
-  assert.ok(!result.rules.has('functional/no-loop-statements'));
+  assert.ok(!result.rules.has('house/for-of-only'));
 });
 
 test('a baseline suppresses what exists and fails on anything new', () => {

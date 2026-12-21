@@ -9,17 +9,17 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { fragment } from '../../typescript/package-fragment.mjs';
 import {
-  BIOME_STUB,
+  adoption,
   bin,
   makeProject,
+  own,
   readJson,
   run,
   std,
-  TSCONFIG_STUB,
   versions,
 } from '../../typescript/test/helpers.mjs';
 
-export { bin, readJson, run, std, versions };
+export { adoption, bin, own, readJson, run, std, versions };
 
 export const here = dirname(fileURLToPath(import.meta.url));
 export const lint = dirname(here);
@@ -66,6 +66,10 @@ export function scan(target, { cwd = target, config = sgConfig, extra = [] } = {
   const result = exec(bin('ast-grep'), ['scan', '-c', config, '--json=stream', ...extra, '.'], {
     cwd,
   });
+  // Exit 1 with nothing printed is a rule file that does not parse, not a clean scan.
+  if (![0, 1].includes(result.status) || (result.status === 1 && !result.stdout)) {
+    throw new Error(`ast-grep did not run its rules:\n${result.stderr}`);
+  }
   const findings = result.stdout
     .split('\n')
     .filter(Boolean)
@@ -73,44 +77,18 @@ export function scan(target, { cwd = target, config = sgConfig, extra = [] } = {
   return { ...result, findings };
 }
 
-const managed = (name) => ({ copy: join(lint, name) });
-
 /**
- * A repository adopted the way README.md says: the managed files at the root, the thin stubs,
- * the vendored lint directory (without its tests) and a small clean source tree. `extra` adds
- * or replaces files (path -> content).
+ * A Node repository adopted the way the TypeScript README says, with a small clean source tree.
+ * `extra` adds or replaces files (path -> content).
  */
 export function makeLintProject(extra = {}) {
-  const dir = makeProject(
-    '',
-    {
-      'biome.shared.json': { copy: join(std, 'biome.shared.json') },
-      'tsconfig.shared.json': { copy: join(std, 'tsconfig.shared.json') },
-      'knip.json': { copy: join(std, 'knip.json') },
-      'biome.json': BIOME_STUB,
-      'tsconfig.json': TSCONFIG_STUB,
-      'eslint.shared.mjs': managed('eslint.shared.mjs'),
-      'depcruise.shared.mjs': managed('depcruise.shared.mjs'),
-      'eslint.config.mjs': { copy: join(lint, 'stubs', 'eslint.config.mjs') },
-      'eslint.typed.config.mjs': { copy: join(lint, 'stubs', 'eslint.typed.config.mjs') },
-      '.dependency-cruiser.mjs': { copy: join(lint, 'stubs', '.dependency-cruiser.mjs') },
-      'package.json': `${JSON.stringify(
-        { name: 'adopted', private: true, type: 'module', ...fragment('node') },
-        null,
-        2,
-      )}\n`,
-    },
-    undefined,
-  );
-  cpSync(join(fixtures, 'repo'), dir, { recursive: true });
-  cpSync(lint, join(dir, 'standards', 'lint'), {
-    recursive: true,
-    filter: (source) => source !== here,
+  const body = { name: 'adopted', private: true, type: 'module', ...fragment('node') };
+  const dir = makeProject('', {
+    ...adoption('node'),
+    'package.json': `${JSON.stringify(body, null, 2)}\n`,
   });
-  for (const [target, content] of Object.entries(extra)) {
-    mkdirSync(dirname(join(dir, target)), { recursive: true });
-    writeFileSync(join(dir, target), content);
-  }
+  cpSync(join(fixtures, 'repo'), dir, { recursive: true });
+  write(dir, extra);
   return dir;
 }
 

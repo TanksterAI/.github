@@ -2,20 +2,42 @@ id: no-sleep-in-tests
 language: Tsx
 severity: error
 message: A test must not wait for real time.
-note: Use fake timers, or wait on the event the test is about.
+note: >-
+  Turn on fake timers first, in the same block or in a before hook, or wait on the event the test is
+  about. Fake timers do not reach the promise timers module or the atomics wait, so those are never
+  allowed.
 files:
-  - '**/*.test.ts'
-  - '**/*.test.tsx'
-  - '**/*.test.mts'
-  - '**/*.test.js'
-  - '**/*.test.mjs'
-  - '**/*.spec.ts'
+  - '**/*.{test,spec}.{ts,tsx,mts,cts,js,jsx,mjs,cjs}'
   - '**/test/**'
   - '**/tests/**'
+  - '**/__tests__/**'
+utils:
+  timers-are-fake:
+    inside:
+      stopBy: end
+      follows:
+        stopBy:
+          kind: expression_statement
+          regex: '^(?:vi|jest)\.useRealTimers\('
+        kind: expression_statement
+        regex: '^(?:before(?:Each|All)\([\s\S]*\b)?(?:vi|jest)\.useFakeTimers\('
+        not:
+          regex: 'toFake'
+          not:
+            regex: 'toFake[^\]]*setTimeout'
 rule:
   any:
-    - pattern: setTimeout($$$)
-    - pattern: setInterval($$$)
-    - pattern: setImmediate($$$)
-    - pattern: sleep($$$)
-    - pattern: delay($$$)
+    - kind: call_expression
+      has:
+        field: function
+        regex: '^(?:(?:globalThis|window|global|self)\.)?(?:setTimeout|setInterval|setImmediate|sleep|delay)$'
+      not:
+        matches: timers-are-fake
+    - kind: call_expression
+      has:
+        field: function
+        regex: '^(?:Atomics\.(?:wait|waitAsync)|scheduler\.wait)$'
+    - kind: import_statement
+      regex: '[''"](?:node:)?timers/promises[''"]'
+    - kind: call_expression
+      regex: '^(?:import|require)\([''"](?:node:)?timers/promises[''"]'

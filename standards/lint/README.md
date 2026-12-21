@@ -5,6 +5,7 @@ the file that applies it. This page only points.
 
 - Ignore list, read by every tool that can read a JSON file: [`lint.config.json`](lint.config.json)
 - Untyped and typed ESLint rules, one shared suppressions file: [`eslint.shared.mjs`](eslint.shared.mjs)
+- House ESLint rules that no published plugin has: [`house.mjs`](house.mjs)
 - Import boundaries for source, tests and mocks: [`depcruise.shared.mjs`](depcruise.shared.mjs)
 - The per-rule count collector, which reads every tool and prints JSON: [`counts.mjs`](counts.mjs)
 - The count ratchet, shared by every language and byte-identical across repositories: [`ratchet.py`](ratchet.py)
@@ -20,3 +21,46 @@ the file that applies it. This page only points.
 
 Two tiers run the same rule set. The fast tier runs at commit, the typed tier at push and in CI.
 Thresholds and levels live in the config files above, never in this page or in test names.
+
+The files a repository copies, and where they go, are listed once, in
+[the TypeScript README](../typescript/README.md).
+
+## Adopting with a backlog
+
+Findings that exist on the day of adoption are recorded once and may only shrink. In order:
+
+```sh
+npm run format
+npm run lint:baseline
+npm run lint:ratchet:update -- --init
+npm run check
+```
+
+Commit the two files this writes: `eslint-suppressions.json` holds the ESLint findings and
+`lint-ratchet.json` the counts of everything else. Two kinds of finding have no baseline. A Biome
+error is fixed, or its rule is set to `warn` in the repository's own `biome.json`, which makes the
+ratchet count it. A knip finding is fixed.
+
+## Bringing the backlog down
+
+After fixing recorded findings, lock the gain in and commit both files:
+
+```sh
+npm run lint:prune
+npm run lint:ratchet:update
+```
+
+## Switching a check off for one line
+
+Each tool has its own comment for that, and each needs the rule it is for and a reason in words; a
+comment without them is an error. This is also the way to keep a test that can run only in some
+places: suppress the line and say what is missing elsewhere.
+
+## Known limits
+
+- The import boundaries cover one source root, `src` unless the `.dependency-cruiser.mjs` stub passes
+  another. In a monorepo the other packages are checked for cycles only, because the package scripts
+  read just that one stub.
+- A bare number sign with digits is not reported as an issue reference: it can as well be a colour.
+- A snapshot, sleep or clock hidden behind a helper with another name is not seen.
+- Typed linting reports a file that no `tsconfig` includes as an error: add it to `include`.

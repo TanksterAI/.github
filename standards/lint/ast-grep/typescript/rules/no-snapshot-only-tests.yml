@@ -6,19 +6,19 @@ note: >-
   A snapshot records whatever the code does today. Add an explicit assertion about the behaviour
   that matters.
 rule:
-  any:
-    - pattern: it($NAME, $BODY)
-    - pattern: it($NAME, $BODY, $$$)
-    - pattern: test($NAME, $BODY)
-    - pattern: test($NAME, $BODY, $$$)
-  has:
-    stopBy: end
-    kind: property_identifier
-    regex: '^to(?:Match|ThrowErrorMatching)(?:Inline)?Snapshot$'
+  kind: call_expression
+  all:
+    - has:
+        field: function
+        regex: '^(?:it|test)\b'
+    - has:
+        stopBy: end
+        kind: property_identifier
+        regex: '^to(?:Match|ThrowErrorMatching)(?:Inline|File)?Snapshot$'
   not:
     has:
       stopBy: end
-      kind: property_identifier
-      regex: '^to[A-Z]'
+      kind: member_expression
+      regex: '^expect(?:\.\w+)?\([\s\S]*\.to[A-Z]\w*$'
       not:
-        regex: '^to(?:Match|ThrowErrorMatching)(?:Inline)?Snapshot$'
+        regex: '\.to(?:Match|ThrowErrorMatching)(?:Inline|File)?Snapshot$'

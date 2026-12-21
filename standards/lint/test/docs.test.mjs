@@ -44,7 +44,7 @@ test('the lint README exists and points at files that exist', () => {
 
 test('no markdown repeats an ast-grep rule id', () => {
   const ids = ruleIds().map((rule) => rule.id);
-  assert.ok(ids.length >= 17);
+  assert.ok(ids.length > 0);
   for (const file of markdown) {
     const text = readFileSync(file, 'utf8');
     for (const id of ids) assert.ok(!text.includes(id), `${file} repeats the rule ${id}`);

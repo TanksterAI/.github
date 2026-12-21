@@ -11,15 +11,16 @@
       "**",
       "!**/node_modules",
       "!**/dist",
-      "!**/build",
-      "!**/coverage",
-      "!**/reports",
+      "!build",
+      "!coverage",
+      "!reports",
       "!**/.stryker-tmp",
       "!**/.wrangler",
       "!**/.astro",
       "!**/vendor",
       "!**/worker-configuration.d.ts",
       "!**/package-lock.json",
+      "!eslint-suppressions.json",
       "!**/standards",
       "!**/*.shared.mjs"
     ]
@@ -144,7 +145,7 @@
   },
   "overrides": [
     {
-      "includes": ["**/*.test.ts", "**/*.test.tsx", "**/test/**", "**/tests/**"],
+      "includes": ["**/*.test.*", "**/*.spec.*", "**/test/**", "**/tests/**", "**/__tests__/**"],
       "linter": {
         "rules": {
           "style": {

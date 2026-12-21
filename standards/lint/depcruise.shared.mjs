@@ -6,10 +6,10 @@
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { join, sep } from 'node:path';
 
-const beside = new URL('./lint.config.json', import.meta.url);
+const inRepository = new URL('./standards/lint/lint.config.json', import.meta.url);
 const settings = JSON.parse(
   readFileSync(
-    existsSync(beside) ? beside : new URL('./standards/lint/lint.config.json', import.meta.url),
+    existsSync(inRepository) ? inRepository : new URL('./lint.config.json', import.meta.url),
     'utf8',
   ),
 );
@@ -25,6 +25,7 @@ const globToRegex = (glob) => {
   return `${leading ? '(^|/)' : '^'}${body}${trailing ? '(/|$)' : '$'}`;
 };
 
+const TEST_FILES = ['(^|/)(test|tests|__tests__)/', '\\.(test|spec)\\.'];
 const SCRIPT = '[cm]?[jt]sx?';
 
 /** Every folder called internal under `root`, as a path from the repository root. */
@@ -105,8 +106,8 @@ export const config = ({
         name: 'src-not-to-test',
         severity: 'error',
         comment: 'Production code does not depend on tests.',
-        from: { path: `^${src}/`, pathNot: '\\.(test|spec)\\.' },
-        to: { path: ['^(test|tests)/', '\\.(test|spec)\\.'] },
+        from: { path: `^${src}/`, pathNot: TEST_FILES },
+        to: { path: TEST_FILES },
       },
     ],
     options: {
