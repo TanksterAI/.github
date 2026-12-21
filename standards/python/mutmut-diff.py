@@ -39,6 +39,10 @@ outright leaves the lock behind: check that no run is active, then delete it.
 An edit made to the config by its owner in the moment between the script's read
 and its replace is not protected, so keep the config idle while a run goes.
 
+`--write` refuses a block that holds a selection it did not write. SIGINT, SIGTERM
+and SIGHUP end `--run` in order: mutmut is stopped, the block is put back, and the
+exit code is 128 plus the signal's number.
+
 `--run` puts back only the managed block, never the rest of the file, so edits
 made to other tables while mutmut runs are kept. It gives mutmut a new, private
 cache directory (under TMPDIR) and removes it afterwards, because mutmut does not
@@ -57,6 +61,7 @@ import hashlib
 import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -64,6 +69,7 @@ import tomllib
 from collections import Counter
 from collections.abc import Iterator
 from pathlib import Path
+from types import FrameType
 
 BEGIN = "# >>> mutmut-diff"
 END = "# <<< mutmut-diff"
@@ -88,6 +94,7 @@ _BLOCK = re.compile(
 _RESULT_LINE = re.compile(r"^[ \t]*(\S+): ([^\n]*\S)[ \t]*$", re.M)
 PASSING_STATUSES = ("killed", "caught by type check")
 SHOWN_MUTANTS = 20
+STOP_GRACE_SECONDS = 3
 _TEST_DIRS = frozenset({"test", "tests"})
 _TOML_ESCAPE = {'"': '\\"', "\\": "\\\\"}
 
@@ -351,11 +358,16 @@ def _find_block(path: Path, text: str) -> re.Match[str]:
         table = tomllib.loads(m["body"])
     except tomllib.TOMLDecodeError as exc:
         raise _bad_config(path, f"the managed block is not valid TOML: {exc}") from None
-    if FILLED.strip() in m["body"].splitlines():
+    if _is_filled(m["body"]):
         table.pop("mutants_dir", None)  # a run's private cache directory
     if not _may_be_block(table):
         raise _bad_config(path, "the managed block may hold only only_mutate, a list of strings")
     return m
+
+
+def _is_filled(body: str) -> bool:
+    """Whether this script filled the block (--write, or --run while it goes)."""
+    return FILLED.strip() in body.splitlines()
 
 
 def _may_be_block(table: dict[str, object]) -> bool:
@@ -488,6 +500,15 @@ def _saved_selection(config: Path) -> str | None:
             "changed outside the managed block since the interrupted run (another branch, or an "
             f"edit), so nothing was changed. Set the block by hand from {saved}, then delete it",
         )
+    block = read_block(config)
+    by_run = _is_filled(block) and "mutants_dir" in tomllib.loads(block)
+    if not by_run and block.replace("\r\n", "\n") != text.replace("\r\n", "\n"):
+        raise _bad_config(
+            config,
+            "the managed block is neither what the interrupted run wrote nor what it saved "
+            "(another branch, or an edit), so nothing was changed. If the block is right as it "
+            f"is, delete {saved}",
+        )
     return text
 
 
@@ -524,38 +545,119 @@ def _restore(config: Path, original: str) -> bool:
     return _drop_saved(config)
 
 
+class _Signals:
+    """Turns SIGINT, SIGTERM and SIGHUP into an orderly end of --run: mutmut is stopped, the
+    block put back, the lock and the cache removed, and the exit code is 128 plus the
+    signal's number.
+
+    The signal is only noted, and acted on where mutmut is waited for, so it can never cut the
+    restore short. A signal the caller ignores stays ignored (nohup).
+    """
+
+    def __init__(self) -> None:
+        self.caught = 0
+        self.waiting = False
+
+    def _note(self, signum: int, _frame: FrameType | None) -> None:
+        first = not self.caught
+        self.caught = self.caught or signum
+        if first and self.waiting:
+            raise SystemExit(128 + signum)
+
+    @contextlib.contextmanager
+    def handled(self) -> Iterator[None]:
+        self.caught = 0
+        names = [n for n in ("SIGINT", "SIGTERM", "SIGHUP") if hasattr(signal, n)]
+        old = {signal.Signals[n]: signal.getsignal(signal.Signals[n]) for n in names}
+        taken = {s: handler for s, handler in old.items() if handler is not signal.SIG_IGN}
+        for s in taken:
+            signal.signal(s, self._note)
+        try:
+            yield
+        finally:
+            # Once one is caught the process is about to exit, and a repeat must not change how
+            # it ends. Python resets its own handlers while it exits, but leaves SIG_IGN alone.
+            for s, handler in taken.items():
+                signal.signal(s, signal.SIG_IGN if self.caught else handler)
+        self.check()
+
+    def check(self) -> None:
+        if self.caught:
+            raise SystemExit(128 + self.caught)
+
+    def communicate(self, child: subprocess.Popen[str]) -> tuple[str, str]:
+        """The child's output; the child and its workers are stopped if anything interrupts."""
+        try:
+            self.waiting = True
+            self.check()
+            return child.communicate()
+        except BaseException:
+            self.waiting = False
+            _stop(child)
+            raise
+        finally:
+            self.waiting = False
+
+
+_SIGNALS = _Signals()
+
+
+def _stop(child: subprocess.Popen[str]) -> None:
+    """End mutmut and the workers it forked: they share a process group of their own."""
+    if os.name != "posix":
+        child.kill()
+        child.wait()
+        return
+    with contextlib.suppress(ProcessLookupError, PermissionError):
+        os.killpg(child.pid, signal.SIGTERM)
+    with contextlib.suppress(subprocess.TimeoutExpired):
+        child.wait(timeout=STOP_GRACE_SECONDS)
+    with contextlib.suppress(ProcessLookupError, PermissionError):
+        os.killpg(child.pid, signal.SIGKILL)
+    child.wait()
+
+
+def _mutmut(*args: str, capture: bool = True) -> subprocess.CompletedProcess[str]:
+    """Every start of mutmut goes through here, so one that fails is exit 2, never exit 1."""
+    _SIGNALS.check()
+    cmd = [sys.executable, "-m", "mutmut", *args]
+    pipe = subprocess.PIPE if capture else None
+    try:
+        child = subprocess.Popen(  # noqa: S603
+            cmd,
+            stdout=pipe,
+            stderr=pipe,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            process_group=0 if os.name == "posix" else None,
+        )
+    except OSError as exc:
+        print(f"mutmut-diff: cannot start mutmut {args[0]}: {exc}", file=sys.stderr)
+        raise SystemExit(EXIT_USAGE) from None
+    with child:
+        out, err = _SIGNALS.communicate(child)
+    return subprocess.CompletedProcess(cmd, child.returncode, out, err)
+
+
 def _show(results: str) -> None:
     """The change each unkilled mutant makes. mutmut cannot show it once its cache is gone."""
     names = [
         name for name, status in _RESULT_LINE.findall(results) if status not in PASSING_STATUSES
     ]
     for name in names[:SHOWN_MUTANTS]:
-        r = subprocess.run(  # noqa: S603
-            [sys.executable, "-m", "mutmut", "show", name],
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            check=False,
-        )
+        r = _mutmut("show", name)
         print(r.stdout if r.returncode == 0 else f"mutmut-diff: cannot show {name}")
     if len(names) > SHOWN_MUTANTS:
         print(f"mutmut-diff: {len(names) - SHOWN_MUTANTS} more unkilled mutants are not shown")
 
 
 def _mutmut_and_gate(max_survivors: int | None) -> int:
-    run = subprocess.run([sys.executable, "-m", "mutmut", "run"], check=False)
+    run = _mutmut("run", capture=False)
     if run.returncode != 0:
         print(f"mutmut-diff: mutmut run exited {run.returncode}", file=sys.stderr)
         return EXIT_USAGE
-    res = subprocess.run(
-        [sys.executable, "-m", "mutmut", "results"],
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-        check=False,
-    )
+    res = _mutmut("results")
     if res.returncode != 0:
         print(f"mutmut-diff: mutmut results exited {res.returncode}", file=sys.stderr)
         print(res.stderr, end="", file=sys.stderr)
@@ -706,7 +808,7 @@ def main(argv: list[str] | None = None) -> int:
                 block = read_block(args.config)
                 if saved is not None:
                     write_block(args.config, saved)
-                elif FILLED.strip() in block.splitlines():
+                elif _is_filled(block):
                     write_block(args.config, EMPTY)
                 elif tomllib.loads(block).get("only_mutate"):
                     print(
@@ -742,13 +844,21 @@ def main(argv: list[str] | None = None) -> int:
     body = render_only_mutate(files)
 
     if args.run:
-        with exclusive(args.config):
+        with _SIGNALS.handled(), exclusive(args.config):
             return run_mutmut(args.config, body, args.max_survivors)
     if args.write:
         try:
             with exclusive(args.config):
                 if os.path.lexists(saved_path(args.config)):
                     _refuse_pending(args.config)
+                block = read_block(args.config)
+                if not _is_filled(block) and tomllib.loads(block).get("only_mutate"):
+                    raise _bad_config(
+                        args.config,
+                        "the managed block holds a selection this script did not write, and "
+                        "--write would lose it. Empty the block first, or use --run, which "
+                        "puts it back",
+                    )
                 write_block(args.config, FILLED + body)
         except (OSError, UnicodeDecodeError) as exc:
             print(

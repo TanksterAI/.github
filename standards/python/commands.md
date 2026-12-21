@@ -42,20 +42,36 @@ tests that reach each mutant on every Python version it supports. Below 3.12 it
 also turns on a reentrancy guard. So 3.12 or newer is recommended for the
 mutation step, not required; the repo can run it on 3.11.
 
-If a `--run` is killed outright (SIGKILL, power loss), the `finally` that puts the
-block back never runs and the managed block stays filled in the working tree. The
-killed run also leaves its lock file, `pyproject.toml.mutmut-diff.lock`, and every
-write (`--write`, `--run`, `--restore`) refuses with exit 2 while it exists. Recover
-in this order: check that no run is active, delete the lock file, run
-`python scripts/mutmut-diff.py --restore` to put the block back as it was (the killed
-run saved it in `pyproject.toml.mutmut-diff.saved`), then check
-`git diff pyproject.toml` before committing. `--restore` refuses a saved copy it
-cannot verify (not a regular file, or not an `only_mutate` list) and changes nothing:
-compare it with `git diff pyproject.toml`, then delete it by hand. It also refuses when
-anything outside the block changed since the interrupted run (you switched branch, or edited
-a setting), because the saved selection belongs to the old file: so restore before you do
-either, or set the block by hand and delete the copy. With no saved copy it
-empties only a block this script filled: a selection of your own is left as it is.
+SIGINT, SIGTERM and SIGHUP (Ctrl-C, a cancelled job, a closed terminal) end a `--run` in
+order: it stops mutmut, puts the block back and removes its files, then exits with 128 plus
+the signal's number.
+
+SIGKILL and power loss cannot be handled. They leave behind:
+
+- the managed block, filled, in `pyproject.toml`;
+- the lock file, `pyproject.toml.mutmut-diff.lock`: every write (`--write`, `--run`,
+  `--restore`) refuses with exit 2 while it exists;
+- the original block, in `pyproject.toml.mutmut-diff.saved`;
+- mutmut's cache, a directory named `mutmut-diff-*` under `TMPDIR` (or `/tmp`);
+- perhaps mutmut itself, still running.
+
+Recover in this order: stop any mutmut that still runs, delete the lock file, run
+`python scripts/mutmut-diff.py --restore` to put the block back as it was, check
+`git diff pyproject.toml` before committing, then delete the cache directory.
+
+`--restore` changes nothing and exits 2 when it cannot be sure the saved copy belongs in
+this file:
+
+- the copy is not a regular file, or not an `only_mutate` list;
+- anything outside the block changed since the run (you switched branch, or edited a
+  setting);
+- the block is neither what the run wrote nor what it saved (a branch that differs only
+  there).
+
+So restore before you switch branch or edit. Otherwise set the block by hand from the copy,
+then delete the copy. With no saved copy, `--restore` empties only a block this script
+filled: a selection of your own is left as it is. `--write` refuses to replace one, since it
+keeps no copy; `--run` does keep one and puts it back.
 
 `--run` gives mutmut a new, private cache directory each time and removes it afterwards,
 because mutmut does not notice a new selection and would reuse stale results. It never
@@ -95,5 +111,6 @@ Versions were checked against PyPI on 19 December 2026.
 | --- | --- |
 | 0 | done (with `--run`: mutmut finished and unkilled mutants are within `--max-survivors`, or no limit was set) |
 | 1 | unkilled mutants above `--max-survivors`: every mutant `mutmut results` lists that is not `killed` or `caught by type check` (`survived`, `no tests`, `timeout`, `suspicious`, `not checked`, ...) |
-| 2 | usage, config or mutmut error: the managed block is missing, has a second marker or holds another key, `--run` with a `--config` other than `./pyproject.toml`, a lock held by another run or a lock file that cannot be created, a saved selection left by an interrupted run (or one `--restore` cannot verify or remove), a failing `mutmut run` or `mutmut results`, or a managed block that could not be written or put back (a failed write leaves the config as it was; a failed put-back leaves it filled, and you run `--restore`) |
+| 2 | usage, config or mutmut error: the managed block is missing, has a second marker or holds another key, `--run` with a `--config` other than `./pyproject.toml`, a lock held by another run or a lock file that cannot be created, a saved selection left by an interrupted run (or one `--restore` cannot verify or remove), a failing `mutmut run` or `mutmut results`, or a managed block that could not be written or put back (a failed write leaves the config as it was; a failed put-back leaves it filled, and you run `--restore`), or a selection of your own that `--write` would replace |
 | 3 | nothing to mutate: no changed Python file under `source_paths` (a changed `__init__.py` is never mutated; a message names it) |
+| 129, 130, 143 | `--run` was ended by SIGHUP, SIGINT or SIGTERM; the block is back as it was |
