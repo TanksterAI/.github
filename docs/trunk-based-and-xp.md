@@ -28,11 +28,16 @@ The size rule counts **hand-written source lines**:
   or at the merge base (removed lines), so a changed line inside an unchanged
   block comment is a comment and a line that opens or closes a block with code
   on it is source.
-- Tests, snapshots, generated files and lockfiles are listed under `non_source`
-  in `limits.json` and never count toward the source limit. The groups for docs
-  and fixtures apply only to files that are not code, so a source file in a
-  directory called `fixtures` or `docs` still counts and still needs a test.
-  Which groups apply to code is `non_source_code_groups`.
+- Snapshots, generated files and lockfiles never count toward the source
+  limit, whatever they hold. Tests, docs and fixtures that are not code do not
+  either. A source file in a directory called `fixtures`, `docs` or `tests`
+  still counts. The groups are under `non_source` in `limits.json`, and which of
+  them apply to code is `non_source_code_groups`.
+- A test is a test-named file (`x.test.ts`, `test_x.py` and the like) or a file
+  in a test directory at the repository root. A directory name deeper in the
+  tree does not make code a test.
+- A file whose name matches `generated_by_marker` in `limits.json` is treated as
+  generated only when its first lines carry a generator's marker.
 - A pure rename moves no lines and costs nothing, which is deliberate; a
   rename with edits costs the edited lines. Deleting code costs the lines it
   removes, because a large deletion is as hard to review as a large addition.
@@ -46,9 +51,9 @@ The size rule counts **hand-written source lines**:
 - A separate ceiling bounds the total of everything else that is not excluded,
   comments, blanks and docs included, so a huge comment or docs change is still
   caught. A `-diff` or `binary` attribute in `.gitattributes` does not hide
-  text. Git's own binary test is used: a file with a NUL byte in its first 8000
-  bytes is binary and costs nothing; a NUL later in the file is not checked for,
-  and the file is counted as text, which errs towards more lines.
+  text. A file costs nothing as binary only when git calls it binary, it is not
+  a source-extension file and it does not decode as UTF-8; a NUL byte alone does
+  not make a text file binary.
 - Deleting a whole file costs the lines it removes, as a large deletion is as
   hard to review as a large addition.
 

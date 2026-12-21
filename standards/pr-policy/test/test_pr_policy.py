@@ -11,6 +11,7 @@ Standard library only; nothing is installed and no network is used.
 """
 
 import itertools
+import hashlib
 import json
 import os
 import re
@@ -1631,7 +1632,7 @@ class TestPathsAndMarkers(Base):
             with self.subTest(path=path):
                 self.r.git("checkout", "-q", "main")
                 self.r.git("reset", "-q", "--hard", self.base)
-                self.r.git("checkout", "-q", "-B", "feature-" + str(abs(hash(path))))
+                self.r.git("checkout", "-q", "-B", "feature-" + hashlib.sha256(path.encode()).hexdigest()[:12])
                 h = self.r.commit({path: lines(200)})
                 d = self.r.check(self.base, h)[1]
                 self.assertEqual(d["stats"]["source_lines"], 200, d["stats"])
