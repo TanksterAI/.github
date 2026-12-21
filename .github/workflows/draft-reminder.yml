@@ -40,7 +40,15 @@
 # searched at all, so grant it on all repositories, not a selection. If the
 # secret is missing or refused, the run prints NEEDS-TOKEN and exits 0 without
 # commenting; a comment refused on one repository is reported the same way
-# and the rest carry on.
+# and the rest carry on. A locked conversation is skipped, not blamed on the
+# token.
+#
+# PUBLIC LOGS. This repository is public, so its run logs and summaries are
+# too. A pull request is named only when its repository reads back as public;
+# any other, including one whose visibility could not be read, is shown as
+# "private draft N", and GitHub's error text (which carries the URL) is cut
+# down to its HTTP status. To see which drafts those are, search GitHub for
+# the owner's open drafts while signed in.
 #
 # DRY RUN. A manual run defaults to dry-run, which lists what would be
 # reminded and posts nothing. The schedule always posts.
@@ -97,7 +105,7 @@ jobs:
           set -euo pipefail
 
           MARKER='<!-- draft-reminder -->'
-          TEXT="This PR has been a draft for more than 24 hours. If it's being reviewed, please mark it ready for review: drafts are for work in progress only, drafts are not reviewed, and the required checks already stop anything merging before review."
+          TEXT="Automated reminder: this PR has been a draft for more than 24 hours. If it's being reviewed, please mark it ready for review: drafts are for work in progress only, drafts are not reviewed, and the required checks already stop anything merging before review."
           BODY=$(printf '%s\n%s' "${MARKER}" "${TEXT}")
           SUMMARY="${GITHUB_STEP_SUMMARY:-/dev/null}"
           ERR=$(mktemp)
@@ -121,6 +129,22 @@ jobs:
               return 1
             fi
             grep -qE 'HTTP 40[134]|Bad credentials|Resource not accessible' "${ERR}"
+          }
+
+          # Also a 403, but about the pull request, not the token: check it
+          # before refused().
+          locked() {
+            grep -qiE '(issue|conversation|pull request) (is|has been) locked' "${ERR}"
+          }
+
+          # The error for the pull request in hand. gh prints the request URL,
+          # so for a masked one only the status is safe to show.
+          show_error() {
+            if [ "${public}" = "true" ]; then
+              cat "${ERR}" >&2
+            else
+              echo "${ref}: $(grep -oE -m1 'HTTP [0-9]{3}' "${ERR}" || echo 'no HTTP status')" >&2
+            fi
           }
 
           { echo "### Draft reminder"; echo; } >> "${SUMMARY}"
@@ -148,7 +172,7 @@ jobs:
           echo "Owner ${OWNER}, dry-run ${DRY_RUN}, cutoff $(date -u -d "@${cutoff}" +%Y-%m-%dT%H:%M:%SZ)"
           echo
 
-          total=0; reminded=0; wip=0; young=0; already=0; refusals=0; failed=0; deferred=0
+          total=0; reminded=0; wip=0; young=0; already=0; locks=0; refusals=0; failed=0; deferred=0
 
           # One compact JSON object per draft, oldest first.
           while IFS= read -r pr; do
@@ -163,6 +187,12 @@ jobs:
             number=$(jq -r '.number' <<< "${pr}")
             created=$(jq -r '.createdAt' <<< "${pr}")
             ref="${repo}#${number}"
+            # Public logs: named only on an explicit `false`.
+            public=true
+            if [ "$(gh api "repos/${repo}" --jq .private 2>/dev/null < /dev/null)" != "false" ]; then
+              public=false
+              ref="private draft ${total}"
+            fi
 
             if jq -e 'any(.labels[]?; .name | ascii_downcase == "wip")' <<< "${pr}" > /dev/null; then
               echo "skip wip      ${ref}"
@@ -181,7 +211,7 @@ jobs:
             if ! events=$(gh api --paginate "repos/${repo}/issues/${number}/timeline?per_page=100" \
                 --jq '.[] | select(.event == "commented" or .event == "convert_to_draft")
                       | {event, created_at, body: (.body // "")}' 2>"${ERR}" < /dev/null); then
-              cat "${ERR}" >&2
+              show_error
               if refused; then
                 needs_token "Could not read ${ref}."
                 refusals=$((refusals + 1))
@@ -218,8 +248,11 @@ jobs:
               # GitHub asks for a second between content-creating requests;
               # going faster is what trips the secondary rate limit.
               sleep 1
+            elif locked; then
+              echo "skip locked   ${ref}"
+              locks=$((locks + 1))
             else
-              cat "${ERR}" >&2
+              show_error
               if refused; then
                 needs_token "Could not comment on ${ref}."
                 refusals=$((refusals + 1))
@@ -232,7 +265,7 @@ jobs:
 
           verb=reminded; [ "${DRY_RUN}" != "false" ] && verb="would be reminded"
           echo
-          echo "${total} drafts: ${reminded} ${verb}, ${already} already reminded, ${wip} labelled wip, ${young} under 24h, ${deferred} deferred, ${refusals} refused, ${failed} failed"
+          echo "${total} drafts: ${reminded} ${verb}, ${already} already reminded, ${wip} labelled wip, ${young} under 24h, ${locks} locked, ${deferred} deferred, ${refusals} refused, ${failed} failed"
           {
             echo "- owner: \`${OWNER}\`, dry run: \`${DRY_RUN}\`"
             echo "- open drafts found: ${total}"
@@ -240,6 +273,7 @@ jobs:
             echo "- already reminded: ${already}"
             echo "- labelled \`wip\`: ${wip}"
             echo "- draft for under 24 hours: ${young}"
+            echo "- conversation locked: ${locks}"
             echo "- deferred to the next run (time budget): ${deferred}"
             echo "- refused (NEEDS-TOKEN): ${refusals}"
             echo "- failed: ${failed}"
