@@ -45,7 +45,9 @@ filled in the working tree. The killed run also leaves its lock file,
 Recover in this order: check that no run is active, delete the lock file, run
 `python scripts/mutmut-diff.py --restore` to put the block back as it was (the
 killed run saved it in `pyproject.toml.mutmut-diff.saved`), then check the diff of
-the config file before committing.
+the config file before committing. `--restore` refuses a saved copy it cannot verify
+(not a regular file, or not an `only_mutate` list) and changes nothing: compare it
+with the diff, then delete it by hand.
 
 Run `mutation` with the `HYPOTHESIS_PROFILE` environment variable set to
 `mutation`, so property tests are small and repeatable under mutmut.

@@ -183,6 +183,9 @@ class Fixture:
         (self.root / "tests/test_calc.py").write_text(TEST_CALC, encoding="utf-8")
         shutil.copy(STD / "hypothesis_example_test.py", self.root / "tests/test_properties.py")
         shutil.copy(STD / "hypothesis_conftest.py", self.root / "tests/conftest.py")
+        (self.root / "scripts").mkdir()
+        # the helper a repo copies in, so the repo's own lint and ratchet cover it
+        shutil.copy(MUTMUT_DIFF, self.root / "scripts/mutmut-diff.py")
         return self
 
     def uv(self, *args: str, env: dict[str, str] | None = None) -> subprocess.CompletedProcess[str]:
@@ -367,6 +370,8 @@ class RuffTests(NeedsUv):
         return run([FIX.venv_bin("ruff"), *args], cwd or FIX.root)
 
     def test_fragment_config_accepted_and_clean_fixture_passes(self) -> None:
+        # "." must include the helper a repo copies in, so it passes the repo's own lint
+        self.assertTrue((FIX.root / "scripts/mutmut-diff.py").is_file())
         self.assertEqual(self.ruff("check", ".").returncode, 0)
         self.assertEqual(self.ruff("format", "--check", ".").returncode, 0)
 
@@ -749,13 +754,104 @@ class MutmutDiffUnit(unittest.TestCase):
             self.assertFalse(self.m.saved_path(cfg).exists())
             self.assertEqual(cfg.read_text(encoding="utf-8"), before)
 
-    def test_restore_ignores_an_empty_copy(self) -> None:
+    def _restore_refused(self, cfg: Path) -> str:
+        before = cfg.read_text(encoding="utf-8")
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err), self.assertRaises(SystemExit) as caught:
+            self.m.main(["--restore", "--config", str(cfg)])
+        self.assertEqual(caught.exception.code, 2)
+        self.assertEqual(cfg.read_text(encoding="utf-8"), before)
+        self.assertTrue(os.path.lexists(self.m.saved_path(cfg)))
+        return err.getvalue()
+
+    def test_restore_refuses_a_copy_that_is_not_a_saved_selection(self) -> None:
+        bad = (
+            "",
+            'only_mutate = ["src/a.p',
+            'only_mutate = ["src/a.py"]',
+            "only_mutate = 1\n",
+            "only_mutate = [1]\n",
+            'only_mutate = []\nsource_paths = ["."]\n',
+            "token = 'x'\n",
+        )
+        for text in bad:
+            with self.subTest(text=text), tempfile.TemporaryDirectory() as tmp:
+                cfg = self._config(tmp)
+                cfg.write_text(
+                    cfg.read_text(encoding="utf-8").replace(
+                        "only_mutate = []", 'only_mutate = ["src/kept.py"]'
+                    ),
+                    encoding="utf-8",
+                )
+                self.m.saved_path(cfg).write_text(text, encoding="utf-8")
+                self.assertIn("nothing was changed", self._restore_refused(cfg))
+
+    def test_restore_refuses_a_symlinked_copy(self) -> None:
+        for target in ("other", "missing"):
+            with self.subTest(target=target), tempfile.TemporaryDirectory() as tmp:
+                cfg = self._config(tmp)
+                Path(tmp, "other").write_text('only_mutate = ["x.py"]\n', encoding="utf-8")
+                self.m.saved_path(cfg).symlink_to(target)
+                self.assertIn("not a regular file", self._restore_refused(cfg))
+
+    def test_the_copy_is_complete_or_absent(self) -> None:
+        """A run killed while writing its copy must leave no file under the copy's name."""
         with tempfile.TemporaryDirectory() as tmp:
             cfg = self._config(tmp)
-            self.m.saved_path(cfg).write_text("", encoding="utf-8")
-            self.assertEqual(self.m.main(["--restore", "--config", str(cfg)]), 0)
-            self.assertIn("only_mutate = []", cfg.read_text(encoding="utf-8"))
+            with (
+                mock.patch.object(self.m.os, "link", side_effect=KeyboardInterrupt),
+                self.assertRaises(KeyboardInterrupt),
+            ):
+                self.m._save_original(cfg, 'only_mutate = ["src/kept.py"]\n')
             self.assertFalse(self.m.saved_path(cfg).exists())
+            self.assertEqual([p.name for p in Path(tmp).iterdir()], ["pyproject.toml"])
+
+    def test_write_refuses_while_a_saved_selection_is_pending(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp, contextlib.chdir(tmp):
+            cfg = self._config(Path(tmp))
+            before = cfg.read_text(encoding="utf-8")
+            self.m.saved_path(cfg).write_text("only_mutate = []\n", encoding="utf-8")
+            err = io.StringIO()
+            with contextlib.redirect_stderr(err), self.assertRaises(SystemExit) as caught:
+                self.m.main(["--write", "--files", "src/a.py", "--config", "pyproject.toml"])
+            self.assertEqual(caught.exception.code, 2)
+            self.assertIn("--restore", err.getvalue())
+            self.assertEqual(cfg.read_text(encoding="utf-8"), before)
+            self.assertFalse(Path(tmp, "pyproject.toml.mutmut-diff.lock").exists())
+
+    def test_a_copy_that_cannot_be_removed_is_exit_2_and_says_the_block_is_back(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg = self._config(tmp)
+            before = cfg.read_text(encoding="utf-8")
+
+            def fake_run(cmd: list[str], **_: object) -> subprocess.CompletedProcess[str]:
+                if cmd[-1] == "run":
+                    self.m.saved_path(cfg).unlink()
+                    self.m.saved_path(cfg).mkdir()
+                return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+
+            err = io.StringIO()
+            with (
+                mock.patch.object(self.m.subprocess, "run", fake_run),
+                contextlib.redirect_stdout(io.StringIO()),
+                contextlib.redirect_stderr(err),
+            ):
+                code = self.m.run_mutmut(cfg, 'only_mutate = ["src/a.py"]\n', max_survivors=None)
+            self.assertEqual(code, 2)
+            self.assertIn("is back", err.getvalue())
+            self.assertEqual(cfg.read_text(encoding="utf-8"), before)
+
+    def test_what_follows_a_parent_step_is_checked_where_it_is(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp, contextlib.chdir(tmp):
+            Path("sub").mkdir()
+            Path("real.toml").write_text("", encoding="utf-8")
+            # a link beside the file named does not matter; a link that is named does
+            Path("sub/pyproject.toml").symlink_to("../real.toml")
+            Path("pyproject.toml").write_text("", encoding="utf-8")
+            self.assertFalse(self.m._through_symlink(Path("sub/../pyproject.toml")))
+            Path("pyproject.toml").unlink()
+            Path("pyproject.toml").symlink_to("real.toml")
+            self.assertTrue(self.m._through_symlink(Path("sub/../pyproject.toml")))
 
     def test_a_missing_git_is_exit_2_not_the_gate_code(self) -> None:
         err = io.StringIO()
@@ -859,7 +955,9 @@ class MutmutDiffUnit(unittest.TestCase):
             Path(tmp, "linked").symlink_to(real, target_is_directory=True)
             err = io.StringIO()
             with contextlib.redirect_stderr(err):
-                code = self.m.main(["--write", "--files", "src/a.py", "--config", "linked/pyproject.toml"])
+                code = self.m.main(
+                    ["--write", "--files", "src/a.py", "--config", "linked/pyproject.toml"]
+                )
             self.assertEqual(code, 2)
             self.assertIn("a symlink", err.getvalue())
             self.assertEqual(target.read_text(encoding="utf-8"), before)
@@ -963,7 +1061,9 @@ class MutmutDiffUnit(unittest.TestCase):
             mock.patch.object(self.m, "write_block", patched_write),
             contextlib.redirect_stderr(err),
         ):
-            got = self.m.run_mutmut(cfg, 'only_mutate = ["src/a.py"]\n', max_survivors=max_survivors)
+            got = self.m.run_mutmut(
+                cfg, 'only_mutate = ["src/a.py"]\n', max_survivors=max_survivors
+            )
         return got, err.getvalue()
 
     def test_failed_restore_on_oserror_is_an_error_even_when_the_run_passed(self) -> None:
@@ -1032,8 +1132,12 @@ class MutmutDiffUnit(unittest.TestCase):
                 contextlib.redirect_stdout(io.StringIO()),
                 contextlib.redirect_stderr(io.StringIO()),
             ):
-                self.assertEqual(self.m.run_mutmut(cfg, 'only_mutate = ["src/a.py"]\n', max_survivors=2), 0)
-                self.assertEqual(self.m.run_mutmut(cfg, 'only_mutate = ["src/a.py"]\n', max_survivors=1), 1)
+                self.assertEqual(
+                    self.m.run_mutmut(cfg, 'only_mutate = ["src/a.py"]\n', max_survivors=2), 0
+                )
+                self.assertEqual(
+                    self.m.run_mutmut(cfg, 'only_mutate = ["src/a.py"]\n', max_survivors=1), 1
+                )
 
     def _gate(self, out: str, max_survivors: int) -> tuple[int, str]:
         """Run the gate over a fixture `mutmut results` output, as the CLI would see it."""
@@ -1046,7 +1150,9 @@ class MutmutDiffUnit(unittest.TestCase):
                 contextlib.redirect_stdout(stdout),
                 contextlib.redirect_stderr(io.StringIO()),
             ):
-                code = self.m.run_mutmut(cfg, 'only_mutate = ["src/a.py"]\n', max_survivors=max_survivors)
+                code = self.m.run_mutmut(
+                    cfg, 'only_mutate = ["src/a.py"]\n', max_survivors=max_survivors
+                )
             return code, stdout.getvalue()
 
     def test_timeout_fails_the_gate_fail_closed(self) -> None:
@@ -1102,11 +1208,18 @@ class MutmutDiffUnit(unittest.TestCase):
     def test_source_root_dot_selects_the_whole_tree(self) -> None:
         for root in (".", "./"):
             with self.subTest(root=root):
-                got = self.m.select_files(["module.py", "pkg/x.py", "tests/test_m.py"], source_paths=[root], do_not_mutate=[])
+                got = self.m.select_files(
+                    ["module.py", "pkg/x.py", "tests/test_m.py"],
+                    source_paths=[root],
+                    do_not_mutate=[],
+                )
                 self.assertEqual(got, ["module.py", "pkg/x.py"])
 
     def test_directory_boundary_still_applies_to_named_roots(self) -> None:
-        self.assertEqual(self.m.select_files(["srcx/a.py", "src/a.py"], source_paths=["src"], do_not_mutate=[]), ["src/a.py"])
+        self.assertEqual(
+            self.m.select_files(["srcx/a.py", "src/a.py"], source_paths=["src"], do_not_mutate=[]),
+            ["src/a.py"],
+        )
 
     def test_test_files_under_a_source_root_are_not_selected(self) -> None:
         changed = [
@@ -1123,7 +1236,10 @@ class MutmutDiffUnit(unittest.TestCase):
 
     @unittest.skipUnless(os.sep == "/", "a backslash separates names only on Windows")
     def test_a_backslash_in_a_posix_name_is_part_of_the_name(self) -> None:
-        self.assertEqual(self.m.select_files(["src/a\\b.py"], source_paths=["src"], do_not_mutate=[]), ["src/a\\b.py"])
+        self.assertEqual(
+            self.m.select_files(["src/a\\b.py"], source_paths=["src"], do_not_mutate=[]),
+            ["src/a\\b.py"],
+        )
 
     def test_names_outside_the_basic_plane_render_as_valid_toml(self) -> None:
         names = ["src/\U0001f642.py", 'src/q"b\\s\r\t.py', "src/caf\u00e9.py"]
@@ -1565,8 +1681,6 @@ class CommandsContract(unittest.TestCase):
 
     def test_ratchet_command_passes_at_the_baseline_and_fails_above_it(self) -> None:
         need_uv(self)
-        scripts = FIX.root / "scripts"
-        scripts.mkdir(exist_ok=True)
         shutil.copy(STD.parent / "lint" / "ratchet.py", FIX.root / "scripts" / "ratchet.py")
         shutil.copy(STD / "ruff.toml", FIX.root / "ruff.toml")
         shutil.copy(STD / "ruff-ratchet.toml", FIX.root / "ruff-ratchet.toml")
@@ -1588,7 +1702,7 @@ class CommandsContract(unittest.TestCase):
             self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         finally:
             complex_src.unlink()
-            shutil.rmtree(scripts)
+            (FIX.root / "scripts" / "ratchet.py").unlink()
             base.unlink(missing_ok=True)
             (FIX.root / "ruff.toml").unlink()
             (FIX.root / "ruff-ratchet.toml").unlink()
@@ -1602,25 +1716,17 @@ class CommandsContract(unittest.TestCase):
         need_uv(self)
         cmd = self.commands()["mutation"]
         self.assertNotIn("python -m python", cmd)
-        script = FIX.root / "scripts" / "mutmut-diff.py"
-        script.parent.mkdir(exist_ok=True)
-        shutil.copy(MUTMUT_DIFF, script)
         venv_path = f"{FIX.root / '.venv' / 'bin'}{os.pathsep}{os.environ['PATH']}"
-        try:
-            for runner, env in (
-                ("uv run --frozen python", {}),
-                ("python", {"PATH": venv_path}),
-            ):
-                with self.subTest(runner=runner):
-                    argv = cmd.replace("{script}", runner).replace(
-                        "--base origin/main --run", "--help"
-                    )
-                    self.assertNotIn("python -m", argv)
-                    r = run(argv.split(), FIX.root, env)
-                    self.assertEqual(r.returncode, 0, f"{argv}\n{r.stdout}{r.stderr}")
-                    self.assertIn("usage:", r.stdout)
-        finally:
-            shutil.rmtree(FIX.root / "scripts", ignore_errors=True)
+        for runner, env in (
+            ("uv run --frozen python", {}),
+            ("python", {"PATH": venv_path}),
+        ):
+            with self.subTest(runner=runner):
+                argv = cmd.replace("{script}", runner).replace("--base origin/main --run", "--help")
+                self.assertNotIn("python -m", argv)
+                r = run(argv.split(), FIX.root, env)
+                self.assertEqual(r.returncode, 0, f"{argv}\n{r.stdout}{r.stderr}")
+                self.assertIn("usage:", r.stdout)
 
     def test_fetch_note_covers_shallow_clones(self) -> None:
         text = (STD / "commands.md").read_text(encoding="utf-8")

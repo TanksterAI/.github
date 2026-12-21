@@ -21,8 +21,9 @@ Exit codes: 0 done; 1 unkilled mutants above --max-survivors (with --run: every
 mutant `mutmut results` lists that is not killed or caught by the type check:
 survived, no tests, timeout, suspicious, not checked, and any other status); 2 usage,
 config or mutmut error (among them: --run with a --config other than ./pyproject.toml, a
-lock held by another run, a failing `mutmut run` or `mutmut results`, and a
-managed block that could not be put back); 3 nothing to mutate (no changed
+lock held by another run, a saved selection that is pending or cannot be verified or
+removed, a failing `mutmut run` or `mutmut results`, and a managed block that could
+not be put back); 3 nothing to mutate (no changed
 source file that still exists). Exit 3 prints and writes nothing, because an
 empty `only_mutate` would mutate everything.
 
@@ -358,27 +359,72 @@ def saved_path(config: Path) -> Path:
 
 
 def _save_original(config: Path, original: str) -> None:
-    """Keep the block as it was, in a file created exclusively (a symlink there makes this fail).
+    """Keep the block as it was, so --restore can put it back after an interrupted --run.
 
-    A --run that is interrupted after this point leaves the file behind, and --restore puts
-    the selection back from it.
+    The copy is written beside its final name and then hard-linked to it, so it appears
+    complete or not at all, and a file or symlink already at that name makes this fail.
     """
-    try:
-        fd = os.open(saved_path(config), os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
-    except FileExistsError:
-        err(
-            f"mutmut-diff: {saved_path(config)} exists: an interrupted run left the original "
-            "selection there. Run --restore to put it back first."
-        )
-        raise SystemExit(EXIT_USAGE) from None
+    if "only_mutate" not in original:
+        original += "only_mutate = []\n"
+    fd, name = tempfile.mkstemp(dir=config.parent, prefix=config.name + ".", suffix=TMP_SUFFIX)
+    tmp = Path(name)
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as handle:
             handle.write(original)
-    except OSError:
-        # A partial copy would be put back over the config by a later --restore.
+        os.link(tmp, saved_path(config))
+    except FileExistsError:
+        _refuse_pending(config)
+    finally:
         with contextlib.suppress(FileNotFoundError):
-            saved_path(config).unlink()
-        raise
+            tmp.unlink()
+
+
+def _refuse_pending(config: Path) -> None:
+    err(
+        f"mutmut-diff: {saved_path(config)} exists: an interrupted run left the original "
+        "selection there. Run --restore to put it back first."
+    )
+    raise SystemExit(EXIT_USAGE)
+
+
+def _saved_selection(config: Path) -> str | None:
+    """The block an interrupted run saved, or None when there is none.
+
+    The text goes into a tracked file, so anything but a regular file holding only an
+    `only_mutate` list of strings is refused, and the config is left as it is.
+    """
+    saved = saved_path(config)
+    if not os.path.lexists(saved):
+        return None
+    if saved.is_symlink() or not saved.is_file():
+        raise _bad_config(saved, "not a regular file: refusing to restore from it")
+    try:
+        text = saved.read_text(encoding="utf-8")
+        table = tomllib.loads(text)
+    except (tomllib.TOMLDecodeError, UnicodeDecodeError) as exc:
+        raise _bad_config(saved, f"not a saved selection, so nothing was changed: {exc}") from None
+    files = table.get("only_mutate")
+    if (
+        set(table) != {"only_mutate"}
+        or not isinstance(files, list)
+        or not all(isinstance(f, str) for f in files)
+        or not text.endswith("\n")
+    ):
+        raise _bad_config(saved, "not a saved selection, so nothing was changed")
+    return text
+
+
+def _drop_saved(config: Path) -> bool:
+    """Remove the saved selection once the block is back. False (and a message) if it stays."""
+    try:
+        saved_path(config).unlink(missing_ok=True)
+    except OSError as exc:
+        err(
+            f"mutmut-diff: the managed block in {config} is back, but {saved_path(config)} "
+            f"could not be removed: {exc}. Delete it by hand before the next run."
+        )
+        return False
+    return True
 
 
 def _restore(config: Path, original: str) -> bool:
@@ -396,9 +442,7 @@ def _restore(config: Path, original: str) -> bool:
             "committing."
         )
         return False
-    with contextlib.suppress(FileNotFoundError):
-        saved_path(config).unlink()
-    return True
+    return _drop_saved(config)
 
 
 def _mutmut_and_gate(max_survivors: int | None) -> int:
@@ -475,16 +519,62 @@ def run_mutmut(config: Path, body: str, *, max_survivors: int | None) -> int:
 def _through_symlink(config: Path) -> bool:
     """True when the file or any directory named on the way to it is a symbolic link.
 
-    `..` and `.` steps are not links, so `sub/../pyproject.toml` is judged by `sub` and the file.
+    A `..` step is kept in the walked path, so what follows it is judged where it really is:
+    `sub/../pyproject.toml` checks `sub` and then the file beside it.
     """
     current = Path(config.anchor) if config.is_absolute() else Path()
     for part in config.parts[1:] if config.is_absolute() else config.parts:
-        if part in ("..", "."):
-            continue
         current = current / part
         if current.is_symlink():
             return True
     return False
+
+
+def _refused_target(config: Path, *, writes: bool, run: bool) -> str | None:
+    """Why --config cannot be written as asked, or None."""
+    # The atomic write replaces the path it is given. Through a symlink, whether the file itself
+    # or a directory on the way, the replacement lands elsewhere than the file mutmut reads.
+    if writes and _through_symlink(Path(config)):
+        return (
+            f"mutmut-diff: {config} is, or is reached through, a symlink: refusing to write "
+            "through it; name the real path of the file"
+        )
+    # mutmut reads only ./pyproject.toml, so a block written anywhere else would be ignored.
+    if run and os.path.normpath(os.path.abspath(config)) != os.path.join(
+        os.getcwd(), "pyproject.toml"
+    ):
+        return (
+            "mutmut-diff: --run needs --config to be ./pyproject.toml: mutmut reads only that file"
+        )
+    return None
+
+
+def _restore_command(config: Path) -> int:
+    """--restore: put back an interrupted run's saved selection, or else empty the block."""
+    try:
+        with exclusive(config):
+            saved = _saved_selection(config)
+            write_block(config, "only_mutate = []\n" if saved is None else saved)
+            if not _drop_saved(config):
+                return EXIT_USAGE
+    except (OSError, UnicodeDecodeError) as exc:
+        err(f"mutmut-diff: could not empty the managed block in {config}: {exc}")
+        return EXIT_USAGE
+    return 0
+
+
+def _write_command(config: Path, body: str) -> int:
+    """--write: fill the block, unless a saved selection is waiting to be put back."""
+    try:
+        with exclusive(config):
+            if os.path.lexists(saved_path(config)):
+                _refuse_pending(config)
+            write_block(config, body)
+    except (OSError, UnicodeDecodeError) as exc:
+        err(f"mutmut-diff: could not write the managed block in {config}: {exc}")
+        return EXIT_USAGE
+    out(body, end="")
+    return 0
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -499,37 +589,13 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--max-survivors", type=int, default=None, help="with --run: fail above N")
     args = p.parse_args(argv)
 
-    # The atomic write replaces the path it is given. Through a symlink, whether the file itself
-    # or a directory on the way, the replacement lands elsewhere than the file mutmut reads.
-    if (args.write or args.run or args.restore) and _through_symlink(Path(args.config)):
-        err(
-            f"mutmut-diff: {args.config} is, or is reached through, a symlink: refusing to write "
-            "through it; name the real path of the file"
-        )
+    writes = args.write or args.run or args.restore
+    refusal = _refused_target(args.config, writes=writes, run=args.run)
+    if refusal:
+        err(refusal)
         return EXIT_USAGE
-
-    # mutmut reads only ./pyproject.toml, so a block written anywhere else would be ignored.
-    if args.run and os.path.normpath(os.path.abspath(args.config)) != os.path.join(
-        os.getcwd(), "pyproject.toml"
-    ):
-        err("mutmut-diff: --run needs --config to be ./pyproject.toml: mutmut reads only that file")
-        return EXIT_USAGE
-
     if args.restore:
-        try:
-            with exclusive(args.config):
-                # Put back an interrupted run's saved selection; with none, empty the block.
-                saved = saved_path(args.config)
-                body = saved.read_text(encoding="utf-8") if saved.is_file() else ""
-                # Empty means the run died before it wrote its copy, so the config was not filled.
-                body = body or "only_mutate = []\n"
-                write_block(args.config, body)
-                with contextlib.suppress(FileNotFoundError):
-                    saved.unlink()
-        except (OSError, UnicodeDecodeError) as exc:
-            err(f"mutmut-diff: could not empty the managed block in {args.config}: {exc}")
-            return EXIT_USAGE
-        return 0
+        return _restore_command(args.config)
 
     source_paths, do_not_mutate = read_config(args.config)
     if args.files:
@@ -548,14 +614,7 @@ def main(argv: list[str] | None = None) -> int:
         with exclusive(args.config):
             return run_mutmut(args.config, body, max_survivors=args.max_survivors)
     if args.write:
-        try:
-            with exclusive(args.config):
-                write_block(args.config, body)
-        except (OSError, UnicodeDecodeError) as exc:
-            err(f"mutmut-diff: could not write the managed block in {args.config}: {exc}")
-            return EXIT_USAGE
-        out(body, end="")
-        return 0
+        return _write_command(args.config, body)
     out(body, end="")
     return 0
 
