@@ -3,10 +3,11 @@
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
-  lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, statSync, writeFileSync,
+  lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, sep } from "node:path";
+import { afterEach, beforeEach } from "node:test";
 import { fileURLToPath } from "node:url";
 
 export const HERE = dirname(fileURLToPath(import.meta.url));
@@ -15,8 +16,33 @@ export const REAL_STANDARDS = join(HERE, "..", "..");
 
 export const sha256 = (buf) => createHash("sha256").update(buf).digest("hex");
 
+/**
+ * Fixtures live in one directory per test process. Each test's own are removed when it ends, pass or fail (see
+ * removeFixturesAfterEachTest); the rest go when the process does, a signal included. A run makes hundreds.
+ */
+let home = null;
+const removeHome = () => {
+  if (home !== null) rmSync(home, { recursive: true, force: true });
+  home = null;
+};
+process.on("exit", removeHome);
+for (const [signal, number] of [["SIGHUP", 1], ["SIGINT", 2], ["SIGTERM", 15]]) process.on(signal, () => process.exit(128 + number));
+
 export function tmp(prefix = "std-sync-") {
-  return mkdtempSync(join(tmpdir(), prefix));
+  home ??= mkdtempSync(join(tmpdir(), "std-sync-tests-"));
+  return mkdtempSync(join(home, prefix));
+}
+
+/** Called once by each test file: what a test made is removed when it ends; what the file made before its tests is kept. */
+export function removeFixturesAfterEachTest() {
+  let kept = new Set();
+  const made = () => (home === null ? [] : readdirSync(home));
+  beforeEach(() => {
+    kept = new Set(made());
+  });
+  afterEach(() => {
+    for (const name of made()) if (!kept.has(name)) rmSync(join(home, name), { recursive: true, force: true });
+  });
 }
 
 export function put(root, rel, content) {

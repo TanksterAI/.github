@@ -5,10 +5,11 @@ import { readdirSync, readFileSync, lstatSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { ALLOWED_PATHS, loadStandards, validateSettings } from "../sync.mjs";
-import { REAL_STANDARDS, exists, read, realStandards, run, snapshot, tmp } from "./helpers.mjs";
+import { REAL_STANDARDS, exists, put, read, realStandards, run, snapshot, tmp, removeFixturesAfterEachTest } from "./helpers.mjs";
+
+removeFixturesAfterEachTest();
 
 const TEMPLATE = join(REAL_STANDARDS, "template");
-const ASSEMBLE = join(TEMPLATE, "assemble.mjs");
 const STD = realStandards(); // the real tree, with stand-ins for sources another change ships
 
 const walk = (dir, base = dir, out = []) => {
@@ -119,16 +120,23 @@ for (const lang of ["node", "python", "rust"]) {
   });
 }
 
-test("assemble refuses a non-empty directory and an unknown language", () => {
-  const dir = tmp("std-asm-");
-  writeFileSyncSafe(dir);
-  assert.equal(spawnSync(process.execPath, [ASSEMBLE, "--lang", "node", "--out", dir]).status, 2);
-  assert.equal(spawnSync(process.execPath, [ASSEMBLE, "--lang", "cobol", "--out", join(dir, "x")]).status, 2);
+test("assemble refuses a directory that has files, says so, and leaves them alone", () => {
+  for (const lang of ["node", "python", "rust"]) {
+    const dir = tmp("std-asm-");
+    put(dir, "mine/notes.txt", "precious\n");
+    const before = snapshot(dir);
+    const r = spawnSync(process.execPath, [join(STD, "template", "assemble.mjs"), "--lang", lang, "--out", dir], { encoding: "utf8" });
+    assert.equal(r.status, 2, r.stderr);
+    assert.match(r.stderr, /is not empty/);
+    assert.deepEqual(snapshot(dir), before, "nothing added, changed or deleted");
+  }
 });
 
-function writeFileSyncSafe(dir) {
-  spawnSync("sh", ["-c", `echo x > "${dir}/f"`]);
-}
+test("assemble refuses an unknown language", () => {
+  const r = spawnSync(process.execPath, [join(STD, "template", "assemble.mjs"), "--lang", "cobol", "--out", join(tmp("std-asm-"), "x")], { encoding: "utf8" });
+  assert.equal(r.status, 2);
+  assert.match(r.stderr, /--lang must be one of/);
+});
 
 test("sync against a real-looking node repo is a dry run that writes nothing", () => {
   const repo = tmp("std-repo-");

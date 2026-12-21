@@ -10,12 +10,15 @@
 //   --check    print the plan, write nothing, exit 1 if anything has drifted
 //   --write    write the files and .github/standards.lock
 //
-// Exit codes: 0 ok, 1 drift (--check only), 2 usage or safety error, or any unexpected failure.
+// Exit codes: 0 ok, 1 drift (--check only), 2 usage or safety error, or any unexpected failure (a report
+// that could not be written included), 3 finished but a person is needed: --write left a blocked file, or the
+// only languages found are in subdirectories, which this tool does not check.
 //
 // Hard rules, enforced in code and by tests:
 //   * It only ever touches the paths in ALLOWED_PATHS. The manifest may pick from
 //     that list; it cannot extend it. Nothing under .github/workflows, ever.
 //   * It never follows a symlink, never deletes a file, never leaves the target.
+//   * It never replaces a file the lock does not track: a repository's own file is reported as "blocked".
 //   * .claude/settings.json may contain only the two fixed hooks (see validateSettings).
 //   * append-if-absent adds a marked block to the end of a file, once, and later replaces only the text
 //     between its own start and end markers when the standard moves on; it never edits or removes anything
@@ -25,8 +28,8 @@ import { createHash } from "node:crypto";
 import {
   chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, writeFileSync, unlinkSync,
 } from "node:fs";
-import { dirname, join, resolve, sep } from "node:path";
-import { fileURLToPath, pathToFileURL } from "node:url";
+import { basename, dirname, join, resolve, sep } from "node:path";
+import { fileURLToPath } from "node:url";
 
 export const LOCK_PATH = ".github/standards.lock";
 
@@ -87,6 +90,11 @@ const OPT_INS = Object.freeze(["cargo-lints"]);
 const safeRel = (p) => typeof p === "string" && p !== "" && !/[\0\\]/.test(p) && !p.startsWith("/") && !/^[A-Za-z]:/.test(p) && !p.split("/").some((x) => x === "" || x === "." || x === "..");
 
 const sha256 = (buf) => createHash("sha256").update(buf).digest("hex");
+// Text that came from a target repository is printed with its control characters escaped (C0, DEL, C1, line
+// separators and the bidirectional overrides), so it can neither drive a terminal nor start a line of its own.
+const CONTROL = /[\u0000-\u001f\u007f-\u009f\u2028\u2029\u202a-\u202e\u2066-\u2069]/g;
+const escaped = (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`;
+const printable = (text) => String(text).replace(CONTROL, escaped);
 const isObj = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
 const sameKeys = (o, keys) => {
   const k = Object.keys(o).sort();
@@ -206,7 +214,8 @@ export function loadStandards(standardsDir) {
     throw new UsageError("manifest.json: standards_version must be a non-empty string");
   }
   if (!isObj(manifest.detect)) throw new UsageError("manifest.json: detect must be an object");
-  if (!Array.isArray(manifest.files)) throw new UsageError("manifest.json: files must be an array");
+  // An empty list would find nothing to compare and call every repository clean.
+  if (!Array.isArray(manifest.files) || manifest.files.length === 0) throw new UsageError("manifest.json: files must be a list with at least one entry");
   validateProfiles(manifest);
   const roots = { template: realpathSync(join(root, "template")) };
 
@@ -244,7 +253,7 @@ export function loadStandards(standardsDir) {
   };
 
   const entries = manifest.files.map((f, i) => {
-    if (!isObj(f)) throw new UsageError(`manifest.json: files[${i}] is not an object`);
+    if (!isObj(f)) throw new UsageError(`manifest.json: files[${i}] must be an object`);
     assertAllowedPath(f.path);
     if (!MODES.includes(f.mode)) throw new UsageError(`manifest.json: ${f.path}: mode must be one of ${MODES.join(", ")}`);
     const langs = f.languages === "all" ? "all" : f.languages;
@@ -296,6 +305,19 @@ export function loadStandards(standardsDir) {
       throw new UsageError(`manifest.json: ${f.path}: marker, create, conflict, opt_in and seed_source fields belong to append-if-absent entries only`);
     }
 
+    // What the repository may already have for the same tool: other config files, or a key in a JSON file.
+    if (f.equivalents !== undefined || f.equivalent_keys !== undefined) {
+      const names = (v) => Array.isArray(v) && v.length > 0;
+      if (f.mode === "append-if-absent") throw new UsageError(`manifest.json: ${f.path}: equivalents belong to managed and seed entries (an append entry has its conflict fields)`);
+      if (f.equivalents !== undefined && !(names(f.equivalents) && f.equivalents.every(safeRel))) {
+        throw new UsageError(`manifest.json: ${f.path}: equivalents must list relative paths inside the repository`);
+      }
+      if (f.equivalent_keys !== undefined && !(isObj(f.equivalent_keys) && Object.entries(f.equivalent_keys).every(([file, keys]) =>
+        safeRel(file) && names(keys) && keys.every((k) => typeof k === "string" && k !== "")))) {
+        throw new UsageError(`manifest.json: ${f.path}: equivalent_keys must map a relative JSON file to a list of its top-level keys`);
+      }
+    }
+
     const rootName = f.root ?? "template";
     const variants = new Map();
     const seedPart = f.mode === "append-if-absent"
@@ -309,6 +331,7 @@ export function loadStandards(standardsDir) {
       marker: f.marker, create: f.create === true,
       conflictTables: f.conflict_tables ?? [], conflictFiles: f.conflict_files ?? [], conflictSections: f.conflict_sections ?? {},
       optIn: f.opt_in ?? null,
+      equivalents: f.equivalents ?? [], equivalentKeys: f.equivalent_keys ?? {},
       seed: seedPart,
     };
   });
@@ -340,6 +363,44 @@ function checkParts(f, block, seed) {
 export function detectLanguages(targetRoot, manifest) {
   return Object.keys(manifest.detect).filter((lang) =>
     (Array.isArray(manifest.detect[lang]) ? manifest.detect[lang] : []).some((f) => existsSync(join(targetRoot, f))));
+}
+
+// Directories that hold other people's packages or build output: never a language of this repository.
+const NOT_OURS = new Set([".git", "node_modules", "target", "vendor", "dist", "build", ".venv", "venv"]);
+
+/** Files below the root (never at it) with one of `names`, as sorted relative paths. Links are not followed. */
+function filesBelow(root, names, enter = () => true) {
+  const out = [];
+  const walk = (rel) => {
+    for (const x of readdirSync(join(root, rel), { withFileTypes: true })) {
+      const at = rel ? `${rel}/${x.name}` : x.name;
+      if (x.isDirectory() && !NOT_OURS.has(x.name) && enter(at)) walk(at);
+      else if (rel && x.isFile() && names.includes(x.name)) out.push(at);
+    }
+  };
+  walk("");
+  return out.sort();
+}
+
+/** Languages found below the root but not at it: { language: [files] }. The sync only manages the root. */
+function languagesBelow(targetRoot, manifest, atRoot) {
+  const rest = Object.entries(manifest.detect).filter(([lang, files]) => !atRoot.includes(lang) && Array.isArray(files));
+  const found = filesBelow(targetRoot, rest.flatMap(([, files]) => files));
+  return Object.fromEntries(rest.map(([lang, files]) => [lang, found.filter((f) => files.includes(basename(f)))]).filter(([, hits]) => hits.length));
+}
+
+/** The repository's own configs for the tool an entry configures, in words; empty when it has none. */
+function equivalentsOf(e, targetRoot) {
+  const files = e.equivalents.filter((f) => lstatOrNull(join(targetRoot, f)) !== null);
+  const keys = Object.entries(e.equivalentKeys).flatMap(([file, names]) => {
+    try {
+      const doc = JSON.parse(readFileSync(join(targetRoot, file), "utf8"));
+      return names.filter((k) => isObj(doc) && Object.hasOwn(doc, k)).map((k) => `"${k}" in ${file}`);
+    } catch {
+      return [];
+    }
+  });
+  return [...files, ...keys];
 }
 
 const dependenciesOf = (targetRoot) => {
@@ -779,6 +840,10 @@ function appendState(e, content, cur, targetRoot) {
   const rest = region ? scanToml(text.slice(0, region.from) + text.slice(region.to)) : scan;
   const tables = e.conflictTables.filter((t) => [...rest.paths].some((p) => p === t || p.startsWith(`${t}.`)));
   const files = shadowing(e, targetRoot);
+  const stranded = basename(e.path) === "Cargo.toml" && hasWorkspace(scanToml(body)) ? cratesLeftOut(rest, targetRoot) : [];
+  if (stranded.length) {
+    return blocked(`[workspace.lints] would make this package a workspace root, and cargo then refuses the crates below it that are not its members (${stranded.slice(0, 3).join(", ")}${stranded.length > 3 ? ", ..." : ""}); add a [workspace] table that lists them as members or excludes them, then run the sync again`);
+  }
   if (tables.length || files.length) {
     const why = [tables.length ? `already defines ${tables.join(", ")}` : null, ...files].filter(Boolean);
     return blocked(`${why.join(" and ")}; merge the standard's block by hand (it is never edited over)`);
@@ -823,6 +888,19 @@ function expandMembers(root, pattern) {
     else dirs = dirs.map((d) => (d ? `${d}/${seg}` : seg));
   }
   return dirs;
+}
+
+const hasWorkspace = (scan) => [...scan.paths].some((p) => p === "workspace" || p.startsWith("workspace."));
+
+/** Crates below a manifest that is not a workspace yet, which would stop building if it became one. */
+function cratesLeftOut(scan, targetRoot) {
+  if (hasWorkspace(scan)) return [];
+  // A nested workspace is the root of everything below it, so cargo never looks further up from there.
+  const ownRoot = (dir) => {
+    const file = join(targetRoot, dir, "Cargo.toml");
+    return lstatOrNull(file)?.isFile() === true && hasWorkspace(scanToml(readFileSync(file, "latin1")));
+  };
+  return filesBelow(targetRoot, ["Cargo.toml"], (dir) => !ownRoot(dir));
 }
 
 const optedIn = (file) => {
@@ -945,6 +1023,8 @@ export function plan({ standardsDir, targetDir, langs, keepLocal = false, profil
   }
   const { manifest, entries } = loadStandards(standardsDir);
   const order = langs ?? detectLanguages(targetRoot, manifest);
+  // Naming the languages (--lang) is a decision, so nothing is guessed about the rest of the repository then.
+  const below = langs ? {} : languagesBelow(targetRoot, manifest, order);
   for (const l of order) if (!(l in manifest.detect)) throw new UsageError(`unknown language ${JSON.stringify(l)}`);
   const lock = parseLock(targetRoot);
   for (const [lang, name] of Object.entries(lock.profiles)) {
@@ -980,11 +1060,18 @@ export function plan({ standardsDir, targetDir, langs, keepLocal = false, profil
     let detail;
     let data;
     if (e.mode === "append-if-absent") ({ state, detail, data } = appendState(e, v.content, cur, targetRoot));
-    else if (e.mode === "seed") state = C === null ? "seed-missing" : "seed-present";
-    else if (C === null) state = "missing";
+    else if (C === null) {
+      const own = equivalentsOf(e, targetRoot);
+      if (e.mode === "seed") state = own.length ? "seed-equivalent" : "seed-missing";
+      else state = own.length ? "blocked" : "missing";
+      if (own.length) detail = `the repository already has ${own.join(", ")} for the same tool, and a second config would shadow it or be ignored; ${e.mode === "seed" ? "extend the shared file from it by hand" : "remove it, then run the sync again"}`;
+    } else if (e.mode === "seed") state = "seed-present";
     else if (C === v.hash) state = "ok";
     else if (e.path === SETTINGS_PATH && settingsBlocked(cur, v.content)) state = "blocked";
-    else if (L === C) state = "outdated";
+    else if (L === null && e.path !== SETTINGS_PATH) {
+      state = "blocked";
+      detail = "the repository's own file: it differs from the standard and the lock does not track it, so it is never replaced; to accept the standard, move what you need elsewhere, delete the file and run the sync again";
+    } else if (L === C) state = "outdated";
     else if (L === v.hash) state = "locally-edited";
     else state = "diverged";
     files.push({ path: e.path, mode: e.mode, state, detail, source: v.source, hash: v.hash, entry: e, content: v.content, data });
@@ -1035,8 +1122,10 @@ export function plan({ standardsDir, targetDir, langs, keepLocal = false, profil
     state: !lock.exists ? "missing" : lock.text === lockText ? "ok" : "outdated", lockText, entry: null,
   });
   files.sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
-  const drift = files.some((f) => !["ok", "seed-present", "orphaned"].includes(f.state));
-  return { targetRoot, standardsVersion: manifest.standards_version, languages: order, profiles, files, drift, skipped };
+  const drifted = files.filter((f) => !["ok", "seed-present", "seed-equivalent", "orphaned"].includes(f.state)).map((f) => f.path);
+  // Languages below the root with none at it: nothing about them was compared, so the repository is not clean.
+  const unchecked = order.length === 0 && Object.keys(below).length > 0;
+  return { targetRoot, standardsVersion: manifest.standards_version, languages: order, below, unchecked, profiles, files, drifted, drift: drifted.length > 0, skipped };
 }
 
 // A new file is 0644. A file that exists keeps the permission bits it has (the exec bit of a script, a
@@ -1056,9 +1145,10 @@ function atomicWrite(abs, data) {
   }
 }
 
+/** Writes the plan. The lock goes last: until it is written, it describes the last run that finished. */
 export function apply(p) {
   const changed = [];
-  for (const f of p.files) {
+  for (const f of [...p.files.filter((x) => x.path !== LOCK_PATH), ...p.files.filter((x) => x.path === LOCK_PATH)]) {
     let data = null;
     if (f.path === LOCK_PATH) {
       if (f.state !== "ok") data = f.lockText;
@@ -1087,9 +1177,23 @@ export function apply(p) {
 
 const OPT_IN_NOTE = "the workspace lints apply only to members that opt in: add [lints] workspace = true to each member's Cargo.toml";
 
+/**
+ * The files left for a person: the blocked ones and, after a write (`changed` is what it wrote), a planned append
+ * that was refused because the file changed since the plan was made.
+ */
+export function blockedOf(p, changed = null) {
+  return p.files.filter((f) => f.state === "blocked" || (changed !== null && f.state.startsWith("append-") && !changed.includes(f.path))).map((f) => f.path);
+}
+
 /** Warnings about what a repo must still do after a block is in (never drift, never an exit code). Read-only. */
 export function findingsOf(p) {
-  return p.files.filter((f) => f.entry?.optIn).flatMap((f) => optInFindings(p.targetRoot, f.entry));
+  const found = p.files.filter((f) => f.entry?.optIn).flatMap((f) => optInFindings(p.targetRoot, f.entry));
+  if (Object.keys(p.below).length === 0) return found;
+  const list = Object.entries(p.below).map(([lang, files]) => `${lang} (${files.slice(0, 3).join(", ")}${files.length > 3 ? ", ..." : ""})`).join("; ");
+  return [...found, {
+    path: ".", code: "languages-in-subdirectories", severity: "warning", languages: p.below,
+    message: `found only below the root, where the sync neither checks nor writes: ${list}; name the root's languages with --lang if that is intended`,
+  }];
 }
 
 /** One note per block this run appended for the first time, for entries whose block needs a step from the repo. */
@@ -1127,6 +1231,7 @@ export function main(argv, out = process.stdout) {
   const p = plan({ standardsDir, targetDir: o.target, langs: o.lang, keepLocal: o.keepLocal, profile: o.profile });
   const changed = o.mode === "write" ? apply(p) : [];
   const findings = findingsOf(p);
+  const blocked = blockedOf(p, o.mode === "write" ? changed : null);
   const notes = notesOf(p, changed);
   const report = {
     mode: o.mode,
@@ -1134,30 +1239,54 @@ export function main(argv, out = process.stdout) {
     languages: p.languages,
     profiles: p.profiles,
     drift: p.drift,
+    clean: !p.drift && !p.unchecked,
+    drifted: p.drifted,
+    blocked,
     changed,
     notes,
     findings,
     files: p.files.map(({ path, mode, state, source, detail }) => ({ path, mode, state, source, ...(detail ? { detail } : {}) })),
   };
-  if (o.json) out.write(JSON.stringify(report, null, 2) + "\n");
+  // JSON.stringify leaves DEL, C1 and the separators as they are; inside a string their escapes mean the same.
+  if (o.json) out.write(JSON.stringify(report, null, 2).split("\n").map(printable).join("\n") + "\n");
   else {
+    const line = (text) => out.write(`${printable(text)}\n`);
     const w = Math.max(...report.files.map((f) => f.path.length));
     const profs = Object.entries(p.profiles).map(([l, n]) => `${l}=${n}`).join(", ");
-    out.write(`standards ${p.standardsVersion}  languages: ${p.languages.join(", ") || "none"}${profs ? `  profiles: ${profs}` : ""}  mode: ${o.mode}\n`);
-    for (const f of report.files) out.write(`  ${f.path.padEnd(w)}  ${f.state}${changed.includes(f.path) ? "  (written)" : ""}${f.detail ? `  (${f.detail})` : ""}\n`);
-    for (const n of notes) out.write(`note: ${n.code} ${n.path}: ${n.message}\n`);
-    for (const f of findings) out.write(`warning: ${f.code} ${f.path}: ${f.message}\n`);
-    out.write(p.drift ? "drift: yes\n" : "drift: none\n");
+    line(`standards ${p.standardsVersion}  languages: ${p.languages.join(", ") || "none"}${profs ? `  profiles: ${profs}` : ""}  mode: ${o.mode}`);
+    for (const f of report.files) line(`  ${f.path.padEnd(w)}  ${f.state}${changed.includes(f.path) ? "  (written)" : ""}${f.detail ? `  (${f.detail})` : ""}`);
+    for (const n of notes) line(`note: ${n.code} ${n.path}: ${n.message}`);
+    for (const f of findings) line(`warning: ${f.code} ${f.path}: ${f.message}`);
+    line(p.drift ? "drift: yes" : p.unchecked ? "drift: unknown, no language at the root was checked" : "drift: none");
   }
-  return o.mode === "check" && p.drift ? 1 : 0;
+  if (o.mode === "check" && p.drift) return 1;
+  return (o.mode === "write" && blocked.length > 0) || (o.mode !== "dry-run" && p.unchecked) ? 3 : 0;
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
+/** Whether this file is what node was started with, through a link or not (the module's own URL is already resolved). */
+const isEntryPoint = () => {
+  try {
+    return realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url));
+  } catch {
+    return false;
+  }
+};
+
+if (process.argv[1] && isEntryPoint()) {
+  // Exit 1 means drift and nothing else: a failure must never be read as a finished check.
+  const failed = (message) => {
+    process.exitCode = 2;
+    process.stderr.write(`sync: ${message}\n`);
+  };
+  process.stderr.on("error", () => process.exit(2));
+  process.stdout.on("error", (e) => {
+    failed(`the report could not be written (${e.code ?? e.message})`);
+    process.exit(2);
+  });
   try {
     process.exitCode = main(process.argv.slice(2));
   } catch (e) {
-    // Exit 1 means drift and nothing else: an unexpected failure must not be read as a finished check.
-    process.stderr.write(`sync: ${e instanceof UsageError ? e.message : e.stack ?? e}\n`);
-    process.exitCode = 2;
+    const frames = e instanceof UsageError || typeof e.stack !== "string" ? "" : e.stack.split("\n").filter((l) => /^\s+at /.test(l)).map((l) => `\n${printable(l)}`).join("");
+    failed(`${printable(e.message ?? e)}${frames}`);
   }
 }

@@ -1,6 +1,7 @@
 {
   "version": 1,
-  "comment": "Files only the new-repo template carries. The sync never writes any of these (workflows least of all). An entry with a root of standards reads its file from the standards tree, not from this directory.",
+  "comment": "Files only the new-repo template carries. The sync never writes any of these (workflows least of all). An entry with a root of standards reads its file from the standards tree, not from this directory. An entry with profiles is only for those repo types. dependencies names, per repo type, the packages the type itself brings; their versions are the TypeScript baseline's verifiedWith list.",
+  "dependencies": { "astro": ["astro", "@astrojs/check"] },
   "files": [
     { "to": "CONTRIBUTING.md", "from": "common/CONTRIBUTING.md", "languages": "all" },
     { "to": ".github/PULL_REQUEST_TEMPLATE.md", "from": "common/PULL_REQUEST_TEMPLATE.md", "languages": "all" },
@@ -11,6 +12,21 @@
     { "to": "Cargo.toml", "from": "lang/rust/Cargo.toml", "languages": ["rust"] },
     { "to": "pyproject.toml", "from": "lang/python/pyproject.toml", "languages": ["python"] },
     { "to": "src/lib.rs", "from": "lang/rust/src/lib.rs", "languages": ["rust"] },
-    { "to": "tests/test_properties.py", "from": "python/hypothesis_example_test.py", "root": "standards", "languages": ["python"] }
+    { "to": "tests/test_properties.py", "from": "python/hypothesis_example_test.py", "root": "standards", "languages": ["python"] },
+    { "to": ".gitignore", "from": "lang/node/gitignore", "languages": ["node"] },
+    { "to": ".gitignore", "from": "lang/python/gitignore", "languages": ["python"] },
+    { "to": ".gitignore", "from": "lang/rust/gitignore", "languages": ["rust"] },
+    { "to": "src/clamp.ts", "from": "lang/node/src/clamp.ts", "languages": ["node"], "profiles": ["node"] },
+    { "to": "src/index.ts", "from": "lang/node/src/index.ts", "languages": ["node"], "profiles": ["node"] },
+    { "to": "test/clamp.test.ts", "from": "lang/node/test/clamp.test.ts", "languages": ["node"], "profiles": ["node"] },
+    { "to": "wrangler.jsonc", "from": "lang/node/workers/wrangler.jsonc", "languages": ["node"], "profiles": ["workers"] },
+    { "to": "src/index.ts", "from": "lang/node/workers/src/index.ts", "languages": ["node"], "profiles": ["workers"] },
+    { "to": "src/greeting.ts", "from": "lang/node/workers/src/greeting.ts", "languages": ["node"], "profiles": ["workers"] },
+    { "to": "test/index.test.ts", "from": "lang/node/workers/test/index.test.ts", "languages": ["node"], "profiles": ["workers"] },
+    { "to": "src/pages/index.astro", "from": "lang/node/astro/src/pages/index.astro", "languages": ["node"], "profiles": ["astro"] },
+    { "to": "src/title.ts", "from": "lang/node/astro/src/title.ts", "languages": ["node"], "profiles": ["astro"] },
+    { "to": "test/title.test.ts", "from": "lang/node/astro/test/title.test.ts", "languages": ["node"], "profiles": ["astro"] },
+    { "to": "src/template_python/__init__.py", "from": "lang/python/src/template_python/__init__.py", "languages": ["python"] },
+    { "to": "tests/test_clamp.py", "from": "lang/python/tests/test_clamp.py", "languages": ["python"] }
   ]
 }

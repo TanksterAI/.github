@@ -19,6 +19,6 @@
   "webhook_active": false,
   "installable_on": "this account only",
   "install_on": "all repositories",
-  "token_action": { "uses": "actions/create-github-app-token", "ref": "v2" },
+  "token_action": { "uses": "actions/create-github-app-token", "ref": "fee1f7d63c2ff003460e3d139729b119787bc349", "version": "v2.2.2" },
   "actions_secrets": ["STANDARDS_APP_ID", "STANDARDS_APP_PRIVATE_KEY"]
 }

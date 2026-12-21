@@ -10,8 +10,10 @@ import { test } from "node:test";
 import { LOCK_PATH, scanToml, tomlPaths } from "../sync.mjs";
 import {
   CARGO, FRAGMENT, MARKER, REAL_STANDARDS, appendStd, assertHeadsWhenRequired, blockVersion, cargoRepo, cargoState, exists,
-  headsTree, makeTarget, put, read, realStandards, rewriteManifest, run, snapshot, startMarker, sync, tmp,
+  headsTree, makeTarget, put, read, realStandards, rewriteManifest, run, snapshot, startMarker, sync, tmp, removeFixturesAfterEachTest,
 } from "./helpers.mjs";
+
+removeFixturesAfterEachTest();
 
 const STD = realStandards();
 const json = (root, rel) => JSON.parse(readFileSync(join(root, rel), "utf8"));
@@ -894,7 +896,7 @@ test("the Python template has one list of its test packages, in pyproject, and t
   assert.doesNotMatch(ci, /hypothesis|pytest hypothesis/, "the package names are not repeated in the caller");
   const toml = read(STD, "template/lang/python/pyproject.toml");
   assert.match(toml, /^\[build-system\]$/m);
-  assert.match(toml, /packages = \[\]/, "no package discovery on a repo that has none yet");
+  assert.match(toml, /^where = \["src"\]$/m, "the package is found where the baseline's typecheck and coverage look");
   assert.match(toml, /^dev = \[.*hypothesis.*\]/m);
 });
 

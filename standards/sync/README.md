@@ -4,7 +4,7 @@
 in line with the organisation standards, and records what it wrote in
 `.github/standards.lock` so drift is a hash mismatch rather than a guess.
 
-Zero dependencies, Node 22 or later. Public repository: nothing in here is secret.
+Zero dependencies; run it with the latest stable Node. Public repository: nothing in here is secret.
 
 ```sh
 # dry run (the default): prints the plan, writes nothing, exits 0
@@ -21,7 +21,15 @@ Flags: `--standards <dir>` (default: the `standards/` directory this script live
 `--lang node,python,rust` (default: detected from the repo, precedence in that order),
 `--profile <name>` (the repo type, see Profiles; default: detected),
 `--keep-local` (on `--write`, leave locally edited files alone), `--json` (machine-readable report).
-Exit codes: 0 ok, 1 drift under `--check`, 2 usage or safety error (nothing is written) or an unexpected failure.
+
+| exit code | meaning |
+|---|---|
+| 0 | nothing for anyone to do (a dry run that could be made always ends here) |
+| 1 | drift, under `--check` only; a blocked file counts |
+| 2 | a usage or safety error, found before anything is written, or an unexpected failure, a report that could not be written included; either way it is not an answer about drift |
+| 3 | it finished, but a person is needed: `--write` left a blocked file, or the only languages found are in subdirectories |
+
+Text that comes from the target repository is printed with its control characters escaped.
 
 ## What it manages
 
@@ -42,6 +50,15 @@ nothing; the entries with that root are the list of what must be merged before t
 The repo-owned lint configs (seeds) only extend the managed shared file
 (`extends` and `extend` read local paths only, which is why the shared rules are a file).
 When a repo has several languages, a path two languages claim takes the first language in precedence order.
+
+An entry may name the other configs the same tool reads (`equivalents`, and `equivalent_keys` for a key in a JSON
+file). A repo that has one keeps it: a seed is then not written, because it would shadow the repo's own settings, and
+a managed file is `blocked`. Any Vite config counts for Vitest, not only one with test settings: Vitest stops reading
+it, plugins and aliases included, as soon as it finds a config of its own.
+
+Only the root of the repository is managed. A language found only in subdirectories is a warning
+(`languages-in-subdirectories`); when no language is at the root at all, nothing was compared for them, so the run is
+never reported as clean (exit 3). `--lang` says the choice is deliberate and turns the search off.
 
 ## Profiles
 
@@ -82,6 +99,10 @@ Whatever the case, the file as it would be after the write is scanned once more,
 block defines would then be defined twice, or a table would extend a value or a dotted-key table, the write is refused
 (`blocked`, naming the duplicate) before the file is touched. That check is the net for anything the first scan misses.
 
+A Cargo manifest that is a plain package gets no block while crates that are not its members sit below it: the lint
+tables would make it a workspace root, and cargo then refuses to build those crates. It is `blocked` until the repo
+has a workspace table that lists or excludes them. A nested crate with a workspace of its own is not affected.
+
 A missing file is created only when the entry says `create`; otherwise it is `blocked`. A blocked file is listed with
 the reason and left untouched; merging by hand is the repo's job. Append targets are not hash-tracked in the lock, and
 the file keeps the permission bits it had.
@@ -117,21 +138,25 @@ starts from, so there is one copy of every standard.
 | state | meaning |
 |---|---|
 | `ok` / `seed-present` | nothing to do |
+| `seed-equivalent` | the repo has its own config for the same tool, so the seed is not written; not drift |
 | `missing` / `seed-missing` | not in the repo yet |
 | `outdated` | the repo has what the lock says, and the standard has moved on: safe to update |
 | `locally-edited` | the repo changed a managed file the standard has not changed |
-| `diverged` | differs from the standard and matches nothing the lock recorded (never tracked, or both moved) |
+| `diverged` | tracked, and both the repo and the standard have moved on since the lock was written |
 | `append-pending` | an `append-if-absent` file has no block yet and nothing conflicting: `--write` appends |
 | `append-outdated` | the block is intact but the standard's version has moved on: `--write` replaces what is between the markers |
 | `orphaned` | a managed file left over from another profile: kept, reported, never deleted, not drift |
-| `blocked` | `.claude/settings.json` exists and is not exactly the approved hooks-only content (other keys, or different hooks), or an `append-if-absent` file conflicts, would repeat a table, has an edited or damaged block, or is missing without `create`; never overwritten, listed for a human with the reason |
+| `blocked` | a managed file the lock does not track is already there and differs (the repo's own), the repo has another config for the same tool, `.claude/settings.json` exists and is not exactly the approved hooks-only content (other keys, or different hooks), or an `append-if-absent` file conflicts, would repeat a table, has an edited or damaged block, or is missing without `create`; never overwritten, listed for a human with the reason |
 | `orphan` | the lock lists a file the standard no longer manages; dropped from the lock, the file is kept |
 
 `--write` overwrites `missing`, `outdated`, `locally-edited` and `diverged` files, and names each one,
 so the pull request shows exactly what a local edit lost. Use `--keep-local` to skip the last two.
 
+To accept the standard for a file of the repo's own, delete the file and run the sync again.
+
 ## Safety rules (each is tested)
 
+- **It never replaces a file it did not write.** On first contact a repo's own file is `blocked`, not overwritten.
 - **A fixed allow-list in the code**, `ALLOWED_PATHS` in `sync.mjs`. The manifest can pick from it and cannot extend it.
   A path outside it, an absolute path, a `..` segment, a backslash or NUL, anything under `.git`, and anything under
   `.github/workflows` is refused with exit 2 before a single file is written.
@@ -143,6 +168,7 @@ so the pull request shows exactly what a local edit lost. Use `--keep-local` to 
   `hooks`; only `SessionStart` (preflight) and `Stop` (size alarm) with their one fixed command each. Any `permissions`,
   `allow`, `deny`, `env`, `model` or other key, or a different command, makes the run fail before anything is written.
   A repo's own settings file that differs from it in any way, other keys or other hooks, is `blocked`, not replaced.
+- The lock is written last, so it always describes the last run that finished, and the next run finishes an interrupted one.
 - Writes are atomic (temp file, then rename), a new file is 0644 and an existing file keeps its permission bits. No
   entry ships an executable bit: the hooks and CI run the scripts through `node` and `python3`.
 
@@ -175,9 +201,30 @@ The scheduled runner is a separate change. It uses the App in `docs/standards-gi
 1. clones with the App token, runs `--check --json`; stops if there is no drift;
 2. otherwise runs `--write`, commits to branch `standards/sync`, pushes, and opens or updates one PR
    (`gh api repos/<repo>/pulls`) titled `chore(standards): sync to v<standards_version>`;
-3. puts the per-file states from `--json` in the PR body, naming every `locally-edited` and `diverged` file.
+3. puts the per-file states from `--json` in the PR body, naming every `locally-edited`, `diverged` and `blocked`
+   file. Exit 3 is not a failure of the run: open the PR for what was written and list what a person must do.
 
-Cap the PRs per run while CI minutes are scarce. The repository-created trigger (the receiver from the
+**Its logs are public.** This repository is public, so anyone can read its Actions logs, job names, summaries and
+artifacts, and most of the repositories it visits are private. The runner must do one of two things, decided before it is built:
+
+- run in a private repository, so its logs are private too (the simpler one, at the cost of that repository's minutes); or
+- run here and register every private repository's name with `::add-mask::` before anything else prints it, keep names
+  out of matrix values, job names, branch names, summaries and artifacts (masking covers none of those), print counts
+  instead of the tool's report, and send the report only to the PR in the repository it is about.
+
+Masking works on exact text and only from the moment it is registered, so a name in an error of the listing call itself
+would still show. A test of the runner must search a whole log for a private name.
+
+**It costs CI minutes.** Each PR it opens runs that repository's CI, and private repositories pay for that from one
+shared allowance. So a rollout must:
+
+- cap the PRs opened or updated per run, private repositories counted apart from public ones, and carry on where it
+  stopped next time;
+- read the minutes left first, and wait (open nothing in private repositories) when they are used up or below a
+  reserve, instead of queueing runs that only time out;
+- never push again to a sync branch whose content has not changed.
+
+The repository-created trigger (the receiver from the
 repo-settings reconcile work) can start the same run for one new repo.
 
 ## Tests
@@ -186,6 +233,8 @@ repo-settings reconcile work) can start the same run for one new repo.
 node --test standards/sync/test/
 ```
 
-Fixture repositories are built in temp directories; nothing touches the network. The sources that other changes ship
+Fixture repositories are built in temp directories, removed when each test ends or the run is interrupted.
+`template-ci.test.mjs` installs each new-repository template from the package registries and runs its real CI commands, and one
+test installs the Python template's packages; without a network they say so and are skipped, and under `REQUIRE_HEADS` they fail. Nothing else touches the network. The sources that other changes ship
 (the language sets, the check script) are read from the current heads of their branches when those are refs of the
 checkout, and from pinned copies in `test/fixtures/upstream` otherwise, so the suite runs the same anywhere.

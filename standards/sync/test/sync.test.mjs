@@ -3,8 +3,10 @@ import { symlinkSync, writeFileSync, readFileSync, unlinkSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import {
-  GOOD_SETTINGS, exists, makeStandards, makeTarget, put, read, rewriteManifest, run, sha256, snapshot, tmp,
+  GOOD_SETTINGS, exists, makeStandards, makeTarget, put, read, rewriteManifest, run, sha256, snapshot, tmp, removeFixturesAfterEachTest,
 } from "./helpers.mjs";
+
+removeFixturesAfterEachTest();
 
 const args = (std, tgt, ...more) => ["--standards", std, "--target", tgt, ...more];
 const LOCK = ".github/standards.lock";
@@ -100,12 +102,13 @@ test("--keep-local leaves locally edited files alone and still updates the rest"
   assert.equal(run(args(std, tgt, "--check")).code, 1);
 });
 
-test("an untracked file that differs from the standard is diverged", () => {
+test("an untracked file that differs from the standard is the repository's own: blocked", () => {
   const std = makeStandards();
   const tgt = makeTarget("node");
   put(tgt, ".editorconfig", "root = false\n");
   const c = run(args(std, tgt, "--check", "--json"));
-  assert.equal(states(c.json)[".editorconfig"], "diverged");
+  assert.equal(c.code, 1);
+  assert.equal(states(c.json)[".editorconfig"], "blocked");
 });
 
 test("seed files are written once and never overwritten or flagged when edited", () => {
@@ -239,7 +242,7 @@ test("an existing settings file with other keys is blocked, never overwritten", 
   assert.equal(c.code, 1);
   assert.equal(states(c.json)[".claude/settings.json"], "blocked");
   const w = run(args(std, tgt, "--write", "--json"));
-  assert.equal(w.code, 0);
+  assert.equal(w.code, 3);
   assert.equal(read(tgt, ".claude/settings.json"), mine);
   assert.ok(!(".claude/settings.json" in JSON.parse(read(tgt, LOCK)).files));
   assert.ok(exists(tgt, ".editorconfig"), "the rest is still written");
@@ -254,7 +257,7 @@ test("a repo's own hooks-only settings (a different PreToolUse hook) are blocked
   assert.equal(c.code, 1);
   assert.equal(states(c.json)[".claude/settings.json"], "blocked");
   const w = run(args(std, tgt, "--write", "--json"));
-  assert.equal(w.code, 0);
+  assert.equal(w.code, 3);
   assert.equal(states(w.json)[".claude/settings.json"], "blocked");
   assert.equal(read(tgt, ".claude/settings.json"), mine);
   assert.ok(!(".claude/settings.json" in JSON.parse(read(tgt, LOCK)).files));

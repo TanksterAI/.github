@@ -8,8 +8,10 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { ALLOWED_PATHS, LOCK_PATH, loadStandards } from "../sync.mjs";
 import {
-  CARGO, FIXTURES, FRAGMENT, MARKER, REAL_STANDARDS, appendStd, assertHeadsWhenRequired, cargoRepo, cargoState, exists, headsTree, isOwnDoc, makeStandards, makeTarget, put, read, realStandards, rewriteManifest, run, snapshot, sync, tmp,
+  CARGO, FIXTURES, FRAGMENT, MARKER, REAL_STANDARDS, appendStd, assertHeadsWhenRequired, cargoRepo, cargoState, exists, headsTree, isOwnDoc, makeStandards, makeTarget, put, read, realStandards, rewriteManifest, run, snapshot, sync, tmp, removeFixturesAfterEachTest,
 } from "./helpers.mjs";
+
+removeFixturesAfterEachTest();
 
 const json = (root, rel) => JSON.parse(readFileSync(join(root, rel), "utf8"));
 const STD = realStandards();
@@ -74,8 +76,12 @@ test("the template keeps no copy of a config the language branches own", () => {
   const walk = (d) => readdirSync(d, { withFileTypes: true }).forEach((n) => (n.isDirectory() ? walk(join(d, n.name)) : files.push(join(d, n.name).slice(TEMPLATE.length + 1))));
   walk(join(TEMPLATE, "lang"));
   assert.deepEqual(files.sort(), [
-    "lang/node/.github/workflows/ci.yml", "lang/node/.nvmrc", "lang/python/.github/workflows/ci.yml", "lang/python/pyproject.toml",
-    "lang/rust/.github/workflows/ci.yml", "lang/rust/Cargo.toml", "lang/rust/src/lib.rs",
+    "lang/node/.github/workflows/ci.yml", "lang/node/.nvmrc",
+    "lang/node/astro/src/pages/index.astro", "lang/node/astro/src/title.ts", "lang/node/astro/test/title.test.ts",
+    "lang/node/gitignore", "lang/node/src/clamp.ts", "lang/node/src/index.ts", "lang/node/test/clamp.test.ts",
+    "lang/node/workers/src/greeting.ts", "lang/node/workers/src/index.ts", "lang/node/workers/test/index.test.ts", "lang/node/workers/wrangler.jsonc",
+    "lang/python/.github/workflows/ci.yml", "lang/python/gitignore", "lang/python/pyproject.toml", "lang/python/src/template_python/__init__.py", "lang/python/tests/test_clamp.py",
+    "lang/rust/.github/workflows/ci.yml", "lang/rust/Cargo.toml", "lang/rust/gitignore", "lang/rust/src/lib.rs",
   ]);
   for (const forbidden of ["biome.shared.json", "biome.json", "ruff.toml", "ruff.shared.toml", "rustfmt.toml", "clippy.toml"]) {
     assert.ok(!MANIFEST.files.some((f) => f.root !== "standards" && f.source.endsWith(forbidden)), forbidden);
@@ -365,7 +371,8 @@ for (const [what, text] of Object.entries(CONFLICTS)) {
     assert.equal(check.code, 1);
     const w = cargoState(t, s, "--write");
     assert.equal(w.state.state, "blocked");
-    assert.equal(w.code, 0, "other files are still written");
+    assert.equal(w.code, 3, "a person is needed");
+    assert.ok(exists(t, LOCK_PATH), "other files are still written");
     assert.equal(read(t, "Cargo.toml"), original, "the file is exactly as it was");
     assert.deepEqual(w.json.changed.includes("Cargo.toml"), false);
   });
@@ -402,7 +409,7 @@ test("append: a repo that edits the appended block is told so (blocked), and the
   const edited = read(t, "Cargo.toml").replace('unsafe_code = "forbid"', 'unsafe_code = "deny"');
   assert.notEqual(edited, read(t, "Cargo.toml"));
   put(t, "Cargo.toml", edited);
-  assert.equal(sync(s, t, "--write").code, 0);
+  assert.equal(sync(s, t, "--write").code, 3);
   assert.equal(read(t, "Cargo.toml"), edited);
   assert.equal(cargoState(t, s, "--check").state.state, "blocked");
 });
@@ -411,7 +418,7 @@ test("append: a missing file is created only when the manifest says create, and 
   const noCreate = appendStd();
   const t = tmp("std-tgt-");
   const r = sync(noCreate, t, "--lang", "rust", "--write");
-  assert.equal(r.code, 0);
+  assert.equal(r.code, 3);
   assert.equal(r.json.files.find((f) => f.path === "Cargo.toml").state, "blocked");
   assert.match(r.json.files.find((f) => f.path === "Cargo.toml").detail, /missing|absent|not exist/i);
   assert.ok(!exists(t, "Cargo.toml"));

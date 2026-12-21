@@ -70,6 +70,11 @@ try {
   const layout = JSON.parse(readFileSync(join(here, "layout.json"), "utf8"));
   for (const f of layout.files) {
     if (f.languages !== "all" && !f.languages.includes(lang)) continue;
+    if (f.profiles !== undefined) {
+      const unknown = f.profiles.filter((name) => !known.includes(name));
+      if (unknown.length) fail(`layout entry ${f.to}: unknown profile ${unknown.join(", ")}`);
+      if (!f.profiles.includes(profile)) continue;
+    }
     const to = resolve(outReal, f.to);
     let from;
     if (f.root === undefined) from = resolve(here, f.from);
@@ -91,13 +96,24 @@ try {
   if (lang === "node") {
     try {
       const { fragment } = await import(pathToFileURL(fragmentScript).href);
-      writeFileSync(join(outReal, "package.json"), `${JSON.stringify({ private: true, type: "module", ...fragment(profile) }, null, 2)}\n`);
+      // What the repo type itself is built on (Astro, say) is not one of the baseline's tools, so the fragment leaves
+      // it to the repository; the baseline still says which versions it was proven beside.
+      const { verifiedWith } = JSON.parse(readFileSync(join(standards, "typescript", "versions.json"), "utf8"));
+      const dependencies = Object.fromEntries((layout.dependencies?.[profile] ?? []).map((name) => {
+        if (!verifiedWith?.[name]) throw new Error(`no version of ${name} in the verifiedWith list of versions.json`);
+        return [name, verifiedWith[name]];
+      }));
+      const pkg = { private: true, type: "module", ...fragment(profile), ...(Object.keys(dependencies).length ? { dependencies } : {}) };
+      writeFileSync(join(outReal, "package.json"), `${JSON.stringify(pkg, null, 2)}\n`);
     } catch (e) {
       fail(`standards/typescript/package-fragment.mjs could not build the package.json for profile ${JSON.stringify(profile)}: ${e.message}`);
     }
   }
 
-  changed = apply(plan({ standardsDir: standards, targetDir: outReal, langs: [lang], profile }));
+  const p = plan({ standardsDir: standards, targetDir: outReal, langs: [lang], profile });
+  const blocked = p.files.filter((f) => f.state === "blocked");
+  if (blocked.length) fail(`the sync would refuse ${blocked.map((f) => `${f.path} (${f.detail})`).join("; ")}`);
+  changed = apply(p);
 } catch (e) {
   fail(e.message);
 }

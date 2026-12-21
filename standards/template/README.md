@@ -7,7 +7,7 @@ What a new Tankster AI repository starts from. One source of truth: the same fil
 
 ```
 common/            files for every language
-lang/node/         the Node set and its CI caller
+lang/node/         the Node set and its CI caller; workers/ and astro/ hold those repo types' own source
 lang/python/       the Python set and its CI caller
 lang/rust/         the Rust set and its CI caller
 layout.json        the files only the template carries (never synced)
@@ -19,6 +19,7 @@ not list them. The lefthook file, the check script and the pull request limits a
 manifest takes them from the standards tree, where they have one owner. So are the language configs: the TypeScript,
 Rust and Python files come from their own directories of the standards tree, never from a copy here. The Rust set
 carries a minimal crate (the layout names it), so the sync has a manifest to append the lint tables to.
+The ignore files are kept here without their leading dot, so they do not apply to this repository.
 
 There are no placeholders: nothing has to be edited before use. A test fails on any `{{`, `<NAME>`, `TODO` or similar.
 
@@ -29,6 +30,8 @@ There are no placeholders: nothing has to be edited before use. A test fails on 
 - `.claude/settings.json` with **hooks only**: `SessionStart` runs the preflight, `Stop` runs the size alarm (both do nothing
   if the check script is absent). No permission, allow, deny, env or model settings; nothing that approves tool use.
   This is agent configuration the owner approved explicitly.
+- An ignore file, and a small source file with its test for the language and repo type, so CI is green from the first
+  commit. Replace them with the real code. A test assembles, installs and runs every one of them.
 - A CI caller (a workflow, so only the template carries it, never the sync), using the org workflows at `@v1`: the language CI, `security`, `workflows-lint` and a
   `ci-gate` job. The quality lane is off by default: the caller does not mention it, so nothing changes when the org
   variable is switched on. Add new checks to `ci-gate`'s `needs`.
@@ -41,7 +44,8 @@ If a caller adds the quality action, what it needs from the checkout is in the d
 
 The npm scripts a Node repository must define are the `required` list in
 `standards/typescript/package-scripts.json`, and the assembler writes a `package.json` from that file's
-fragment for the chosen repo type, so a new repo already has them. The shared node workflow runs the lint,
+fragment for the chosen repo type, so a new repo already has them. A repo type built on a package of its own (Astro)
+gets it at the version the baseline was proven beside. Run `npm install` once and commit the lockfile it writes. The shared node workflow runs the lint,
 typecheck and test stages with those names. The caller passes an empty build command, because the baseline
 does not require a build script: give the stage a command only when the repository builds something.
 

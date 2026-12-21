@@ -4,7 +4,9 @@ import assert from "node:assert/strict";
 import { readdirSync, readFileSync, lstatSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
-import { FIXTURES, REAL_STANDARDS, exists, headFile, isOwnDoc, makeStandards, makeTarget, put, read, realStandards, rewriteManifest, run, snapshot, upstreamEntries, upstreamMissing } from "./helpers.mjs";
+import { FIXTURES, REAL_STANDARDS, exists, headFile, isOwnDoc, makeStandards, makeTarget, put, read, realStandards, rewriteManifest, run, snapshot, upstreamEntries, upstreamMissing, removeFixturesAfterEachTest } from "./helpers.mjs";
+
+removeFixturesAfterEachTest();
 
 const json = (root, rel) => JSON.parse(readFileSync(join(root, rel), "utf8"));
 const MANIFEST = json(REAL_STANDARDS, "sync/manifest.json");

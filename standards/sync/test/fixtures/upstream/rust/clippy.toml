@@ -9,6 +9,8 @@ allow-expect-in-tests = true
 allow-panic-in-tests = true
 allow-dbg-in-tests = true
 
-# Defaults are 25 and 7; stated so a reader sees the bar without looking it up.
+# Stated so a reader sees the bar without looking it up. The complexity lint is
+# not part of the lint table, so that threshold applies only where a repo turns
+# the lint on.
 cognitive-complexity-threshold = 25
 too-many-arguments-threshold = 7
