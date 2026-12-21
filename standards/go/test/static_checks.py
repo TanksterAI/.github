@@ -148,6 +148,6 @@ check("comment-ticket-id rule carries its exact-shape allowlist", allow is not N
 allowlist = re.compile(allow.group(1)) if allow else re.compile(r"(?!)")
 for path in files:
     text = path.read_text()
-    check(f"{path.relative_to(ROOT)} has no ticket IDs", not re.search(r"\b[A-Z]{2,6}-\d{1,5}\b", allowlist.sub("", text)), "ticket-like id")
+    check(f"{path.relative_to(ROOT)} has no ticket IDs", not re.search(r"\b[A-Z][0-9A-Z]{1,9}" + "-" + r"[A-Z]?\d+\b", allowlist.sub("", text)), "ticket-like id")
 
 sys.exit(1 if failures else 0)

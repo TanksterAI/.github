@@ -7,10 +7,11 @@ note: >-
   under another name); a call of any receiver's Error, Fatal or Fail counts, and so does
   assert or require. A method whose name starts with Test counts too, though go test
   runs only top-level functions. Ast-grep cannot check the receiver's type. The exact
-  signature func TestMain(m *testing.M) is exempt: it is the package's test hook, which
-  runs m.Run() rather than asserting. Known limit: a discarded result such as
-  `_ = fmt.Errorf(...)` or `_ = err.Error()` counts as a check, so a test that only does
-  that is not flagged.
+  signature func TestMain(<any name> *testing.M) is exempt: it is the package's test hook,
+  which runs m.Run() rather than asserting. An assertion made in a helper that the test
+  calls does not count: the test is flagged, so put the check in the test itself. Known
+  limit: a discarded result such as `_ = fmt.Errorf(...)` or `_ = err.Error()` counts as a
+  check, so a test that only does that is not flagged.
 files:
   - '**/*_test.go'
 rule:
@@ -20,7 +21,7 @@ rule:
   regex: '^func (\([^)]*\)\s*)?Test'
   not:
     any:
-      - regex: '^func TestMain\(m \*testing\.M\)'
+      - regex: '^func TestMain\(\w+ \*testing\.M\)'
       - has:
           stopBy: end
           any:
