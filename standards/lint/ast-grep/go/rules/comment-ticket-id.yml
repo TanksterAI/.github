@@ -2,9 +2,17 @@ id: comment-ticket-id
 language: go
 severity: error
 message: A comment names a ticket id. Say what the code does or why; the tracker holds the rest.
-note: Ids of standards and security advisories are not tickets and are skipped.
+note: >-
+  Ids of standards, algorithms and security advisories are not tickets, so the `not`
+  allowlist skips a comment that names one of them: UTF-8, SHA3-256, RSA-2048,
+  ECDSA-P256, DSA-2048, PKCS-1, ASN-1 and advisory ids such as GO-2024-0001. To allow
+  another standard or advisory prefix, add it to the alternation below and add a good
+  sample under test/lint-cases/ast-grep. Known limit: a comment that mixes an
+  allowlisted id with a real ticket id (RSA-2048 and ABC-1234) is not flagged, because
+  a regex cannot test each match on its own here. Keep ticket ids out of comments that
+  name a standard.
 rule:
   kind: comment
   regex: '\b[A-Z][A-Z0-9]{1,9}-\d+\b'
   not:
-    regex: '\b(UTF|SHA|ISO|PEP|RFC|BSD|MPL|CVE|CWE|GPL|AES|TLS|HTTP)-\d'
+    regex: '\b(UTF|SHA|SHA2|SHA3|ISO|PEP|RFC|BSD|MPL|CVE|CWE|GPL|AES|TLS|HTTP|RSA|ECDSA|DSA|ED|PKCS|ASN|GO)-\d'
