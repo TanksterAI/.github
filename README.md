@@ -773,10 +773,9 @@ consuming repo:
   credentials and write permissions. A caller pins it to the full SHA that
   `v1` points at, with a `# v1` comment. The lint checks that shape (a full
   40-character SHA and the exact `# v1` comment); it does not resolve `v1`,
-  so the first pin must be copied from a checkout of **this** repository (a
-  caller's own `v1` tag is a different commit), after refreshing its tags,
-  because a plain fetch keeps an older local `v1`:
-  `git fetch origin --force --tags && git rev-parse 'v1^{commit}'`.
+  so ask GitHub for the first pin, not a local clone (a caller's own `v1`,
+  a fork's or a stale local tag is a different commit):
+  `gh api repos/TanksterAI/.github/commits/v1 --jq .sha`.
   When the tag moves, Renovate opens the pull request that moves the SHA, in
   the monthly "non-major (review)" group and never on automerge, so no one
   edits the pin by hand and each repository still reviews the code its

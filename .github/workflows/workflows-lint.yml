@@ -186,6 +186,7 @@ jobs:
           fi
           agent='^\.github/workflows/(auto-merge-gate|claude-address-feedback|conflict-sweep)\.ya?ml$'
           found=0
+          unread=0
           # Reads each job's uses: and each step's uses: as YAML, with its line
           # and its line comment, so text inside a run: script (a heredoc, say)
           # is never taken for a call.
@@ -195,7 +196,10 @@ jobs:
           shopt -s nullglob
           for file in .github/workflows/*.yml .github/workflows/*.yaml; do
             if ! hits=$(yq --header-preprocess=false -r "${query}" "${file}"); then
-              echo "::warning file=${file},title=Unparsed workflow::yq could not read this file; actionlint reports why."
+              # Fails under the error policy: references that were not read
+              # were not checked.
+              echo "::${POLICY} file=${file},title=Unparsed workflow::yq could not read this file, so its references were not checked."
+              unread=$((unread + 1))
               continue
             fi
             while IFS=$'\t' read -r line value comment; do
@@ -233,7 +237,7 @@ jobs:
             done <<< "${hits}"
           done
           echo "${found} reference(s) to TanksterAI/.github not at @v1"
-          if [ "${found}" -gt 0 ] && [ "${POLICY}" = "error" ]; then
+          if [ "$((found + unread))" -gt 0 ] && [ "${POLICY}" = "error" ]; then
             exit 1
           fi
         env:
