@@ -50,3 +50,9 @@ jobs:
         env:
           REQUIRE_ALL: "1"
         run: python3 standards/go/test/lint_rules.py -v
+
+      - name: Run the static checks and the lint-recipe and ratchet tests
+        run: |
+          python3 standards/go/test/static_checks.py
+          python3 standards/lint/test/test_new_language.py -v
+          python3 standards/lint/test/test_ratchet.py -v
