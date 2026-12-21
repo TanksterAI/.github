@@ -4,4 +4,4 @@ severity: error
 message: A decorative banner comment. Use a plain sentence, or split the file.
 rule:
   kind: comment
-  regex: '^(?:#|//+|/\*+)\s*[-=*#~_+/]{4,}'
+  regex: '(?m)^\s*(?:#|//+|/\*+)?\s*[-=*#~_+/]{4,}'

@@ -8,13 +8,8 @@ func TestAsserts(t *testing.T) {
 	}
 }
 
-func assertTwo(t *testing.T, got int) {
-	t.Helper()
-	if got != 2 {
-		t.Fatal("not two")
+func TestDirectAssert(t *testing.T) {
+	if got := 2; got != 2 {
+		t.Errorf("got %d, want 2", got)
 	}
-}
-
-func TestHelperAsserts(t *testing.T) {
-	assertTwo(t, 2)
 }

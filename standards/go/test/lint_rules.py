@@ -139,10 +139,13 @@ def stage(name: str, source: Path, config: str = ".golangci.yml") -> Path:
 
 def findings(d: Path, config: str = ".golangci.yml") -> list[dict[str, object]]:
     report = d / "report.json"
-    run(
+    done = run(
         ["golangci-lint", "run", "--config", config, "--output.json.path", str(report), "--output.text.path", "/dev/null", "./..."],
         d,
     )
+    # 0 means clean, 1 means issues were reported; anything else (or no report) is a broken run.
+    if done.returncode not in (0, 1) or not report.exists():
+        raise RuntimeError(f"golangci-lint produced no report (exit {done.returncode}):\n{done.stderr[-600:]}")
     return json.loads(report.read_text(encoding="utf-8"))["Issues"] or []  # type: ignore[no-any-return]
 
 
@@ -379,7 +382,9 @@ def fixture(name: str) -> Path:
     shutil.copy(NEW_STD / "rapid_example_test.go", d / "clamp" / "rapid_example_test.go")
     for config in (".golangci.yml", ".gremlins.yaml"):
         shutil.copy(STD / config if config == ".golangci.yml" else NEW_STD / config, d / config)
-    run(["gofmt", "-w", "."], d)
+    fmt = run(["golangci-lint", "fmt", "--config", ".golangci.yml", "./..."], d)
+    if fmt.returncode != 0:
+        raise RuntimeError(f"golangci-lint fmt failed:\n{fmt.stderr[-600:]}")
     tidy = run(["go", "mod", "tidy"], d)
     if tidy.returncode != 0:
         raise RuntimeError(tidy.stderr)

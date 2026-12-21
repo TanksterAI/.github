@@ -36,8 +36,5 @@ rule:
             context: 'func f() { require.$F($$$) }'
             selector: call_expression
         - pattern:
-            context: 'func f() { $F(t, $$$) }'
-            selector: call_expression
-        - pattern:
             context: 'func f() { b.Error($$$) }'
             selector: call_expression
