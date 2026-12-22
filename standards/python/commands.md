@@ -48,7 +48,10 @@ says so: recover as after SIGKILL. SIGQUIT (Ctrl-\) is not handled: it acts like
 
 mutmut runs in a process group of its own, so that all of it can be stopped. It cannot read
 the terminal, and in a terminal set to `stty tostop` its first output suspends it and the run
-hangs: end the run with Ctrl-C, then use `stty -tostop` or send the output through a pipe.
+hangs: end the run with Ctrl-C, then run `stty -tostop` and start it again. Do not pipe the
+output instead: Ctrl-C reaches the reader too, so the message about a failed restore can be
+lost, and the pipeline reports the reader's exit status. Code that opens `/dev/tty` and reads
+from it can still suspend the run.
 
 SIGKILL and power loss cannot be handled. They leave behind:
 
