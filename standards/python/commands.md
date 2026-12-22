@@ -19,7 +19,7 @@ tested against a fixture project (`test/test_python_standards.py`).
 | `mutation` | mutation testing on the files the branch changed | survivors above the repo's limit (report only until a limit is set) |
 | `imports` | import-linter contracts: layers and forbidden imports | a contract is broken |
 | `deadcode` | vulture: code nothing uses | an unused function or class above the configured confidence |
-| `ast` | the ast-grep rules Ruff cannot express (comments, test hygiene, escapes) | a rule finds a match |
+| `ast` | the ast-grep rules Ruff cannot express (comments, test hygiene, escapes), and a search for suppressions that would silence them, in every directory but `.venv` | a rule finds a match |
 | `ratchet` | WARN-level complexity counted per rule and never allowed to rise | a count rose, or the count could not be read |
 
 The `mutation` command runs a script rather than a module, so its runner is the
@@ -42,6 +42,16 @@ newer interpreter than the floor; the floor is enough to run it.
 SIGINT, SIGTERM and SIGHUP (Ctrl-C, a cancelled job, a closed terminal) end a mutation run in
 order: it stops mutmut, puts the block back and removes its files, then exits with 128 plus
 the signal's number.
+
+If the block cannot be put back (a full disk, say), the exit code is the same and a message
+says so: recover as after SIGKILL. SIGQUIT (Ctrl-\) is not handled: it acts like SIGKILL.
+
+mutmut runs in a process group of its own, so that all of it can be stopped. It cannot read
+the terminal, and in a terminal set to `stty tostop` its first output suspends it and the run
+hangs: end the run with Ctrl-C, then run `stty -tostop` and start it again. Do not pipe the
+output instead: Ctrl-C reaches the reader too, so the message about a failed restore can be
+lost, and the pipeline reports the reader's exit status. Code that opens `/dev/tty` and reads
+from it can still suspend the run.
 
 SIGKILL and power loss cannot be handled. They leave behind:
 

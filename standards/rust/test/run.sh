@@ -165,7 +165,7 @@ refuse "clippy rejects expect in production code" "expect_used" bash -c "cd '$WO
 mutate panic 'pub fn bad() { panic!("no"); }'
 refuse "clippy rejects panic! in production code" "clippy::panic" bash -c "cd '$WORK/fx-panic' && $(cmd lint)"
 mutate unsafe 'pub fn bad(p: *const i64) -> i64 { unsafe { *p } }'
-refuse "workspace lints forbid unsafe_code" "unsafe-code" bash -c "cd '$WORK/fx-unsafe' && $(cmd lint)"
+refuse "workspace lints deny unsafe code" "unsafe-code" bash -c "cd '$WORK/fx-unsafe' && $(cmd lint)"
 mutate todo 'pub fn bad() { todo!() }'
 refuse "clippy rejects todo! in production code" "clippy::todo" bash -c "cd '$WORK/fx-todo' && $(cmd lint)"
 mutate unimplemented 'pub fn bad() { unimplemented!() }'
@@ -186,6 +186,15 @@ printf '\n[features]\nclash = []\n' >> "$WORK/fx-scope/crates/fixture/Cargo.toml
 printf '#[cfg(feature = "clash")]\ncompile_error!("clashing features");\n' >> "$WORK/fx-scope/crates/fixture/src/lib.rs"
 refuse "lint command covers every feature by default (a clashing feature fails)" "clashing features" bash -c "cd '$WORK/fx-scope' && $(cmd lint)"
 CARGO_SCOPE="" run "lint command opts out of the wide scope with an empty CARGO_SCOPE" bash -c "cd '$WORK/fx-scope' && $(cmd lint)"
+
+echo "== house lint rules (bad and good samples, every rule)"
+# Each rule must fire on its bad sample and stay quiet on its good one; the
+# harness installs the pinned ast-grep itself when uv is present.
+lint_out="$(python3 -I "$HERE/lint_rules.py" 2>&1)"; lint_code=$?
+printf '%s\n' "$lint_out" | tail -n 4 | sed 's/^/        /'
+if [ "$lint_code" = 0 ]; then
+  case "$lint_out" in *"skipped="*) skipped "some lint rule tests" "a tool is missing (see the skip reasons above)";; *) ok "lint rules fire on bad samples and stay silent on good ones";; esac
+else bad "lint rules fire on bad samples and stay silent on good ones" "$lint_out"; fi
 
 # A root package with a member: only here does the command's scope matter, since
 # a virtual workspace covers its members anyway. The root has a feature, so
@@ -413,7 +422,7 @@ echo "== Config is stated once"
 # FILE (created if absent) must make the static checks fail with PATTERN.
 plant() {
   local name="$1" pattern="$2" file="$3" text="$4"
-  rm -rf "$WORK/std-copy"; cp -r "$STD" "$WORK/std-copy"
+  rm -rf "$WORK/std-copy" "$WORK/lint"; cp -r "$STD" "$WORK/std-copy"; cp -r "$STD/../lint" "$WORK/lint"
   printf '%b' "$text" >> "$WORK/std-copy/$file"
   refuse "$name" "$pattern" python3 -I "$WORK/std-copy/test/static_checks.py"
 }
@@ -428,6 +437,11 @@ plant "static check fails on a partial cargo command in Markdown" "FAIL  static:
 plant "static check fails on a cargo command in a TOML comment" "FAIL  static: nextest.toml names no cargo subcommand" nextest.toml "\n# cargo nextest run\n"
 plant "static check fails on a tool flag in Markdown" "FAIL  static: README.md names no tool flag" README.md "\nUse --in-diff locally.\n"
 plant "static check fails on -D warnings in Markdown" "FAIL  static: commands.md names no tool flag" commands.md "\nPass -D warnings.\n"
+plant "static check fails when Markdown names a lint" "FAIL  static: README.md names no lint or rule" README.md "\nWe deny unwrap_used everywhere.\n"
+plant "static check fails when Markdown names an ast-grep rule" "FAIL  static: commands.md names no lint or rule" commands.md "\nThe comment-ticket-id rule applies.\n"
+plant "static check fails when a TOML comment names a clippy.toml key" "FAIL  static: deny.toml names no lint or rule" deny.toml "\n# see too-many-arguments-threshold\n"
+plant "static check fails when Markdown repeats a configured threshold" "FAIL  static: README.md repeats no configured threshold" README.md "\nThe cognitive complexity threshold is 10.\n"
+plant "static check fails when Markdown names the ast-grep filter flag" "FAIL  static: README.md names no tool flag" README.md "\nPass --filter to pick one rule.\n"
 plant "static check fails when a rust-toolchain.toml is shipped" "FAIL  static: ships no rust-toolchain.toml" rust-toolchain.toml "[toolchain]\nchannel = \"stable\"\n"
 # Spelled in two halves so this script holds no ticket id itself.
 plant "static check fails on a ticket id" "FAIL  static: README.md has no ticket IDs" README.md "\nSee ABC""-123.\n"

@@ -1,0 +1,76 @@
+# Lint slice: where things live
+
+This folder holds the shared lint setup for TypeScript repositories. Each value is stated once, in
+the file that applies it. This page only points.
+
+- Ignore list, read by every tool that can read a JSON file: [`lint.config.json`](lint.config.json)
+- Untyped and typed ESLint rules, one shared suppressions file: [`eslint.shared.mjs`](eslint.shared.mjs)
+- House ESLint rules that no published plugin has: [`house.mjs`](house.mjs)
+- Import boundaries for source, tests and mocks: [`depcruise.shared.mjs`](depcruise.shared.mjs)
+- The per-rule count collector, which reads every tool and prints JSON: [`counts.mjs`](counts.mjs)
+- The count ratchet, shared by every language and byte-identical across repositories: [`ratchet.py`](ratchet.py)
+- The baseline used while no ratchet file exists yet: [`no-baseline.json`](no-baseline.json)
+- ast-grep rule configuration for TypeScript: [`ast-grep/typescript/sgconfig.yml`](ast-grep/typescript/sgconfig.yml)
+- ast-grep rules for TypeScript, comment rules included: [`ast-grep/typescript/rules`](ast-grep/typescript/rules)
+- Stubs a repository copies to its root, which extend the managed files: [`stubs`](stubs)
+- Branded types, as a worked example: [`branded.example.ts`](branded.example.ts)
+- Rules that no tool can check, and where the agent rules send them: [`agents-only.json`](agents-only.json)
+- Tests that run the pinned tools against fixtures: [`test/run.mjs`](test/run.mjs)
+- Package scripts that call all of this, per repository type: [`../typescript/package-scripts.json`](../typescript/package-scripts.json)
+- Biome settings shared by every profile: [`../typescript/biome.shared.json`](../typescript/biome.shared.json)
+
+Two tiers run the same rule set. The fast tier runs at commit, the typed tier at push and in CI.
+Thresholds and levels live in the config files above, never in this page or in test names.
+
+The files a repository copies, and where they go, are listed once, in
+[the TypeScript README](../typescript/README.md).
+
+## Adopting with a backlog
+
+Findings that exist on the day of adoption are recorded once and may only shrink. In order:
+
+```sh
+npm run format
+npm run lint:baseline
+npm run lint:ratchet:update -- --init
+npm run check
+```
+
+Commit the two files this writes: `eslint-suppressions.json` holds the ESLint findings and
+`lint-ratchet.json` the counts of everything else. Two kinds of finding have no baseline. A Biome
+error is fixed, or its rule is set to `warn` in the repository's own `biome.json`, which makes the
+ratchet count it. A knip finding is fixed.
+
+A file copied from another repository, to be kept identical, is never edited to satisfy a check:
+its findings are recorded like the rest, and fixed where the file is maintained.
+
+## Bringing the backlog down
+
+After fixing recorded findings, lock the gain in and commit both files:
+
+```sh
+npm run lint:prune
+npm run lint:ratchet:update
+```
+
+## Switching a check off for one line
+
+Each tool has its own comment for that, and each needs the rule it is for and a reason in words; a
+comment without them is an error. This is also the way to keep a test that can run only in some
+places: suppress the line and say what is missing elsewhere.
+
+ESLint's configuration comments, and a comment that switches off the checks on these reasons, are
+refused as a file that cannot be read. No comment and no baseline can get past that: remove it.
+
+## Known limits
+
+- The import boundaries cover one source root, `src` unless the `.dependency-cruiser.mjs` stub passes
+  another. In a monorepo the other packages are checked for cycles only, because the package scripts
+  read just that one stub.
+- ast-grep reads every TypeScript and JavaScript file as TSX, so that one rule set covers them all.
+  After a `<Type>value` cast in a `.ts` file it can miss later findings. ESLint refuses that cast;
+  one recorded in the baseline keeps the gap until it is rewritten with `as`.
+- A bare number sign with digits is not reported as an issue reference: it can as well be a colour.
+- A snapshot, sleep or clock hidden behind a helper with another name is not seen.
+- An issue reference in brackets is seen only where it ends a line.
+- Typed linting reports a file that no `tsconfig` includes as an error: add it to `include`.

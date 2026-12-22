@@ -1,0 +1,10 @@
+id: comment-markers
+language: rust
+severity: error
+message: A TODO, FIXME, HACK or XXX marker. Fix it now, or say plainly what is missing and why.
+note: In capitals anywhere in a comment; in any case when it opens a comment line.
+rule:
+  any:
+    - kind: line_comment
+    - kind: block_comment
+  regex: '\b(?:TODO|FIXME|HACK|XXX)\b|(?m:^\s*(?://[/!]?|/\*[*!]?|\*)?\s*(?i:todo|fixme|hack|xxx)\b)'

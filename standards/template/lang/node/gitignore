@@ -1,0 +1,13 @@
+node_modules/
+dist/
+coverage/
+reports/
+.stryker-tmp/
+.astro/
+.wrangler/
+worker-configuration.d.ts
+*.tsbuildinfo
+.env
+.env.*
+!.env.example
+.dev.vars

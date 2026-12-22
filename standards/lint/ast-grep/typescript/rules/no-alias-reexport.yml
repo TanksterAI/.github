@@ -1,0 +1,22 @@
+id: no-alias-reexport
+language: Tsx
+severity: warning
+message: A re-export under a different name is usually a compatibility alias.
+note: >-
+  Rename at the source and update the callers. Re-exporting a default under a name is fine and is
+  not reported.
+rule:
+  kind: export_specifier
+  has:
+    field: alias
+    regex: '.'
+  not:
+    has:
+      field: name
+      regex: '^default$'
+  inside:
+    stopBy: end
+    kind: export_statement
+    has:
+      field: source
+      regex: '.'

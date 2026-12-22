@@ -1,0 +1,18 @@
+# The project table and the dev packages the repository's own checks need (the one list: the CI caller installs this group). The tool
+# tables (ruff, mypy, pytest, coverage, mutmut) are appended below by the standards sync.
+# Pin the packages to exact versions as the Python standards README says once the repo has a lockfile.
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[project]
+name = "template-python"
+version = "0.0.0"
+requires-python = ">=3.11"
+dependencies = []
+
+[dependency-groups]
+dev = ["hypothesis", "mypy", "pytest", "pytest-cov", "ruff"]

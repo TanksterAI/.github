@@ -138,6 +138,19 @@ explained in `mutmut-diff.py` and the commands file.
 - Code outside functions is not mutated by mutmut 3. That is a mutmut limit, not a
   gap in this setup.
 
+## What the `ast` scan reads
+
+The scan reads every file, hidden and ignored ones too, and leaves out only what git both
+ignores and does not track. It follows no link: a linked directory or source file must
+resolve to code that is read at its own path, or the command fails with "a link to code
+the scan does not read".
+
+An untracked link to a directory is left alone when the ignore rules would leave it out if
+it were a directory, as with a `node_modules` or `target` linked from another checkout and
+ignored as `node_modules/` or `/target/`. git does not match a pattern ending in a slash
+against a link, so the command asks it about a directory of that name, in a temporary copy
+of the ignore files. A link that git tracks, staged or committed, is always checked.
+
 ## Known limits of the ast-grep rules
 
 The rules read one file's syntax, not its types or its imports, so these get past them.

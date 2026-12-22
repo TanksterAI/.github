@@ -1,0 +1,19 @@
+id: no-long-relative-in-calls
+language: Tsx
+severity: error
+message: Do not reach up three or more folders in a mock or dynamic import path.
+note: Use a path alias instead of a long relative path.
+rule:
+  kind: call_expression
+  all:
+    - has:
+        field: function
+        regex: '^(?:(?:vi|jest)\.(?:mock|doMock|unmock|doUnmock)|vi\.(?:importActual|importMock)|jest\.(?:requireActual|requireMock)|import|require)$'
+    - has:
+        field: arguments
+        has:
+          nthChild: 1
+          any:
+            - kind: string
+            - kind: template_string
+          regex: '^[''"`](?:\.\./){3,}'

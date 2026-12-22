@@ -1,0 +1,24 @@
+{
+  "version": 1,
+  "app_name": "tankster-standards-sync",
+  "granted": {
+    "contents": { "label": "Contents", "level": "write", "why": "read the default branch and push the sync branch" },
+    "pull_requests": { "label": "Pull requests", "level": "write", "why": "open and update the sync pull request" },
+    "metadata": { "label": "Metadata", "level": "read", "why": "mandatory; GitHub adds it automatically" }
+  },
+  "withheld": [
+    { "id": "workflows", "label": "Workflows", "why": "the sync never writes workflow files; with this off GitHub itself rejects a push that touches them, a second guard behind the allow-list in sync.mjs" },
+    { "id": "administration", "label": "Administration", "why": "this App is separate from the settings reconciler, which has it" },
+    { "id": "secrets", "label": "Secrets", "why": "not needed" },
+    { "id": "actions", "label": "Actions", "why": "not needed" },
+    { "id": "environments", "label": "Environments", "why": "not needed" },
+    { "id": "pages", "label": "Pages", "why": "not needed" },
+    { "id": "issues", "label": "Issues", "why": "not needed" }
+  ],
+  "organisation_permissions": "none",
+  "webhook_active": false,
+  "installable_on": "this account only",
+  "install_on": "all repositories",
+  "token_action": { "uses": "actions/create-github-app-token", "ref": "fee1f7d63c2ff003460e3d139729b119787bc349", "version": "v2.2.2" },
+  "actions_secrets": ["STANDARDS_APP_ID", "STANDARDS_APP_PRIVATE_KEY"]
+}

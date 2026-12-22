@@ -1,0 +1,9 @@
+{
+  // The Worker's name is also its address: rename it before the first deploy.
+  "name": "template-worker",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-12-01",
+  // Nothing is reachable until a route is added on purpose.
+  "workers_dev": false,
+  "preview_urls": false
+}

@@ -1,0 +1,51 @@
+# Proves the TypeScript baseline (standards/typescript) and the lint slice (standards/lint) with the
+# real pinned tools. Each runner installs those tools itself and fails when one cannot be installed,
+# so a green run means they all ran.
+name: standards-typescript
+
+on:
+  pull_request:
+    paths:
+      - "standards/typescript/**"
+      - "standards/lint/**"
+      - ".github/actions/node-stable/**"
+      - ".github/workflows/standards-typescript.yml"
+  workflow_dispatch:
+
+concurrency:
+  group: standards-typescript-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  suite:
+    name: ${{ matrix.suite }} standards prove themselves
+    runs-on: ${{ vars.CI_RUNNER || 'ubuntu-latest' }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        suite: [typescript, lint]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: ./.github/actions/node-stable
+        id: node
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: ${{ steps.node.outputs.version }}
+
+      # The count ratchet the lint scripts run is Python, standard library only.
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: "3.x"
+
+      - name: Run the ${{ matrix.suite }} suite
+        env:
+          SUITE: ${{ matrix.suite }}
+        run: node "standards/${SUITE}/test/run.mjs"

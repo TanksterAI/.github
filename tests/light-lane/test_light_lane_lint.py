@@ -432,9 +432,25 @@ class HttpResolver(unittest.TestCase):
                 repo = self.path.split("/")[3] if self.path.count("/") > 3 else ""
                 hits[repo] = hits.get(repo, 0) + 1
                 headers = {}
-                if "/repos/o/node/contents/action.yml?ref=v1" in self.path:
+                if "/repos/o/node/contents/action.yml?ref=refs%2Ftags%2Fv1" in self.path:
                     body, code = b"runs:\n  using: node24\n", 200
-                elif "/repos/o/yaml/contents/action.yaml?ref=abc" in self.path:
+                elif "/repos/o/both/contents/action.yml?ref=refs%2Ftags%2Fv1" in self.path:
+                    body, code = b"runs:\n  using: docker\n", 200
+                elif "/repos/o/both/" in self.path or "/repos/o/pinned/contents/action.yml?ref=" + "a" * 40 in self.path:
+                    body, code = b"runs:\n  using: node24\n", 200
+                elif repo.startswith("half-"):
+                    # The tag reads as the name says; the branch of that name cannot be read.
+                    using = "docker" if "-docker-" in repo else "node24"
+                    if "action.yml?ref=refs%2Ftags%2F" in self.path:
+                        body, code = "runs:\n  using: {}\n".format(using).encode(), 200
+                    elif "%2Fheads%2F" in self.path:
+                        body, code = b"{}", 403 if repo.endswith("denied") else 503
+                    else:
+                        body, code = b"{}", 404
+                elif "/repos/actions/cache/" in self.path:
+                    using = "docker" if "%2Ftags%2F" in self.path else "node24"
+                    body, code = "runs:\n  using: {}\n".format(using).encode(), 200
+                elif "/repos/o/yaml/contents/action.yaml?ref=refs%2Fheads%2Fabc" in self.path:
                     body, code = b"runs:\n  using: docker\n  image: x\n", 200
                 elif repo == "flaky-once":
                     if hits[repo] == 1:
@@ -479,12 +495,42 @@ class HttpResolver(unittest.TestCase):
         data, reason = self.resolver().action("o/node@v1")
         self.assertIsNone(reason)
         self.assertEqual(data["runs"]["using"], "node24")
-        path, auth, accept = self.seen[-1]
+        path, auth, accept = next(x for x in reversed(self.seen) if "%2Ftags%2F" in x[0])
         self.assertEqual(auth, "Bearer t0ken")
         self.assertIn("raw", accept)
 
     def test_falls_back_to_action_yaml(self):
         self.assertEqual(lint.action_problems("o/yaml@abc", self.resolver()), ["o/yaml@abc is a Docker action (runs.using: docker)"])
+
+    def test_a_name_shared_by_a_tag_and_a_different_branch_fails_closed(self):
+        problems = lint.action_problems("o/both@v1", self.resolver())
+        self.assertEqual(len(problems), 1)
+        self.assertIn("both a tag and a branch", problems[0])
+
+    def test_a_conflict_is_not_excused_by_the_first_party_list(self):
+        problems = lint.action_problems("actions/cache@v1", self.resolver())
+        self.assertEqual(len(problems), 1, problems)
+        self.assertIn("both a tag and a branch", problems[0])
+
+    def test_a_refused_branch_lookup_is_not_dropped(self):
+        problems = lint.action_problems("o/half-node-denied@v1", self.resolver())
+        self.assertEqual(len(problems), 1, problems)
+        self.assertIn("HTTP 403", problems[0])
+
+    def test_a_failed_branch_lookup_is_warned_about(self):
+        resolver = self.resolver()
+        self.assertEqual(lint.action_problems("o/half-node-down@v1", resolver), [])
+        self.assertEqual(len(resolver.warnings), 1)
+        self.assertIn("HTTP 503", resolver.warnings[0])
+
+    def test_a_docker_tag_is_still_refused_when_the_branch_cannot_be_read(self):
+        for repo in ("o/half-docker-down", "o/half-docker-denied"):
+            self.assertEqual(lint.action_problems(repo + "@v1", self.resolver()),
+                             [repo + "@v1 is a Docker action (runs.using: docker)"])
+
+    def test_a_full_sha_is_asked_for_as_it_is(self):
+        self.assertEqual(lint.action_problems("o/pinned@" + "a" * 40, self.resolver()), [])
+        self.assertTrue(self.seen[-1][0].endswith("?ref=" + "a" * 40))
 
     def test_not_found_fails_closed(self):
         resolver = self.resolver()
@@ -501,7 +547,7 @@ class HttpResolver(unittest.TestCase):
     def test_a_transient_error_is_retried(self):
         resolver = self.resolver()
         self.assertEqual(lint.action_problems("o/flaky-once@v1", resolver), ["o/flaky-once@v1 is a Docker action (runs.using: docker)"])
-        self.assertEqual(self.hits["flaky-once"], 2)
+        self.assertEqual(self.hits["flaky-once"], 3)  # retried once, then the branch of the same name
 
     def test_transient_errors_warn_after_three_tries(self):
         for repo, why in [("down", "HTTP 503"), ("busy", "HTTP 429"), ("limited", "rate limited")]:

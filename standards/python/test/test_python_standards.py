@@ -1074,6 +1074,162 @@ class MutmutDiffUnit(unittest.TestCase):
                         time.sleep(0.05)
                     self.assertEqual([p for p in pids if self._alive(p)], [])
 
+    def test_a_restore_that_fails_during_a_signal_keeps_the_signals_exit_code(self) -> None:
+        for sig in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT):
+            with self.subTest(sig=sig.name), self._project(files=STUB_MUTMUT):
+                helper = self._start("run")
+                config = Path("pyproject.toml")
+                # Bytes that are not UTF-8, left during the run: the restore cannot read the file.
+                config.write_bytes(config.read_bytes() + b"\xff\n")
+                helper.send_signal(sig)
+                out = helper.communicate(timeout=30)[0]
+                Path("pids").unlink()
+                self.assertEqual(helper.returncode, 128 + sig, out)
+                self.assertIn("could not put the managed block back", out)
+                self.assertNotIn("Traceback", out)
+                self.assertTrue(Path("pyproject.toml.mutmut-diff.saved").exists(), out)
+                self.assertFalse(Path("pyproject.toml.mutmut-diff.lock").exists(), out)
+
+    def test_mutmut_cannot_read_the_terminal(self) -> None:
+        """In a process group of its own it would be stopped for trying, and the run would hang."""
+        reads = "import sys\nopen('typed', 'a').write(sys.stdin.read())\n"
+        with self._project(files={**STUB_MUTMUT, "mutmut/__main__.py": reads}):
+            cmd = [sys.executable, str(MUTMUT_DIFF), "--run", "--files", "src/a.py"]
+            r = subprocess.run(cmd, input="yes", capture_output=True, text=True, check=False)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            self.assertEqual(Path("typed").read_text(), "")
+
+    def _group(self, worker: str) -> tuple[subprocess.Popen[str], int]:
+        """A stand-in for mutmut that waits for its worker, both in a group of their own. The
+        worker is ready, and its pid known, before this returns."""
+        ready = "from pathlib import Path; import os; Path('worker').write_text(str(os.getpid()))"
+        leader = (
+            "import signal, subprocess, sys\n"
+            "signal.signal(signal.SIGTERM, lambda *_: None)\n"
+            "worker = subprocess.Popen([sys.executable, '-c', sys.argv[1]])\n"
+            "worker.wait(float(sys.argv[2]))\n"
+        )
+        # The one that ignores SIGTERM must outlive its leader; the other is waited for.
+        patience = "0.5" if "SIG_IGN" in worker else "60"
+        child = subprocess.Popen(
+            [sys.executable, "-c", leader, f"{worker}\n{ready}\ntime.sleep(60)", patience],
+            text=True,
+            process_group=0,
+            stderr=subprocess.DEVNULL,
+        )
+        self.addCleanup(child.wait)
+        for _ in range(300):
+            if Path("worker").exists() and Path("worker").read_text():
+                return child, int(Path("worker").read_text())
+            time.sleep(0.05)
+        self.m._stop(child)
+        self.fail("the worker never started")
+
+    def test_a_worker_gets_the_chance_to_finish(self) -> None:
+        worker = (
+            "import signal, sys, time\nfrom pathlib import Path\n"
+            "def end(*_):\n    Path('tidied').touch()\n    sys.exit()\n"
+            "signal.signal(signal.SIGTERM, end)"
+        )
+        with self._project():
+            child, _pid = self._group(worker)
+            self.m._stop(child)
+            self.assertTrue(Path("tidied").exists())
+
+    def test_a_worker_that_ignores_the_signal_is_killed(self) -> None:
+        worker = "import signal, time\nsignal.signal(signal.SIGTERM, signal.SIG_IGN)"
+        with self._project():
+            child, pid = self._group(worker)
+            self.m._stop(child)
+            deadline = time.monotonic() + 10
+            while self._alive(pid) and time.monotonic() < deadline:
+                time.sleep(0.05)
+            alive = self._alive(pid)
+            if alive:
+                os.kill(pid, signal.SIGKILL)
+            self.assertFalse(alive)
+
+    @contextlib.contextmanager
+    def _own_handlers(self) -> Iterator[dict[int, object]]:
+        """Signals sent to this process reach the helper's handlers, and never the test run."""
+        names = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
+        real = {s: signal.getsignal(s) for s in names}
+        mine: dict[int, object] = {s: lambda *_: self.fail("reached the caller") for s in names}
+        try:
+            for s, handler in mine.items():
+                signal.signal(s, handler)
+            yield mine
+        finally:
+            for s, old in real.items():
+                signal.signal(s, old)
+
+    def test_a_signal_waits_until_mutmut_is_waited_for(self) -> None:
+        """Raised anywhere else it could cut a write or the restore short."""
+        got_past = False
+        with (
+            self._own_handlers(),
+            self.assertRaises(SystemExit) as caught,
+            self.m._SIGNALS.handled(),
+        ):
+            signal.raise_signal(signal.SIGTERM)
+            got_past = True
+        self.assertTrue(got_past)
+        self.assertEqual(caught.exception.code, 128 + signal.SIGTERM)
+
+    def test_only_the_first_signal_ends_the_wait(self) -> None:
+        signals = self.m._Signals()
+        signals.waiting = True
+        with self.assertRaises(SystemExit) as caught:
+            signals._note(signal.SIGTERM, None)
+        self.assertEqual(caught.exception.code, 128 + signal.SIGTERM)
+        signals._note(signal.SIGHUP, None)  # does not raise
+        self.assertEqual(signals.caught, signal.SIGTERM)
+
+    def test_a_signal_while_mutmut_is_stopped_does_not_leave_it_running(self) -> None:
+        """The wait can end for another reason than a signal, and the first one come then."""
+        stopped = False
+
+        def stop(_child: object) -> None:
+            nonlocal stopped
+            signal.raise_signal(signal.SIGTERM)
+            stopped = True
+
+        child = mock.Mock()
+        child.communicate.side_effect = MemoryError
+        signals = self.m._SIGNALS
+        with (
+            self._own_handlers(),
+            mock.patch.object(self.m, "_stop", stop),
+            self.assertRaises(MemoryError),
+            signals.handled(),
+        ):
+            signals.communicate(child)
+        self.assertTrue(stopped)
+
+    def test_a_signal_before_the_wait_stops_mutmut_without_waiting(self) -> None:
+        child = mock.Mock()
+        signals = self.m._SIGNALS
+        with (
+            self._own_handlers(),
+            mock.patch.object(self.m, "_stop") as stop,
+            self.assertRaises(SystemExit),
+            signals.handled(),
+        ):
+            signal.raise_signal(signal.SIGTERM)  # while mutmut was being started
+            signals.communicate(child)
+        child.communicate.assert_not_called()
+        stop.assert_called_once_with(child)
+
+    def test_the_callers_handlers_come_back_only_when_no_signal_came(self) -> None:
+        """After one, the process is on its way out: a repeat must not change the exit code."""
+        with self._own_handlers() as mine:
+            with self.m._SIGNALS.handled():
+                pass
+            self.assertEqual({s: signal.getsignal(s) for s in mine}, mine)
+            with self.assertRaises(SystemExit), self.m._SIGNALS.handled():
+                signal.raise_signal(signal.SIGTERM)
+            self.assertEqual({signal.getsignal(s) for s in mine}, {signal.SIG_IGN})
+
     def test_a_hangup_the_caller_ignores_stays_ignored(self) -> None:
         with self._project(files=STUB_MUTMUT):
             helper = self._start("run", shell="trap '' HUP; exec")
@@ -2153,7 +2309,9 @@ class CommandsContract(unittest.TestCase):
     ) -> subprocess.CompletedProcess[str]:
         run_word = "uv run --frozen" if runner == "uv" else "python -m"
         bin_word = "uv run --frozen" if runner == "uv" else ""
+        script_word = "uv run --frozen python" if runner == "uv" else "python"
         cmd = self.commands()[name].replace("{run}", run_word).replace("{bin}", bin_word)
+        cmd = cmd.replace("{script}", script_word)
         env = dict(extra_env or {})
         if runner == "pip":
             env["PATH"] = f"{FIX.root / '.venv' / 'bin'}{os.pathsep}{os.environ['PATH']}"
@@ -2213,6 +2371,308 @@ class CommandsContract(unittest.TestCase):
             shutil.rmtree(FIX.root / ".ast-grep")
             for probe in (FIX.root / "src" / "fixture_pkg").glob("quiet.*"):
                 probe.unlink()
+
+    def test_ast_command_refuses_a_suppression_wherever_ast_grep_reads(self) -> None:
+        need_uv(self)
+        rules = FIX.root / ".ast-grep" / "python"
+        shutil.copytree(STD.parent / "lint" / "ast-grep" / "python", rules)
+        line = "v = 1 if True else (2 if True else 3)"
+        ignore = "ast-grep-" + "ignore"
+        # Directory names a search might leave out, and every extension read as Python.
+        places = [
+            "src/fixture_pkg/mutants/quiet.py",
+            "src/fixture_pkg/node_modules/quiet.py",
+            "src/fixture_pkg/BUILD.bazel",
+            "src/fixture_pkg/quiet.bzl",
+        ]
+        # ast-grep skips what an ignore file names, and the fixture's names every "mutants".
+        # Anchor it to the root, so a package that only shares the name is read.
+        ignore_file = FIX.root / ".ignore"
+        ignored = ignore_file.read_text(encoding="utf-8")
+        try:
+            ignore_file.write_text(ignored.replace("mutants", "/mutants"), encoding="utf-8")
+            for place in places:
+                probe = FIX.root / place
+                made = not probe.parent.exists()
+                probe.parent.mkdir(exist_ok=True)
+                # The finding first, then silenced: the premise of the refusal.
+                for text, found in ((line, "nested-ternary"), (f"{line}  # {ignore}", ignore)):
+                    with self.subTest(place=place, found=found):
+                        probe.write_text(f"{text}\n", encoding="utf-8")
+                        r = self.shell("ast", "uv")
+                        self.assertNotEqual(r.returncode, 0, r.stdout + r.stderr)
+                        self.assertIn(found, r.stdout)
+                        self.assertIn(probe.name, r.stdout)
+                probe.unlink()
+                if made:
+                    probe.parent.rmdir()
+        finally:
+            ignore_file.write_text(ignored, encoding="utf-8")
+            shutil.rmtree(FIX.root / ".ast-grep")
+            for place in places:
+                (FIX.root / place).unlink(missing_ok=True)
+
+    def test_ast_command_finds_a_problem_wherever_the_file_is(self) -> None:
+        need_uv(self)
+        rules = STD.parent / "lint" / "ast-grep" / "python"
+        line = "v = 1 if True else (2 if True else 3)\n"
+        hidden = {
+            "hidden directory": (".hidden/a.py", "", ""),
+            "hidden file": ("src/.a.py", "", ""),
+            ".ignore": ("src/a.py", ".ignore", "src/a.py"),
+            "parent .ignore": ("src/a.py", "../.ignore", "a.py"),
+            ".gitignore, committed all the same": ("src/a.py", ".gitignore", "src/a.py"),
+            "info/exclude, committed all the same": ("src/a.py", ".git/info/exclude", "src/a.py"),
+        }
+        cmd = self.commands()["ast"].replace("{bin}", "")
+        env = {"PATH": f"{FIX.root / '.venv' / 'bin'}{os.pathsep}{os.environ['PATH']}"}
+
+        def repo(tmp: str, path: str) -> Path:
+            d = Path(tmp, "repo")
+            shutil.copytree(rules, d / ".ast-grep" / "python")
+            (d / path).parent.mkdir(parents=True, exist_ok=True)
+            (d / path).write_text(line, encoding="utf-8")
+            return d
+
+        def commit_all(d: Path) -> None:
+            for argv in (["git", "init", "-q"], ["git", "add", "-A", "-f", "--", "."]):
+                r = run(argv, d)
+                self.assertEqual(r.returncode, 0, r.stderr)
+
+        for how, (path, ignore_file, entry) in hidden.items():
+            with self.subTest(how), tempfile.TemporaryDirectory() as tmp:
+                d = repo(tmp, path)
+                commit_all(d)
+                if ignore_file:
+                    (d / ignore_file).parent.mkdir(parents=True, exist_ok=True)
+                    (d / ignore_file).write_text(f"{entry}\n", encoding="utf-8")
+                r = run(["bash", "-c", cmd], d, env)
+                self.assertNotEqual(r.returncode, 0, r.stdout + r.stderr)
+                self.assertIn(path, r.stdout)
+
+        # What git ignores and does not track is not in a fresh checkout: tool output.
+        with self.subTest("untracked output"), tempfile.TemporaryDirectory() as tmp:
+            d = repo(tmp, "src/a.py")
+            (d / "src" / "a.py").write_text("v = 1\n", encoding="utf-8")
+            odd = ["\u00e9", "[cache]", "sp ", "a*b", "q?", "{x,y}", "back\\slash", 'qu"ote', "!bang"]
+            patterns = ["/mutants/", "/build/"]
+            patterns += ["/" + re.sub(r"([\[\]*?{}\\ !])", r"\\\1", name) + "/" for name in odd]
+            (d / ".gitignore").write_text("\n".join(patterns) + "\n", encoding="utf-8")
+            commit_all(d)
+            made = [f"{name}/a.py" for name in odd]
+            for path in ("mutants/a.py", "build/lib/a.py", ".venv/a.py", *made):
+                (d / path).parent.mkdir(parents=True, exist_ok=True)
+                (d / path).write_text(line, encoding="utf-8")
+            r = run(["bash", "-c", cmd], d, env)
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+
+        # A link is not followed: it must point to code the scan reads at its own path.
+        marker = "ast-grep-" + "ignore"
+        silenced = f"# {marker}\n\n{line}"
+        links = {
+            "a file of another kind": ("src/l.py", "../outside.inc", "outside.inc"),
+            "a file outside the repository": ("src/l.py", "../../ext/a.py", "../ext/a.py"),
+            "a directory outside the repository": ("linked", "../ext", "../ext/a.py"),
+            "an ignored directory": ("linked", "made", "made/a.py"),
+        }
+        for how, (link, target, code) in links.items():
+            with self.subTest(how), tempfile.TemporaryDirectory() as tmp:
+                d = repo(tmp, code)
+                (d / code).write_text(silenced, encoding="utf-8")
+                (d / "src").mkdir(exist_ok=True)
+                (d / ".gitignore").write_text("/made/\n", encoding="utf-8")
+                (d / link).symlink_to(target)
+                for argv in (["git", "init", "-q"], ["git", "add", "-A"]):
+                    run(argv, d)
+                r = run(["bash", "-c", cmd], d, env)
+                self.assertNotEqual(r.returncode, 0, r.stdout + r.stderr)
+                self.assertIn(f"./{link}: a link to code the scan does not read", r.stderr)
+
+        with self.subTest("links to code the scan reads"), tempfile.TemporaryDirectory() as tmp:
+            d = repo(tmp, "real/a.py")
+            (d / "real" / "a.py").write_text("v = 1\n", encoding="utf-8")
+            (d / "linked").symlink_to("real")
+            (d / "b.py").symlink_to("real/a.py")
+            (d / "loop").symlink_to(".")
+            (d / "dangling").symlink_to("nowhere")
+            commit_all(d)
+            r = run(["bash", "-c", cmd], d, env)
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+
+        # A virtual environment with a committed file is read, so its suppressions count.
+        with self.subTest("committed .venv"), tempfile.TemporaryDirectory() as tmp:
+            d = repo(tmp, ".venv/a.py")
+            (d / ".venv" / "a.py").write_text(f"v = 1  # {marker}\n", encoding="utf-8")
+            commit_all(d)
+            r = run(["bash", "-c", cmd], d, env)
+            self.assertNotEqual(r.returncode, 0, r.stdout + r.stderr)
+            self.assertIn(".venv/a.py", r.stdout)
+
+    def shipped_ast(self, tmp: str, files: dict[str, str], links: dict[str, str], ignore: str = "") -> subprocess.CompletedProcess[str]:
+        """The ast command in a repository that tracks files and links; names starting with + stay untracked."""
+        d = Path(tmp, "repo")
+        shutil.copytree(STD.parent / "lint" / "ast-grep" / "python", d / ".ast-grep" / "python")
+        (d / ".gitignore").write_text(ignore, encoding="utf-8")
+        for name, text in files.items():
+            if not name.startswith("+"):
+                (d / name).parent.mkdir(parents=True, exist_ok=True)
+                (d / name).write_text(text, encoding="utf-8")
+        for link, target in links.items():
+            (d / link).parent.mkdir(parents=True, exist_ok=True)
+            (d / link).symlink_to(target)
+        for argv in (["git", "init", "-q"], ["git", "add", "-A", "-f", "--", "."]):
+            r = run(argv, d)
+            self.assertEqual(r.returncode, 0, r.stderr)
+        for name, text in files.items():
+            if name.startswith("+"):
+                (d / name[1:]).parent.mkdir(parents=True, exist_ok=True)
+                (d / name[1:]).write_text(text, encoding="utf-8")
+        cmd = self.commands()["ast"].replace("{bin}", "")
+        env = {"PATH": f"{FIX.root / '.venv' / 'bin'}{os.pathsep}{os.environ['PATH']}"}
+        return run(["bash", "-c", cmd], d, env)
+
+    def test_ast_command_refuses_a_link_into_a_skipped_virtual_environment(self) -> None:
+        need_uv(self)
+        silenced = "# ast-grep-" + "ignore\n\nv = 1 if True else (2 if True else 3)\n"
+        links = {
+            "a file": ("linked.py", ".venv/a.py"),
+            "a directory": ("linked", ".venv/pkg"),
+            "the environment itself": ("linked", ".venv"),
+            "a nested one": ("linked.py", "sub/.venv/a.py"),
+        }
+        for how, (link, target) in links.items():
+            code = f"+{target}" if target.endswith(".py") else f"+{target}/a.py"
+            with self.subTest(how), tempfile.TemporaryDirectory() as tmp:
+                r = self.shipped_ast(tmp, {code: silenced}, {link: target})
+                self.assertNotEqual(r.returncode, 0, r.stdout + r.stderr)
+                self.assertIn(f"./{link}: a link to code the scan does not read", r.stderr)
+
+    def test_ast_command_allows_links_a_virtual_environment_makes_itself(self) -> None:
+        need_uv(self)
+        with tempfile.TemporaryDirectory() as tmp:
+            files = {"+.venv/lib/a.py": "v = 1\n"}
+            r = self.shipped_ast(tmp, files, {})
+            (Path(tmp, "repo", ".venv", "lib64")).symlink_to("lib")
+            r = run(["bash", "-c", self.commands()["ast"].replace("{bin}", "")], Path(tmp, "repo"),
+                    {"PATH": f"{FIX.root / '.venv' / 'bin'}{os.pathsep}{os.environ['PATH']}"})
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        # Committed, so the environment is read, and a link into it is too.
+        with tempfile.TemporaryDirectory() as tmp:
+            r = self.shipped_ast(tmp, {".venv/a.py": "v = 1\n"}, {"linked.py": ".venv/a.py"})
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+
+    def test_ast_command_leaves_alone_an_untracked_link_ignored_as_a_directory(self) -> None:
+        """A pattern ending in a slash does not match a link: worktrees link these in."""
+        need_uv(self)
+        cmd = self.commands()["ast"].replace("{bin}", "")
+        env = {"PATH": f"{FIX.root / '.venv' / 'bin'}{os.pathsep}{os.environ['PATH']}"}
+        cases = {
+            "anchored": ("target", "/target/\n"),
+            "any depth": ("node_modules", "node_modules/\n"),
+            "nested": ("sub/node_modules", "node_modules/\n"),
+            "odd name": ("sub/a b[1]*", "a*/\n"),
+        }
+        for how, (link, ignore) in cases.items():
+            with self.subTest(how), tempfile.TemporaryDirectory() as tmp:
+                outside = Path(tmp, "elsewhere")
+                outside.mkdir()
+                (outside / "a.py").write_text("v = 1  # ast-grep-" + "ignore\n", encoding="utf-8")
+                r = self.shipped_ast(tmp, {"src/a.py": "v = 1\n", "sub/b.py": "v = 1\n"}, {}, ignore=ignore)
+                self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+                d = Path(tmp, "repo")
+                (d / link).symlink_to(outside)
+                r = run(["bash", "-c", cmd], d, env)
+                self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+                # The same link, committed, is part of the change.
+                self.assertEqual(run(["git", "add", "-f", "--", f":(literal){link}"], d).returncode, 0)
+                r = run(["bash", "-c", cmd], d, env)
+                self.assertNotEqual(r.returncode, 0, r.stdout + r.stderr)
+                self.assertIn(f"./{link}: a link to code the scan does not read", r.stderr)
+
+    def test_ast_command_still_refuses_other_untracked_links(self) -> None:
+        need_uv(self)
+        cmd = self.commands()["ast"].replace("{bin}", "")
+        env = {"PATH": f"{FIX.root / '.venv' / 'bin'}{os.pathsep}{os.environ['PATH']}"}
+        cases = {
+            "not ignored": ("linked", "/target/\n", "a.py"),
+            "ignored somewhere else": ("sub/target", "/target/\n", "a.py"),
+            "re-included": ("keep_modules", "*_modules/\n!keep_modules/\n", "a.py"),
+            "a source file, not a directory": ("src/made.py", "made.py/\n", None),
+        }
+        for how, (link, ignore, inside) in cases.items():
+            with self.subTest(how), tempfile.TemporaryDirectory() as tmp:
+                outside = Path(tmp, "elsewhere")
+                if inside:
+                    outside.mkdir()
+                (outside / inside if inside else outside).write_text("v = 1\n", encoding="utf-8")
+                r = self.shipped_ast(tmp, {"src/a.py": "v = 1\n", "sub/b.py": "v = 1\n"}, {}, ignore=ignore)
+                self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+                d = Path(tmp, "repo")
+                (d / link).symlink_to(outside)
+                r = run(["bash", "-c", cmd], d, env)
+                self.assertNotEqual(r.returncode, 0, r.stdout + r.stderr)
+                self.assertIn(f"./{link}: a link to code the scan does not read", r.stderr)
+
+    def test_ast_command_refuses_a_link_where_tracked_code_was(self) -> None:
+        need_uv(self)
+        cmd = self.commands()["ast"].replace("{bin}", "")
+        env = {"PATH": f"{FIX.root / '.venv' / 'bin'}{os.pathsep}{os.environ['PATH']}"}
+        with tempfile.TemporaryDirectory() as tmp:
+            r = self.shipped_ast(tmp, {"made/a.py": "v = 1\n"}, {}, ignore="made/\n")
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            d = Path(tmp, "repo")
+            (d / "made").rename(Path(tmp, "elsewhere"))
+            (d / "made").symlink_to(Path(tmp, "elsewhere"))
+            r = run(["bash", "-c", cmd], d, env)
+            self.assertNotEqual(r.returncode, 0, r.stdout + r.stderr)
+            self.assertIn("./made: a link to code the scan does not read", r.stderr)
+
+    def test_ast_command_refuses_a_link_into_any_git_directory(self) -> None:
+        need_uv(self)
+        links = {"a file": ("linked.py", "sub/.git/hooks/a.py"), "a directory": ("linked", "sub/.git/hooks")}
+        for how, (link, target) in links.items():
+            with self.subTest(how), tempfile.TemporaryDirectory() as tmp:
+                r = self.shipped_ast(tmp, {"+sub/.git/hooks/a.py": "v = 1\n"}, {link: target})
+                self.assertNotEqual(r.returncode, 0, r.stdout + r.stderr)
+                self.assertIn(f"./{link}: a link to code the scan does not read", r.stderr)
+
+    def test_ast_command_leaves_alone_a_virtual_environment_that_is_a_link(self) -> None:
+        need_uv(self)
+        cmd = self.commands()["ast"].replace("{bin}", "")
+        env = {"PATH": f"{FIX.root / '.venv' / 'bin'}{os.pathsep}{os.environ['PATH']}"}
+        for where in (".venv", "sub/.venv"):
+            with self.subTest(where), tempfile.TemporaryDirectory() as tmp:
+                outside = Path(tmp, "environment")
+                outside.mkdir()
+                (outside / "a.py").write_text("v = 1  # ast-grep-" + "ignore\n", encoding="utf-8")
+                r = self.shipped_ast(tmp, {"src/a.py": "v = 1\n"}, {})
+                self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+                d = Path(tmp, "repo")
+                (d / where).parent.mkdir(exist_ok=True)
+                (d / where).symlink_to(outside)
+                r = run(["bash", "-c", cmd], d, env)
+                self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+                # Code outside the environment may still not link into it.
+                (d / "linked.py").symlink_to(f"{where}/a.py")
+                r = run(["bash", "-c", cmd], d, env)
+                self.assertNotEqual(r.returncode, 0, r.stdout + r.stderr)
+                self.assertIn("./linked.py: a link to code the scan does not read", r.stderr)
+        # A committed link is part of the change, so it is checked like any other.
+        with tempfile.TemporaryDirectory() as tmp:
+            Path(tmp, "environment").mkdir()
+            r = self.shipped_ast(tmp, {}, {".venv": "../environment"})
+            self.assertNotEqual(r.returncode, 0, r.stdout + r.stderr)
+            self.assertIn("./.venv: a link to code the scan does not read", r.stderr)
+
+    def test_ast_command_reads_an_ignored_path_holding_a_newline(self) -> None:
+        need_uv(self)
+        line = "v = 1 if True else (2 if True else 3)\n"
+        with tempfile.TemporaryDirectory() as tmp:
+            files = {"n\x01l/a.py": line, "+n\nl/made.py": line}
+            r = self.shipped_ast(tmp, files, {}, ignore="n*/\n")
+            self.assertNotEqual(r.returncode, 0, r.stdout + r.stderr)
+            for path in ("n\x01l/a.py", "n\nl/made.py"):
+                self.assertIn(path, r.stdout)
 
     def test_ratchet_command_passes_at_the_baseline_and_fails_above_it(self) -> None:
         need_uv(self)
