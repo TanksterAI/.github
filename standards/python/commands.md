@@ -19,7 +19,7 @@ tested against a fixture project (`test/test_python_standards.py`).
 | `mutation` | mutation testing on the files the branch changed | survivors above the repo's limit (report only until a limit is set) |
 | `imports` | import-linter contracts: layers and forbidden imports | a contract is broken |
 | `deadcode` | vulture: code nothing uses | an unused function or class above the configured confidence |
-| `ast` | the ast-grep rules Ruff cannot express (comments, test hygiene, escapes) | a rule finds a match |
+| `ast` | the ast-grep rules Ruff cannot express (comments, test hygiene, escapes), and a search for suppressions that would silence them, in every directory but `.venv` | a rule finds a match |
 | `ratchet` | WARN-level complexity counted per rule and never allowed to rise | a count rose, or the count could not be read |
 
 The `mutation` command runs a script rather than a module, so its runner is the
