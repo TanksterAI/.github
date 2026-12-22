@@ -5,12 +5,13 @@ forever rather than rotating a secret on a calendar you will not keep.
 
 ## Why
 
-Two workflows write settings across the whole organisation:
+Two workflows write across the whole organisation:
 
 | workflow | needs |
 |---|---|
-| `repo-settings-reconcile.yml` | Administration: write, Vulnerability alerts: write |
-| `branch-prune.yml` | Contents: write |
+| `repo-settings-reconcile.yml`, settings and rulesets jobs | Administration: write, Vulnerability alerts: write |
+| `repo-settings-reconcile.yml`, `prune` job | Contents: write, Pull requests: read |
+| `draft-reminder.yml` | Pull requests: write |
 
 Both run on `ORG_ADMIN_TOKEN`, a fine-grained personal access token. Three
 problems with that, in ascending order of how much they will cost you:
@@ -47,13 +48,13 @@ Organisation Settings -> Developer settings -> GitHub Apps -> **New GitHub App**
 | permission | level | why |
 |---|---|---|
 | Administration | Read and write | `allow_auto_merge`, `delete_branch_on_merge` |
-| Contents | Read and write | `branch-prune.yml` deleting merged refs |
+| Contents | Read and write | the `prune` job deleting merged refs |
 | Metadata | Read-only | mandatory; GitHub adds it automatically |
-| Pull requests | Read-only | listing merged PRs to find prunable branches |
+| Pull requests | Read and write | `draft-reminder.yml` commenting on stale drafts; the `prune` job listing merged PRs |
 | Dependabot alerts | Read and write | enabling alerts per `settings.yml` |
 
 Do **not** grant Actions, Secrets, Workflows, or any organisation permission.
-The reconciler does not need them, and an App that cannot rewrite workflows
+Neither workflow needs them, and an App that cannot rewrite workflows
 cannot be used to rewrite itself.
 
 **Where can this App be installed**: *Only on this account*.
@@ -90,8 +91,9 @@ whole mechanism exists to delete.
 
 ### 5. Switch the workflows over
 
-In both `repo-settings-reconcile.yml` and `branch-prune.yml`, add a token
-step before the step that uses `GH_TOKEN`:
+In `repo-settings-reconcile.yml` (the settings, `prune` and rulesets jobs) and
+`draft-reminder.yml`, add a token step to each job before the step that uses
+`GH_TOKEN`:
 
 ```yaml
       - uses: actions/create-github-app-token@v2
