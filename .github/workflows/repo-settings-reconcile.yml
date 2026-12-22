@@ -26,6 +26,9 @@
 # this repository, limited to main, and nowhere wider. In a run called from
 # another repository the environment is that repository's own, and until it
 # holds the secret the one the caller passes is used.
+# So repo-settings-hook's reconcile-one still needs a secret its own
+# repository can read: deleting an organisation-wide secret without that
+# stops the repository-event path.
 #
 # IT ALSO NEEDS contents: read, and forgetting that cost this job every
 # scheduled run it ever had. See the per-job permissions block below.
