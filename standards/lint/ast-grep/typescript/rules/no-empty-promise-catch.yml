@@ -1,0 +1,93 @@
+id: no-empty-promise-catch
+language: Tsx
+severity: error
+message: A promise rejection handler must handle the error, not swallow it.
+note: >-
+  A handler that is empty, or that only discards the error or returns a fixed empty value, hides
+  failures whatever it calls its parameter. Report the error, translate it or run a real fallback.
+  One pair is an answer and is accepted: fulfilment gives true and rejection false, or the reverse.
+utils:
+  gives-true:
+    regex: '=>\s*true$'
+  gives-false:
+    regex: '=>\s*false$'
+  # The second argument of then, or the catch after a then: what the first argument gave.
+  answers-the-other-way-from-true:
+    inside:
+      kind: arguments
+      any:
+        - has:
+            nthChild: 1
+            matches: gives-true
+        - inside:
+            kind: call_expression
+            has:
+              field: function
+              has:
+                field: object
+                kind: call_expression
+                all:
+                  - has:
+                      field: function
+                      regex: '\.then$'
+                  - has:
+                      field: arguments
+                      has:
+                        nthChild: 1
+                        matches: gives-true
+  answers-the-other-way-from-false:
+    inside:
+      kind: arguments
+      any:
+        - has:
+            nthChild: 1
+            matches: gives-false
+        - inside:
+            kind: call_expression
+            has:
+              field: function
+              has:
+                field: object
+                kind: call_expression
+                all:
+                  - has:
+                      field: function
+                      regex: '\.then$'
+                  - has:
+                      field: arguments
+                      has:
+                        nthChild: 1
+                        matches: gives-false
+rule:
+  any:
+    - any:
+        - kind: arrow_function
+        - kind: function_expression
+      regex: '^(?:async\s+)?(?:(?:\([^)]*\)|[\w$]+)(?:\s*:[^=]+)?\s*=>\s*|function\b[^{]*)(?:undefined|null|true|false|\[\]|''''|""|\(\{\}\)|-?\d[\w.]*|NaN|-?Infinity|Promise\.resolve\(\s*(?:undefined|null)?\s*\)|void\s*(?:[\w$]+(?:\.[\w$]+)*|\(\s*[\w$.]+\s*\))|\{(?:\s|//[^\n]*|/\*[\s\S]*?\*/|;|void\s*(?:[\w$]+(?:\.[\w$]+)*|\(\s*[\w$.]+\s*\))|return\b\s*(?:undefined|null|true|false|\[\]|''''|""|\{\}|-?\d[\w.]*|NaN|-?Infinity|Promise\.resolve\(\s*(?:undefined|null)?\s*\))?)*\})$'
+    - any:
+        - kind: identifier
+        - kind: member_expression
+      regex: '^(?:[\w$]+\.)*(?:noop|noOp|NOOP|doNothing)$'
+  inside:
+    kind: arguments
+    inside:
+      kind: call_expression
+      has:
+        field: function
+        regex: '\.(?:catch|then)$'
+  not:
+    any:
+      - nthChild: 1
+        inside:
+          kind: arguments
+          inside:
+            kind: call_expression
+            has:
+              field: function
+              regex: '\.then$'
+      - all:
+          - matches: gives-false
+          - matches: answers-the-other-way-from-true
+      - all:
+          - matches: gives-true
+          - matches: answers-the-other-way-from-false
