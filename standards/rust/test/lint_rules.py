@@ -702,6 +702,16 @@ class ShippedCommands(unittest.TestCase):
         for path in ("n\x01l/a.rs", "n\nl/made.rs"):
             self.assertIn(f"{path}: unsafe code, but not in the allow-list", result.stderr)
 
+    def test_a_link_into_any_git_directory_is_refused(self) -> None:
+        links = {"a file": ("src/l.rs", "../sub/.git/hooks/a.rs"), "a directory": ("linked", "sub/.git/hooks")}
+        for number, (how, (link, target)) in enumerate(links.items()):
+            with self.subTest(how):
+                d = self.plant(f"gitdir-{number}", "sub/.git/hooks/a.rs", self.UNSAFE)
+                (d / link).symlink_to(target)
+                run(["git", "init", "-q"], d)
+                run(["git", "add", "-A"], d)
+                self.refused_link(d, f"./{link}: a link to code the scan does not read")
+
 
 class ImportBoundaries(unittest.TestCase):
     """Workspace crates plus cargo-deny bans: a crate that must not be used is refused."""

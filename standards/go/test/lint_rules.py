@@ -593,6 +593,19 @@ class AstCommand(unittest.TestCase):
         for path in ("n\x01l/a_test.go", "n\nl/made_test.go"):
             self.assertIn(path, result.stdout)
 
+    def test_a_link_into_any_git_directory_is_refused(self) -> None:
+        plain = self.HEAD + self.SLEEP + self.TAIL
+        links = {"a file": ("src/l_test.go", "../sub/.git/hooks/a_test.go"), "a directory": ("linked", "sub/.git/hooks")}
+        for number, (how, (link, target)) in enumerate(links.items()):
+            with self.subTest(how):
+                d = self.plant(f"gitdir-{number}/repo", "sub/.git/hooks/a_test.go", plain)
+                (d / link).symlink_to(target)
+                run(["git", "init", "-q"], d)
+                run(["git", "add", "-A"], d)
+                result = self.ast(d)
+                self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                self.assertIn(f"./{link}: a link to code the scan does not read", result.stderr)
+
 
 FIXTURE_MOD = 'module example.com/fixture\n\ngo 1.24\n\nrequire pgregory.net/rapid v{rapid}\n'
 

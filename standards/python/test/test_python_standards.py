@@ -2405,6 +2405,43 @@ class CommandsContract(unittest.TestCase):
             r = self.shipped_ast(tmp, {".venv/a.py": "v = 1\n"}, {"linked.py": ".venv/a.py"})
             self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
 
+    def test_ast_command_refuses_a_link_into_any_git_directory(self) -> None:
+        need_uv(self)
+        links = {"a file": ("linked.py", "sub/.git/hooks/a.py"), "a directory": ("linked", "sub/.git/hooks")}
+        for how, (link, target) in links.items():
+            with self.subTest(how), tempfile.TemporaryDirectory() as tmp:
+                r = self.shipped_ast(tmp, {"+sub/.git/hooks/a.py": "v = 1\n"}, {link: target})
+                self.assertNotEqual(r.returncode, 0, r.stdout + r.stderr)
+                self.assertIn(f"./{link}: a link to code the scan does not read", r.stderr)
+
+    def test_ast_command_leaves_alone_a_virtual_environment_that_is_a_link(self) -> None:
+        need_uv(self)
+        cmd = self.commands()["ast"].replace("{bin}", "")
+        env = {"PATH": f"{FIX.root / '.venv' / 'bin'}{os.pathsep}{os.environ['PATH']}"}
+        for where in (".venv", "sub/.venv"):
+            with self.subTest(where), tempfile.TemporaryDirectory() as tmp:
+                outside = Path(tmp, "environment")
+                outside.mkdir()
+                (outside / "a.py").write_text("v = 1  # ast-grep-" + "ignore\n", encoding="utf-8")
+                r = self.shipped_ast(tmp, {"src/a.py": "v = 1\n"}, {})
+                self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+                d = Path(tmp, "repo")
+                (d / where).parent.mkdir(exist_ok=True)
+                (d / where).symlink_to(outside)
+                r = run(["bash", "-c", cmd], d, env)
+                self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+                # Code outside the environment may still not link into it.
+                (d / "linked.py").symlink_to(f"{where}/a.py")
+                r = run(["bash", "-c", cmd], d, env)
+                self.assertNotEqual(r.returncode, 0, r.stdout + r.stderr)
+                self.assertIn("./linked.py: a link to code the scan does not read", r.stderr)
+        # A committed link is part of the change, so it is checked like any other.
+        with tempfile.TemporaryDirectory() as tmp:
+            Path(tmp, "environment").mkdir()
+            r = self.shipped_ast(tmp, {}, {".venv": "../environment"})
+            self.assertNotEqual(r.returncode, 0, r.stdout + r.stderr)
+            self.assertIn("./.venv: a link to code the scan does not read", r.stderr)
+
     def test_ast_command_reads_an_ignored_path_holding_a_newline(self) -> None:
         need_uv(self)
         line = "v = 1 if True else (2 if True else 3)\n"
