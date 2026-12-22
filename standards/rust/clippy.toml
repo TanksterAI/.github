@@ -1,0 +1,16 @@
+# Tankster AI clippy settings. Copy to the repo root as clippy.toml.
+#
+# The lint levels live in Cargo.toml ([workspace.lints], see
+# lints.fragment.toml). This file only tunes thresholds and says where the
+# panic lints do not apply: tests may unwrap, expect and panic, production
+# code may not.
+allow-unwrap-in-tests = true
+allow-expect-in-tests = true
+allow-panic-in-tests = true
+allow-dbg-in-tests = true
+
+# Stated so a reader sees the bar without looking it up. The complexity lint is
+# not part of the lint table, so that threshold applies only where a repo turns
+# the lint on.
+cognitive-complexity-threshold = 25
+too-many-arguments-threshold = 7
