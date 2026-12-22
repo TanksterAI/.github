@@ -26,7 +26,11 @@ document: link to the file instead.
   merge base to the working tree, so uncommitted edits to tracked files count;
   a brand-new file counts once it is staged with `git add -N`. It is written
   to a temporary directory, never into the repository. It covers the whole
-  workspace from whichever directory it is run in. `mutation-diff` is the fast check,
+  workspace from whichever directory it is run in. It looks at Rust sources
+  only: a change to nothing but `Cargo.toml` or a file pulled in by
+  `include_str!` exits 0 with `Diff file is empty` and no warning, and is
+  untested. Production code in a directory named `tests` or `generated` is
+  neither mutated nor warned about. `mutation-diff` is the fast check,
   not a replacement for the nightly full run.
 - The mutation tool writes its results to `mutants.out*/` and the coverage
   command writes `lcov.info`, both in the workspace root: keep them ignored.
