@@ -1,0 +1,21 @@
+id: except-swallowed
+language: python
+severity: error
+message: An except handler that does nothing. Handle the error, or let it reach a caller that can.
+note: Covers a body of only an ellipsis, a bare string or pass, with one handler or many.
+rule:
+  kind: except_clause
+  has:
+    kind: block
+    not:
+      has:
+        not:
+          any:
+            - kind: comment
+            - kind: pass_statement
+            - kind: expression_statement
+              has:
+                any:
+                  - kind: ellipsis
+                  - kind: string
+                  - kind: concatenated_string

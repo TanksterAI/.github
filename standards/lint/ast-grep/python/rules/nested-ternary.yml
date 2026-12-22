@@ -1,0 +1,9 @@
+id: nested-ternary
+language: python
+severity: error
+message: A conditional expression inside another. Use if statements or a lookup.
+rule:
+  kind: conditional_expression
+  has:
+    kind: conditional_expression
+    stopBy: end

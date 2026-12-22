@@ -4,18 +4,18 @@ One lint, format, typecheck, test, property-test, coverage and mutation setup fo
 every Tankster AI Python repo. Everything here is free and runs locally; CI minutes
 are not needed to use it.
 
-| Role | Tool | Pin |
-| --- | --- | --- |
-| Installer, lock file | uv | `uv==0.14.0` |
-| Lint and format | Ruff | `ruff==0.17.8` |
-| Typecheck (the gate) | mypy, `strict = true` | `mypy==2.5.0` |
-| Typecheck (advisory) | ty | `ty==1.5.0` |
-| Tests | pytest, pytest-cov | `pytest==9.2.0`, `pytest-cov==7.1.0` |
-| Property-based tests | Hypothesis | `hypothesis==6.177.1` |
-| Mutation tests | mutmut, on the diff | `mutmut==3.10.0` |
+| Role | Tool |
+| --- | --- |
+| Installer, lock file | uv |
+| Lint and format | Ruff |
+| Typecheck (the gate) | mypy, strict |
+| Typecheck (advisory) | ty |
+| Tests | pytest, pytest-cov |
+| Property-based tests | Hypothesis |
+| Mutation tests | mutmut, on the diff |
 
-Python floor: **3.11**. The mutation step is best on 3.12 or newer, and works on 3.11 (see `commands.md`).
-Versions were checked against PyPI on 19 December 2026.
+The Python floor is the one in `versions.toml`. The mutation step runs best on a newer interpreter than the floor (see `commands.md`).
+Every pin, with the date it was checked against PyPI, is in `versions.toml`.
 
 ## What is in this directory
 
@@ -24,49 +24,56 @@ Versions were checked against PyPI on 19 December 2026.
 | `pyproject.fragment.toml` | the standard tables, identical in every repo, which repos do not edit |
 | `pyproject.repo.toml` | the repo-owned tables (paths, package names, the mutmut block): a seed a repo copies once and then owns |
 | `ruff.toml` | the Ruff tables of both files merged, for a repo with no `pyproject.toml` |
-| `commands.md` | the six commands every repo exposes, and when each runs |
+| `ruff-ratchet.toml` | the complexity rules, counted and never allowed to rise |
+| `commands.toml` | the commands every repo exposes, exactly |
+| `commands.md` | what each command is for, and when it runs |
+| `versions.toml` | every pinned version |
 | `hypothesis_conftest.py` | the Hypothesis profiles (dev, ci, mutation), loaded before any test is collected |
 | `hypothesis_example_test.py` | a property test, run under those profiles |
 | `mutmut-diff.py` | puts the files a branch changed into mutmut's `only_mutate` |
-| `test/test_python_standards.py` | proves all of the above on a fixture project |
+| `test/` | proves all of the above, and the ast-grep rules in `lint/ast-grep/python/`, with the pinned tools |
 
 ## Adopt it in a repo
 
-1. **Add the tools to the dev group.** uv repos:
+1. **Add the tools to the dev group.** Use the pins and the dev-group list in `versions.toml` (uv repos add them with the dev flag, at exactly those pins).
 
-   ```sh
-   uv add --dev ruff==0.17.8 mypy==2.5.0 pytest==9.2.0 pytest-cov==7.1.0 \
-     hypothesis==6.177.1 mutmut==3.10.0
-   ```
-
-   Set `requires-python = ">=3.11"`, commit `uv.lock`, and add `.python-version`
-   (`3.12` is a good value) so every machine and CI use the same interpreter.
+   Set `requires-python` to the floor in `versions.toml`, commit `uv.lock`, and add a
+   `.python-version` file naming a version at or above that floor, so every machine and CI use the same interpreter.
 2. **Merge the tables.** Copy every table from `pyproject.fragment.toml` into
    `pyproject.toml` and leave them as they are. Copy every table from
    `pyproject.repo.toml` once, then set its paths and package names for the repo:
    from then on the repo owns them. Every table is in exactly one of the two
    files. Keep the `# >>> mutmut-diff` / `# <<< mutmut-diff` markers, which sit
    inside the `[tool.mutmut]` table of the repo file.
-3. **Copy three files.** `mutmut-diff.py` to `scripts/mutmut-diff.py`,
+3. **Copy the helper and the test files.** `mutmut-diff.py` to `scripts/mutmut-diff.py`,
    `hypothesis_conftest.py` to `tests/conftest.py`, and `hypothesis_example_test.py`
    to `tests/test_properties.py` (then replace the example function with your own
    code). Add `mutants/`, `*.mutmut-diff.lock`, `*.mutmut-diff.tmp` and
    `*.mutmut-diff.saved` to `.gitignore`.
-4. **Run the baseline once and fix what it finds**, in this order: `format-check`,
-   `lint`, `typecheck`, `test`, `coverage`. See `commands.md`.
-5. **Set the coverage floor to today's number**, not the 80 in the fragment, if the
+4. **Copy the ast-grep rules.** The whole of `lint/ast-grep/python/` (the config and its
+   `rules/` directory) to `.ast-grep/python/`, where the `ast` command looks for it.
+5. **Copy the ratchet.** `ruff-ratchet.toml` to the repo root and `lint/ratchet.py` to
+   `scripts/ratchet.py`; run the repo's formatter over the copied script. The config
+   extends `ruff.toml`: in a repo whose Ruff tables are in `pyproject.toml`, make it extend
+   that file instead.
+6. **Create the baseline.** Write the ratchet's Ruff report to a file as the `ratchet`
+   command does, then run `scripts/ratchet.py` on it with its update and init options (its
+   docstring shows how). Commit `ratchet-baseline.json` and put it under code owners: a
+   later change can only lower it.
+7. **Run the baseline once and fix what it finds**, in this order: `format-check`,
+   `lint`, `typecheck`, `test`, `coverage`, `imports`, `deadcode`, `ast`, `ratchet`. See
+   `commands.md`. If `mutation` later exits 2 because the managed block holds another key,
+   uv has put its dependency group inside the markers: `versions.toml` says how that
+   happens and how to fix it.
+8. **Set the coverage floor to today's number**, not the 80 in the fragment, if the
    repo is below it. The floor only goes up.
 
 ### Existing repos: strict typing without a big bang
 
 `strict = true` will report many errors on an untyped codebase. Do not turn it
-down. Instead list the modules that are not clean yet and fix them one by one:
-
-```toml
-[[tool.mypy.overrides]]
-module = ["legacy_pkg.old_module"]
-ignore_errors = true                      # remove this entry when the module is clean
-```
+down. Instead list the modules that are not clean yet in the repo's mypy table as
+per-module overrides with errors ignored, each with a comment that says why, and fix
+them one by one. Options inside a module are banned: mypy accepts no reason there.
 
 Each entry is a visible debt line in review. Do not add an entry for new code.
 
@@ -76,7 +83,7 @@ The tool tables work in a pyproject.toml that has no `[project]` table, so creat
 one with just the tables from the two files (this is tested). Put the pinned tools
 in `requirements-dev.txt` and run the commands with `python -m`, as `commands.md`
 shows. Moving to uv later changes only the runner. If a repo wants only Ruff, use
-`ruff.toml` and `ruff check --config ruff.toml`.
+`ruff.toml`, which Ruff finds in the directory it runs from.
 
 ### uv repos
 
@@ -88,10 +95,9 @@ a tool, change its pin, run `uv lock`, and commit both.
 mutmut 3 reads `only_mutate` from `[tool.mutmut]` and has no diff flag.
 `mutmut-diff.py` closes the gap:
 
-```sh
-python scripts/mutmut-diff.py --base origin/main            # print what it would mutate
-python scripts/mutmut-diff.py --base origin/main --run      # write, mutate, report, restore
-```
+The helper has two modes: a dry mode that prints what it would mutate, and a run mode
+that writes the managed block, mutates, reports and puts the block back. Both are
+explained in `mutmut-diff.py` and the commands file.
 
 - It keeps only Python files under `source_paths`: no tests, no deleted files, no
   `do_not_mutate` matches.
@@ -105,13 +111,13 @@ python scripts/mutmut-diff.py --base origin/main --run      # write, mutate, rep
 - Test files are never selected: anything under a `tests/` or `test/` directory,
   `test_*.py`, `*_test.py` and `conftest.py`. A source root of `.` selects the
   whole tree.
-- `--run` works only on `./pyproject.toml`, the file mutmut reads. Given another
-  `--config`, it refuses with exit 2 and writes nothing.
-- `--run` puts the managed block back as it was, and only the block, even if mutmut
+- The run mode works only on `./pyproject.toml`, the file mutmut reads. Given another
+  config path, it refuses with exit 2 and writes nothing.
+- The run mode puts the managed block back as it was, and only the block, even if mutmut
   or the write fails; edits made to the rest of `pyproject.toml` meanwhile are kept.
-  If the run is killed outright the block stays filled: run `--restore` (see
-  `commands.md`).
-- Paths are relative to the directory it runs in (`git diff --relative`), so it also
+  If the run is killed outright the block stays filled: the restore mode empties it
+  (see `commands.md`).
+- Paths are relative to the directory it runs in (git's relative mode), so it also
   works when `pyproject.toml` is in a subdirectory of the repository.
 - One run at a time: every write takes `pyproject.toml.mutmut-diff.lock` beside
   the config, and a second run refuses with exit 2 while it exists. This is a
@@ -131,6 +137,25 @@ python scripts/mutmut-diff.py --base origin/main --run      # write, mutate, rep
   which `tests/conftest.py` registers before any test module is collected.
 - Code outside functions is not mutated by mutmut 3. That is a mutmut limit, not a
   gap in this setup.
+
+## Known limits of the ast-grep rules
+
+The rules read one file's syntax, not its types or its imports, so these get past them.
+Review still has to catch them.
+
+- **Aliases.** `import time as t`, `import datetime as d`, `import uuid as u`,
+  `from contextlib import suppress as quiet`, and a name bound in the file, such as
+  `m = pytest.mark`. (Aliasing `pytest`, `unittest`, `random` or `mark` in an import is
+  refused.)
+- **Skips by another road.** `__test__ = False`, `collect_ignore`, `pytest.exit`,
+  `@unittest.case.skip` and `from _pytest.outcomes import skip`.
+- **Randomness.** NumPy's global generator and an unseeded `default_rng()`, `secrets`,
+  `os.urandom`, and an explicit `None` seed: `random.Random(None)`, `random.seed(None)`.
+- **Clocks.** `time.localtime()` and the other `time` calls that read the clock without
+  naming it.
+- **Casts.** The keyword form, `cast(typ=Any, val=x)`.
+- **Assertions that prove nothing.** `assert 1 == 1`, or an assertion no path reaches. Only
+  `assert True` is refused.
 
 ## Not included on purpose
 
@@ -154,10 +179,12 @@ python scripts/mutmut-diff.py --base origin/main --run      # write, mutate, rep
 
 ```sh
 python3 standards/python/test/test_python_standards.py
+python3 standards/python/test/test_lint_rules.py
+python3 standards/python/test/test_static.py
 ```
 
-Needs `uv` and network access to PyPI. It builds a throwaway project in a temp
-directory, installs the pinned tools there, and checks that:
+The first two need `uv` and network access to PyPI. The first builds a throwaway
+project in a temp directory, installs the pinned tools there, and checks that:
 
 - Ruff accepts both configs, passes clean code, and fails lint and format errors;
 - mypy passes typed code and fails untyped code and bare `type: ignore`;
@@ -166,6 +193,10 @@ directory, installs the pinned tools there, and checks that:
 - `mutmut-diff.py` selects the right files (also from a subdirectory and with
   non-ASCII names), writes only its block, refuses to write
   an empty list, and drives a real mutmut run that mutates only the changed file;
-- every command in `commands.md` passes on the fixture, in both runner forms.
+- the commands in `commands.toml` pass on the fixture, in both runner forms.
 
-Set `STD_PY_KEEP=1` to keep the temp directory.
+Set `STD_PY_KEEP=1` to keep the temp directory. The second proves every lint rule
+on a bad and a good sample, and the third that nothing is stated twice.
+
+The ratchet trusts the committed baseline file, so an adopting repo puts that file
+under code owners: a change that raises a count in it needs a reviewer.
