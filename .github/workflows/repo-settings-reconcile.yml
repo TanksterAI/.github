@@ -21,6 +21,11 @@
 # write settings on others, so this needs `ORG_ADMIN_TOKEN` -- a fine-grained
 # PAT or App installation token with Administration: write and
 # Vulnerability alerts: write on the org's repositories.
+# (The `prune` job also needs Contents: write and Pull requests: read; it is
+# off in settings.yml.) The token belongs in the `org-admin` environment of
+# this repository, limited to main, and nowhere wider. In a run called from
+# another repository the environment is that repository's own, and until it
+# holds the secret the one the caller passes is used.
 #
 # IT ALSO NEEDS contents: read, and forgetting that cost this job every
 # scheduled run it ever had. See the per-job permissions block below.
@@ -140,6 +145,9 @@ permissions: {}
 jobs:
   reconcile:
     name: Reconcile repository policy
+    # ORG_ADMIN_TOKEN is this environment's secret; its deployment branches
+    # are limited to main, so no other branch's run can read it.
+    environment: org-admin
     runs-on: ${{ vars.CI_RUNNER || 'ubuntu-latest' }}
     timeout-minutes: 20
     # REQUIRED, and its absence was a live defect. `permissions: {}` above sets
@@ -358,6 +366,9 @@ jobs:
     # differently, a mistyped variable) must not lift the restriction.
     # And only in this repository: a call from another repository never prunes.
     if: github.repository == format('{0}/.github', github.repository_owner) && inputs.repo == '' && (github.event_name != 'workflow_dispatch' || (!endsWith(github.triggering_actor, '[bot]') && !endsWith(github.actor, '[bot]')))
+    # ORG_ADMIN_TOKEN is this environment's secret; its deployment branches
+    # are limited to main, so no other branch's run can read it.
+    environment: org-admin
     runs-on: ${{ vars.CI_RUNNER || 'ubuntu-latest' }}
     timeout-minutes: 30
     # Checkout of this repository (public) only; every API call uses
@@ -429,6 +440,9 @@ jobs:
   # one repository must not hide the ruleset report, and the reverse.
   rulesets:
     name: Reconcile review-gate rulesets
+    # ORG_ADMIN_TOKEN is this environment's secret; its deployment branches
+    # are limited to main, so no other branch's run can read it.
+    environment: org-admin
     runs-on: ${{ vars.CI_RUNNER || 'ubuntu-latest' }}
     timeout-minutes: 20
     # Checkout of this repository (public) only; every API call uses

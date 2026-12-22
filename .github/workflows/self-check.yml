@@ -172,6 +172,12 @@ jobs:
         if: ${{ !cancelled() }}
         run: python3 -m unittest discover -s tests/verification -v
 
+      # Every job that reads ORG_ADMIN_TOKEN declares the `org-admin`
+      # environment (limited to main), and none prints it.
+      - name: Test who may hold the organisation admin token
+        if: ${{ !cancelled() }}
+        run: python3 -m unittest discover -s tests/org-admin -v
+
   # The whole reusable workflow, as consumers get it, over this repository.
   workflows-lint:
     name: workflows-lint

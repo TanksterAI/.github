@@ -36,6 +36,9 @@ permissions: {}
 jobs:
   check:
     name: Check ORG_ADMIN_TOKEN expiry
+    # ORG_ADMIN_TOKEN is this environment's secret; its deployment branches
+    # are limited to main, so no other branch's run can read it.
+    environment: org-admin
     runs-on: ${{ vars.CI_RUNNER || 'ubuntu-latest' }}
     timeout-minutes: 5
     steps:
