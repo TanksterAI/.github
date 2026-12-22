@@ -1,0 +1,20 @@
+id: pytest-skip-banned
+language: python
+severity: error
+message: "A skip, xfail or importorskip in a test. A test that does not run is a gap nothing reports: fix it, or delete it in its own change. An alias that would hide one is banned too."
+files:
+  - '**/tests/**'
+  - '**/test/**'
+  - '**/test_*.py'
+  - '**/*_test.py'
+  - '**/conftest.py'
+rule:
+  any:
+    - kind: attribute
+      regex: '^(?:pytest|unittest|(?:pytest\.)?mark)\.(?:skip|skipif|skipIf|skipUnless|xfail|importorskip|expectedFailure|SkipTest)$'
+    - kind: attribute
+      regex: '\.skipTest$'
+    - kind: import_from_statement
+      regex: '^from\s+(?:pytest|unittest)(?:\.\w+)*\s+import[\s\S]*\b(?:skip|skipIf|skipUnless|xfail|importorskip|expectedFailure|SkipTest|mark\s+as)\b'
+    - kind: import_statement
+      regex: '(?:import|,)\s*(?:pytest|unittest)\s+as\s'

@@ -1,0 +1,10 @@
+id: mypy-inline-config
+language: python
+severity: error
+message: Inline mypy configuration. Put the option in a per-module override in pyproject.toml, with the reason in a comment beside it.
+note: >-
+  mypy reads the rest of the line as options, so a reason after an inline option is an error
+  there. An override is one reviewed place and takes a comment.
+rule:
+  kind: comment
+  regex: '^#\s*mypy:'

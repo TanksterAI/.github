@@ -1,0 +1,20 @@
+id: test-sleep
+language: python
+severity: error
+message: A sleep in a test. Wait on the condition, or inject a fake clock.
+note: An async sleep(0) only yields to the event loop, so it is allowed.
+files:
+  - '**/tests/**'
+  - '**/test/**'
+  - '**/test_*.py'
+  - '**/*_test.py'
+  - '**/conftest.py'
+rule:
+  any:
+    - pattern: time.sleep($$$)
+    - kind: call
+      regex: '^(?:asyncio|anyio|trio)\.sleep\('
+      not:
+        regex: '\(\s*0\s*\)$'
+    - kind: import_from_statement
+      regex: '^from\s+(?:time|asyncio|anyio|trio)\s+import[\s\S]*\bsleep\b'
