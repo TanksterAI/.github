@@ -46,6 +46,13 @@ SIGINT, SIGTERM and SIGHUP (Ctrl-C, a cancelled job, a closed terminal) end a `-
 order: it stops mutmut, puts the block back and removes its files, then exits with 128 plus
 the signal's number.
 
+If the block cannot be put back (a full disk, say), the exit code is the same and a message
+says so: recover as after SIGKILL. SIGQUIT (Ctrl-\) is not handled: it acts like SIGKILL.
+
+mutmut runs in a process group of its own, so that all of it can be stopped. It cannot read
+the terminal, and in a terminal set to `stty tostop` its first output suspends it and the run
+hangs: end the run with Ctrl-C, then use `stty -tostop` or send the output through a pipe.
+
 SIGKILL and power loss cannot be handled. They leave behind:
 
 - the managed block, filled, in `pyproject.toml`;
@@ -113,4 +120,4 @@ Versions were checked against PyPI on 19 December 2026.
 | 1 | unkilled mutants above `--max-survivors`: every mutant `mutmut results` lists that is not `killed` or `caught by type check` (`survived`, `no tests`, `timeout`, `suspicious`, `not checked`, ...) |
 | 2 | usage, config or mutmut error: the managed block is missing, has a second marker or holds another key, `--run` with a `--config` other than `./pyproject.toml`, a lock held by another run or a lock file that cannot be created, a saved selection left by an interrupted run (or one `--restore` cannot verify or remove), a failing `mutmut run` or `mutmut results`, or a managed block that could not be written or put back (a failed write leaves the config as it was; a failed put-back leaves it filled, and you run `--restore`), or a selection of your own that `--write` would replace |
 | 3 | nothing to mutate: no changed Python file under `source_paths` (a changed `__init__.py` is never mutated; a message names it) |
-| 129, 130, 143 | `--run` was ended by SIGHUP, SIGINT or SIGTERM; the block is back as it was |
+| 129, 130, 143 | `--run` was ended by SIGHUP, SIGINT or SIGTERM. The block is back as it was, unless a message says it could not be put back |
