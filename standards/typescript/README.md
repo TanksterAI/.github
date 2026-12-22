@@ -128,7 +128,8 @@ its official Vitest runner. `mutate-diff.mjs` is a thin wrapper that only choose
   relying on a high floor for Durable Object code.
 - Use the bundler tsconfig, because Wrangler bundles the code.
 
-**Every profile.** The native compiler has no JavaScript API yet and Astro's own checker needs one, so
+**Every profile.** The native compiler has its own programming interface, but not the JavaScript API
+that tools such as Astro's own checker and typed lint rules are written against, so
 `typescript` is an alias for the previous major's build and the native compiler sits beside it as
 `@typescript/native` (see the astro profile in `package-scripts.json`: `tsc` is the native one;
 `tsc6` is a binary the alias installs, not a script name).
@@ -146,7 +147,8 @@ repos that will not have a mutation gate.
 
 ## What this deliberately leaves off
 
-- **The Stryker TypeScript checker.** It uses the TypeScript API, which the native compiler lacks. The
+- **The Stryker TypeScript checker.** It uses the old TypeScript JavaScript API, which the native
+  compiler does not provide. The
   cost is a few more mutants that fail to compile; Stryker reports them as such.
 - **Biome's all-rules preset.** Too noisy to adopt across existing repos in one step. The lint
   slice in `standards/lint/` covers the rules that are not in Biome's preset, with its own README.
