@@ -54,18 +54,23 @@ jobs:
           # git/ref/ is an exact lookup. commits/<name> is not: it takes a
           # branch called v1 over the tag v1.
           commit_of() {
-            local type sha
-            read -r type sha < <(gh api "repos/${REPO}/git/ref/${1#refs/}" --jq '.object | "\(.type) \(.sha)"') || true
-            if [ "${type:-}" = "tag" ]; then # annotated: follow it to its commit
+            local type sha path="${1#refs/}"
+            # Git allows these in a name; a URL or gh would read them as something else.
+            path=${path//\%/%25}
+            path=${path//\#/%23}
+            path=${path//\{/%7B}
+            path=${path//\}/%7D}
+            read -r type sha < <(gh api "repos/${REPO}/git/ref/${path}" --jq '.object | "\(.type) \(.sha)"') || true
+            while [ "${type:-}" = "tag" ]; do # annotated, perhaps of another tag: follow to the commit
               read -r type sha < <(gh api "repos/${REPO}/git/tags/${sha}" --jq '.object | "\(.type) \(.sha)"') || true
-            fi
+            done
             if [ "${type:-}" = "commit" ]; then echo "${sha}"; fi
           }
 
           MAIN=$(commit_of refs/heads/main)
           if [ -z "${WANT}" ] || [ "${WANT}" = "main" ]; then
             SHA="${MAIN}"
-          elif [[ "${WANT}" =~ ^refs/(heads|tags)/[A-Za-z0-9._/-]+$ && "${WANT}" != *..* ]]; then
+          elif [[ "${WANT}" =~ ^refs/(heads|tags)/ ]] && git check-ref-format "${WANT}"; then
             SHA=$(commit_of "${WANT}")
           elif [[ "${WANT}" =~ ^[0-9a-f]{7,40}$ ]]; then
             SHA=$(gh api "repos/${REPO}/commits/${WANT}" --jq .sha) || SHA=""

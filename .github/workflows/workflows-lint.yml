@@ -596,6 +596,7 @@ jobs:
 
 
           TRANSIENT = "transient"
+          CONFLICT = "conflict"
 
 
           class Resolver:
@@ -658,7 +659,9 @@ jobs:
                   return None, TRANSIENT + ": " + last
 
               def action(self, uses):
-                  """(metadata dict, None) or (None, reason it could not be read)."""
+                  """(metadata dict, None) or (None, reason it could not be read).
+                  Both are set when one of a tag and a branch was read and the other
+                  lookup failed, so they could not be compared."""
                   if uses not in self.cache:
                       self.cache[uses] = self._action(uses)
                   return self.cache[uses]
@@ -666,6 +669,7 @@ jobs:
               def _action(self, uses):
                   if OPEN in uses:
                       return None, "the action is chosen by an expression"
+                  unread = None
                   if uses.startswith("./"):
                       for name in ("action.yml", "action.yaml"):
                           path = os.path.join(self.root, uses[2:], name)
@@ -692,12 +696,14 @@ jobs:
                                   break
                           if text is not None:
                               found.append(text)
-                          elif reason != "not found" and not found:
-                              return None, reason
+                          elif reason != "not found":
+                              if not found:
+                                  return None, reason
+                              unread = reason
                       if not found:
                           return None, "not found"
                       if found[0] != found[-1]:
-                          return None, "{} is both a tag and a branch, and they differ: pin a full SHA".format(ref)
+                          return None, "{}: {} is both a tag and a branch, and they differ: pin a full SHA".format(CONFLICT, ref)
                       text = found[0]
                   try:
                       data = load_yaml(text)
@@ -705,7 +711,7 @@ jobs:
                       return None, "its action.yml does not parse ({})".format(err)
                   if not isinstance(data, dict):
                       return None, "its action.yml is not a mapping"
-                  return data, None
+                  return data, unread
 
 
           def is_shell(shell):
@@ -743,7 +749,12 @@ jobs:
               if depth > MAX_DEPTH:
                   return ["{}: composite actions nest deeper than {}; cannot check".format(uses, MAX_DEPTH)]
               data, reason = resolver.action(uses)
-              if data is None:
+              # What was read is judged even when the comparison could not be made.
+              problems = [] if data is None else _metadata_problems(uses, data, resolver, depth, seen)
+              if reason is not None and not problems:
+                  # A conflict is evidence, not missing metadata: nothing excuses it.
+                  if reason.startswith(CONFLICT):
+                      return ["{}: {}".format(uses, reason.split(": ", 1)[1])]
                   name = "/".join(uses.split("@")[0].split("/")[:2])
                   if name in VERIFIED_NODE and not uses.startswith("./"):
                       return []
@@ -758,6 +769,11 @@ jobs:
                       "that can be shown not to need Docker. Fix access, or keep this job off "
                       "the light lane".format(uses, reason)
                   ]
+              return problems
+
+
+          def _metadata_problems(uses, data, resolver, depth, seen):
+              """action_problems, for an action whose action.yml is `data`."""
               runs = data.get("runs") or {}
               using = str(runs.get("using", "")).strip().lower()
               if using == "docker":
