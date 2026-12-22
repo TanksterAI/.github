@@ -8,6 +8,14 @@ described by `quality.schema.json` (defaults live there) with a worked example
 in `quality.example.json`. This file states no value that either of those
 holds: read them.
 
+## Lockfiles
+
+A lockfile is written where the manifest is changed, never by CI. `lockfile.mjs update` (the commit hook) relocks and
+stages, without install scripts; `lockfile.mjs check` (the push hook, and a step of a repository's CI gate) fails when a
+lockfile and its manifests differ, and writes nothing. It covers npm, uv and Cargo; its header states the release-age
+wait. A repository needs `lefthook install` once in each clone. A version of one of our private packages is resolved
+from GitHub Packages, so changing it needs a clone that can read the registry; other dependency changes do not.
+
 ## Language commands
 
 Python, Rust and Go steps run the command strings in

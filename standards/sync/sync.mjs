@@ -122,6 +122,7 @@ export const ALLOWED_PATHS = Object.freeze([
   "standards/rust/commands.toml",
   ".github/quality.json",
   "standards/check/check.mjs",
+  "standards/check/lockfile.mjs",
   "standards/check/quality.schema.json",
   "standards/pr-policy/limits.json",
   LOCK_PATH,

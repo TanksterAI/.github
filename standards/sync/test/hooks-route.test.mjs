@@ -31,3 +31,12 @@ test("rust: the versions file pins the same lefthook and the README says how to 
   assert.match(std("rust/README.md"), /npm install --global[^\n]*lefthook/);
   assert.match(std("rust/README.md"), /lefthook install/);
 });
+
+test("the hooks write lockfiles at commit time, check them before a push, and the script is shipped", () => {
+  const hooks = std("check/lefthook.yml");
+  const [commit, push] = hooks.slice(hooks.indexOf("\npre-commit:")).split("\npre-push:");
+  assert.match(commit, /node standards\/check\/lockfile\.mjs update/);
+  assert.match(push, /node standards\/check\/lockfile\.mjs check/);
+  const { files } = JSON.parse(std("sync/manifest.json"));
+  assert.ok(files.some((f) => f.path === "standards/check/lockfile.mjs" && f.languages === "all"));
+});

@@ -26,12 +26,20 @@ assert_lefthook_installed: true
 
 pre-commit:
   jobs:
+    - name: update lockfiles for staged manifests
+      run: node standards/check/lockfile.mjs update
+      fail_text: "the lockfile was not updated: see above (CI does not write it for you)"
+
     - name: format and lint staged files
       run: node standards/check/check.mjs --fast
       fail_text: "check --fast failed: fix the lines above, or run `node standards/check/check.mjs --fast` to see them again"
 
 pre-push:
   jobs:
+    - name: lockfiles match the manifests
+      run: node standards/check/lockfile.mjs check
+      fail_text: "a lockfile is out of step: commit the manifest and lockfile together"
+
     - name: typecheck and tests
       run: node standards/check/check.mjs --full
       fail_text: "check --full failed: fix the lines above before pushing"
