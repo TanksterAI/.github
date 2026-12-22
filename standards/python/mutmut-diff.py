@@ -41,8 +41,8 @@ An edit made to the config by its owner in the moment between the script's read
 and its replace is not protected, so keep the config idle while a run goes.
 
 `--write` refuses a block that holds a selection it did not write. SIGINT, SIGTERM
-and SIGHUP end `--run` in order: mutmut is stopped, the block is put back, and the
-exit code is 128 plus the signal's number.
+and SIGHUP end `--run` in order: mutmut is stopped, the block is put back (or the run says that
+it could not be), and the exit code is 128 plus the signal's number.
 
 `--run` puts back only the managed block, never the rest of the file, so edits
 made to other tables while mutmut runs are kept. It gives mutmut a new, private
@@ -632,6 +632,7 @@ def _mutmut(*args: str, capture: bool = True) -> subprocess.CompletedProcess[str
     try:
         child = subprocess.Popen(  # noqa: S603  # reason: this interpreter, fixed argv
             cmd,
+            stdin=subprocess.DEVNULL,
             stdout=pipe,
             stderr=pipe,
             text=True,

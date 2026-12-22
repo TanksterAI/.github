@@ -1074,6 +1074,146 @@ class MutmutDiffUnit(unittest.TestCase):
                         time.sleep(0.05)
                     self.assertEqual([p for p in pids if self._alive(p)], [])
 
+    def test_mutmut_cannot_read_the_terminal(self) -> None:
+        """In a process group of its own it would be stopped for trying, and the run would hang."""
+        reads = "import sys\nopen('typed', 'a').write(sys.stdin.read())\n"
+        with self._project(files={**STUB_MUTMUT, "mutmut/__main__.py": reads}):
+            cmd = [sys.executable, str(MUTMUT_DIFF), "--run", "--files", "src/a.py"]
+            r = subprocess.run(cmd, input="yes", capture_output=True, text=True, check=False)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            self.assertEqual(Path("typed").read_text(), "")
+
+    def _group(self, worker: str) -> tuple[subprocess.Popen[str], int]:
+        """A stand-in for mutmut that waits for its worker, both in a group of their own. The
+        worker is ready, and its pid known, before this returns."""
+        ready = "from pathlib import Path; import os; Path('worker').write_text(str(os.getpid()))"
+        leader = (
+            "import signal, subprocess, sys\n"
+            "worker = subprocess.Popen([sys.executable, '-c', sys.argv[1]])\n"
+            "signal.signal(signal.SIGTERM, lambda *_: None)\n"
+            "worker.wait(float(sys.argv[2]))\n"
+        )
+        # The one that ignores SIGTERM must outlive its leader; the other is waited for.
+        patience = "0.5" if "SIG_IGN" in worker else "60"
+        child = subprocess.Popen(
+            [sys.executable, "-c", leader, f"{worker}\n{ready}\ntime.sleep(60)", patience],
+            text=True,
+            process_group=0,
+            stderr=subprocess.DEVNULL,
+        )
+        self.addCleanup(child.wait)
+        for _ in range(300):
+            if Path("worker").exists() and Path("worker").read_text():
+                return child, int(Path("worker").read_text())
+            time.sleep(0.05)
+        self.m._stop(child)
+        self.fail("the worker never started")
+
+    def test_a_worker_gets_the_chance_to_finish(self) -> None:
+        worker = (
+            "import signal, sys, time\nfrom pathlib import Path\n"
+            "def end(*_):\n    Path('tidied').touch()\n    sys.exit()\n"
+            "signal.signal(signal.SIGTERM, end)"
+        )
+        with self._project():
+            child, _pid = self._group(worker)
+            self.m._stop(child)
+            self.assertTrue(Path("tidied").exists())
+
+    def test_a_worker_that_ignores_the_signal_is_killed(self) -> None:
+        worker = "import signal, time\nsignal.signal(signal.SIGTERM, signal.SIG_IGN)"
+        with self._project():
+            child, pid = self._group(worker)
+            self.m._stop(child)
+            deadline = time.monotonic() + 10
+            while self._alive(pid) and time.monotonic() < deadline:
+                time.sleep(0.05)
+            alive = self._alive(pid)
+            if alive:
+                os.kill(pid, signal.SIGKILL)
+            self.assertFalse(alive)
+
+    @contextlib.contextmanager
+    def _own_handlers(self) -> Iterator[dict[int, object]]:
+        """Signals sent to this process reach the helper's handlers, and never the test run."""
+        names = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
+        real = {s: signal.getsignal(s) for s in names}
+        mine: dict[int, object] = {s: lambda *_: self.fail("reached the caller") for s in names}
+        try:
+            for s, handler in mine.items():
+                signal.signal(s, handler)
+            yield mine
+        finally:
+            for s, old in real.items():
+                signal.signal(s, old)
+
+    def test_a_signal_waits_until_mutmut_is_waited_for(self) -> None:
+        """Raised anywhere else it could cut a write or the restore short."""
+        got_past = False
+        with (
+            self._own_handlers(),
+            self.assertRaises(SystemExit) as caught,
+            self.m._SIGNALS.handled(),
+        ):
+            signal.raise_signal(signal.SIGTERM)
+            got_past = True
+        self.assertTrue(got_past)
+        self.assertEqual(caught.exception.code, 128 + signal.SIGTERM)
+
+    def test_only_the_first_signal_ends_the_wait(self) -> None:
+        signals = self.m._Signals()
+        signals.waiting = True
+        with self.assertRaises(SystemExit) as caught:
+            signals._note(signal.SIGTERM, None)
+        self.assertEqual(caught.exception.code, 128 + signal.SIGTERM)
+        signals._note(signal.SIGHUP, None)  # does not raise
+        self.assertEqual(signals.caught, signal.SIGTERM)
+
+    def test_a_signal_while_mutmut_is_stopped_does_not_leave_it_running(self) -> None:
+        """The wait can end for another reason than a signal, and the first one come then."""
+        stopped = False
+
+        def stop(_child: object) -> None:
+            nonlocal stopped
+            signal.raise_signal(signal.SIGTERM)
+            stopped = True
+
+        child = mock.Mock()
+        child.communicate.side_effect = MemoryError
+        signals = self.m._SIGNALS
+        with (
+            self._own_handlers(),
+            mock.patch.object(self.m, "_stop", stop),
+            self.assertRaises(MemoryError),
+            signals.handled(),
+        ):
+            signals.communicate(child)
+        self.assertTrue(stopped)
+
+    def test_a_signal_before_the_wait_stops_mutmut_without_waiting(self) -> None:
+        child = mock.Mock()
+        signals = self.m._SIGNALS
+        with (
+            self._own_handlers(),
+            mock.patch.object(self.m, "_stop") as stop,
+            self.assertRaises(SystemExit),
+            signals.handled(),
+        ):
+            signal.raise_signal(signal.SIGTERM)  # while mutmut was being started
+            signals.communicate(child)
+        child.communicate.assert_not_called()
+        stop.assert_called_once_with(child)
+
+    def test_the_callers_handlers_come_back_only_when_no_signal_came(self) -> None:
+        """After one, the process is on its way out: a repeat must not change the exit code."""
+        with self._own_handlers() as mine:
+            with self.m._SIGNALS.handled():
+                pass
+            self.assertEqual({s: signal.getsignal(s) for s in mine}, mine)
+            with self.assertRaises(SystemExit), self.m._SIGNALS.handled():
+                signal.raise_signal(signal.SIGTERM)
+            self.assertEqual({signal.getsignal(s) for s in mine}, {signal.SIG_IGN})
+
     def test_a_hangup_the_caller_ignores_stays_ignored(self) -> None:
         with self._project(files=STUB_MUTMUT):
             helper = self._start("run", shell="trap '' HUP; exec")
