@@ -36,6 +36,7 @@ export function write(dir, rel, content) {
 export function makeRepo(files = {}) {
   const dir = tempDir('check-fixture-');
   git(dir, 'init', '-q', '-b', 'main');
+  git(dir, 'config', 'commit.gpgsign', 'false');
   for (const [rel, content] of Object.entries(files)) write(dir, rel, typeof content === 'string' ? content : JSON.stringify(content, null, 2));
   git(dir, 'add', '-A');
   git(dir, 'commit', '-q', '-m', 'init', '--allow-empty');

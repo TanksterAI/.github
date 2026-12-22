@@ -96,9 +96,16 @@ can block, which is why it is optional and not part of the default:
 }
 ```
 
-`--advisory` keeps the exit code 0 so it informs without blocking. Drop it only
-if the repo wants a hard stop, and note that lefthook's pre-commit already
-enforces the same check at `git commit`, whatever tool makes the commit.
+`--advisory` keeps the exit code 0 so it informs without blocking. A repo that
+wants a hard stop drops it and turns any failure into exit 2, which is what
+blocks a `PreToolUse` hook (exit 1 does not):
+
+```sh
+node "$CLAUDE_PROJECT_DIR/standards/check/check.mjs" --fast >&2 || exit 2
+```
+
+lefthook's pre-commit already enforces the same check at `git commit`, whatever
+tool makes the commit.
 
 ## Notes
 

@@ -533,6 +533,7 @@ const COMMANDS = {
     ast: ["ast"],
     ratchet: ["ratchet"],
     arch: ["arch"],
+    mutation: ["mutation-diff"],
   },
 };
 
@@ -624,7 +625,12 @@ function tomlPlan(lang, step, ctx) {
   const { cwd, base } = ctx;
   const T = ctx.toml;
   // pre-commit lints and formats the staged Python files only; the repository-wide command is for --full and CI.
-  if (lang === "python" && ctx.mode === "fast" && (step === "format" || step === "lint"))
+  // The same holds for lint_scope "diff": a narrowed run goes to the built-in commands, which take the file list.
+  if (
+    lang === "python" &&
+    (ctx.mode === "fast" || ctx.scope) &&
+    (step === "format" || step === "lint")
+  )
     return null;
   if (T.error) {
     if (lang === "python" && T.error.startsWith("not found")) {
@@ -646,7 +652,12 @@ function tomlPlan(lang, step, ctx) {
     runner = uv ? ["uv", "run", "--frozen"] : [];
     const run = uv ? "uv run --frozen" : "python -m";
     const bin = uv ? "uv run --frozen" : "";
-    text = (k) => T.commands[k].replaceAll("{run}", run).replaceAll("{bin}", bin);
+    const script = uv ? "uv run --frozen python" : "python";
+    text = (k) =>
+      T.commands[k]
+        .replaceAll("{run}", run)
+        .replaceAll("{bin}", bin)
+        .replaceAll("{script}", script);
   }
   if (lang === "rust") {
     if (!probe(cwd, ["cargo"])) return missing("cargo");
@@ -848,14 +859,28 @@ function plan(lang, step, ctx) {
 
 // ---------------------------------------------------------------------- running
 
-function runCmd(cmd, cwd, env, toStderr, shown = cmd.join(" ")) {
+/**
+ * A ratchet's exit 1 is a count rise. Another exit code (2: no baseline, bad input) means nothing was compared: a loud
+ * warning, and a check that could not run (MISSING) where strict_missing is on. A timeout or a signal stays a failure.
+ */
+export function downgradeRatchet(row, strictMissing) {
+  if (row.status !== "fail" || !/: exit (?!1$)\d+$/.test(row.detail)) return row;
+  row.status = strictMissing ? "missing" : "warn";
+  row.detail +=
+    " (not a count rise: the baseline is created once with --init in a reviewed commit)";
+  return row;
+}
+
+export function runCmd(cmd, cwd, env, toStderr, shown = cmd.join(" "), limit = STEP_TIMEOUT_MS) {
   const t0 = Date.now();
   (toStderr ? console.error : console.log)(`$ ${shown}`);
   const r = spawnSync(cmd[0], cmd.slice(1), {
     cwd,
     env,
     stdio: ["ignore", toStderr ? 2 : 1, 2],
-    timeout: STEP_TIMEOUT_MS,
+    timeout: limit,
+    // A step that ignores SIGTERM must not outlast the limit.
+    killSignal: "SIGKILL",
   });
   const ms = Date.now() - t0;
   if (r.error)
@@ -1305,9 +1330,20 @@ export function classifyText(text, spec) {
   let state = null; // { block, opener, closer, depth, start } | { str, start, escapes } | { heredoc, dash, start }
   let tail = ""; // recent code characters, across lines, for the regex decision
   let uncertainFrom = null;
+  // Where each delimiter next occurs in the current line, so a deeply nested comment does not rescan the rest of it.
+  let found = new Map();
+  const next = (line, delimiter, from) => {
+    let at = found.get(delimiter);
+    if (at === undefined || (at !== -1 && at < from)) {
+      at = line.indexOf(delimiter, from);
+      found.set(delimiter, at);
+    }
+    return at;
+  };
   const templates = []; // open `${` interpolations: { depth of braces, line the template started on }
   for (let no = 0; no < lines.length; no++) {
     const line = lines[no];
+    found = new Map();
     if (isBlank(line)) {
       kinds.push("blank");
       continue;
@@ -1328,8 +1364,8 @@ export function classifyText(text, spec) {
       if (state?.block) {
         const { opener, closer, depth } = state;
         hasComment = true;
-        const j = line.indexOf(closer, i);
-        const k = spec.nested_block ? line.indexOf(opener, i) : -1;
+        const j = next(line, closer, i);
+        const k = spec.nested_block ? next(line, opener, i) : -1;
         if (k !== -1 && (j === -1 || k < j)) {
           state = { ...state, depth: depth + 1 };
           i = k + opener.length;
@@ -2276,6 +2312,12 @@ function mainRun(argv, cwd, env, cleanups) {
   const cfg = ratcheted.effective;
 
   const stepsWanted = o.only ? [...o.only] : [...MODES[mode], ...(o.mutation ? ["mutation"] : [])];
+  // test is planned before coverage whatever order --only names them in, since one can stand in for the other.
+  const coverageAt = stepsWanted.indexOf("coverage");
+  if (coverageAt !== -1 && coverageAt < stepsWanted.indexOf("test")) {
+    stepsWanted.splice(coverageAt, 1);
+    stepsWanted.splice(stepsWanted.indexOf("test") + 1, 0, "coverage");
+  }
   const langs = detectLanguages(cwd);
   const rows = [];
   const toStderr = o.json;
@@ -2452,13 +2494,7 @@ function mainRun(argv, cwd, env, cleanups) {
         row.status = "skip";
         row.detail = "no changed source file to mutate";
       }
-      // A ratchet's exit 1 is a count rise. Any other failure (exit 2: no baseline, bad input) means nothing was compared:
-      // a loud warning, and a check that could not run (MISSING) where strict_missing is on.
-      if (p.ratchet && row.status === "fail" && row.detail !== `${p.shell[0].key}: exit 1`) {
-        row.status = cfg.strict_missing ? "missing" : "warn";
-        row.detail +=
-          " (not a count rise: the baseline is created once with --init in a reviewed commit)";
-      }
+      if (p.ratchet) downgradeRatchet(row, cfg.strict_missing);
       if (baseline.unknown && row.status === "pass") {
         row.status = cfg.strict_missing ? "missing" : "warn";
         row.detail = baseline.unknown;

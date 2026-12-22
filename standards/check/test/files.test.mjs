@@ -44,7 +44,7 @@ test('lefthook.yml calls check.mjs for pre-commit (--fast) and pre-push (--full)
 
 test('lefthook.yml is accepted by lefthook 2.3.3 (skipped when it cannot be installed offline)', { timeout: 120000 }, (t) => {
   const dir = helpers.tempDir('lh-');
-  const inst = spawnSync('npm', ['install', '--no-audit', '--no-fund', '--ignore-scripts=false', 'lefthook@2.3.3'], { cwd: dir, encoding: 'utf8' });
+  const inst = spawnSync('npm', ['install', '--no-audit', '--no-fund', '--ignore-scripts=false', 'lefthook@2.3.3'], { cwd: dir, encoding: 'utf8', timeout: 90000, killSignal: 'SIGKILL' });
   const bin = join(dir, 'node_modules/.bin/lefthook');
   if (inst.status !== 0 || !existsSync(bin)) return t.skip('lefthook not installable here');
   const repo = helpers.tempDir('lh-repo-');
@@ -81,9 +81,9 @@ test('the seeded quality.json from the repository template validates (copy kept 
 
 test('the seed as it stands in the template branch validates (read from git; skipped when not reachable)', (t) => {
   const { real } = realSeed();
-  if (real === null) return t.skip('template branch not reachable from this checkout');
+  if (real === null) return unreachable(t, 'template seed');
   assert.deepEqual(check.validateQuality(JSON.parse(real)), []);
-  assert.deepEqual(JSON.parse(real), JSON.parse(realSeed().text), 'the fixture copy is stale: refresh it');
+  assert.deepEqual(JSON.parse(real), JSON.parse(readFileSync(join(HERE, 'test/fixtures/seed-quality.json'), 'utf8')), 'the fixture copy is stale: refresh it');
 });
 
 test('the real seed runs through check.mjs without an invalid-config error', () => {
