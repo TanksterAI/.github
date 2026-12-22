@@ -1,0 +1,105 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/TanksterAI/.github/blob/main/standards/check/quality.schema.json",
+  "title": "Tankster AI .github/quality.json",
+  "description": "Per-repository quality policy read by standards/check/check.mjs. It is read from the base commit too, and a pull request may not loosen it: floors only go up, nothing may be added to skip or advisory, strict_missing and lint_scope only tighten. The schema is the one place that states defaults.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["version"],
+  "properties": {
+    "$schema": {
+      "type": "string"
+    },
+    "version": {
+      "const": 1
+    },
+    "floors": {
+      "description": "Minimums, in percent. A floor can be raised, never lowered or removed.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "coverage_lines": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 100,
+          "description": "Line coverage floor, in percent. check.mjs enforces it itself only for Python (pytest --cov-fail-under). For every other language it is passed to the repository's coverage script as QUALITY_COVERAGE_LINES, the script must exit non-zero below it, and check.mjs reports 'floor set but not enforced for <language>'."
+        },
+        "mutation_score_min": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 100,
+          "description": "Mutation score floor, in percent. check.mjs enforces it for no language: it is passed to the repository's mutation script as QUALITY_MUTATION_SCORE_MIN and reported as 'floor set but not enforced for <language>'."
+        }
+      }
+    },
+    "advisory": {
+      "description": "Steps whose failure is reported as WARN, not FAIL. Entries cannot be added. A pull request that omits the key inherits the base commit's list. `lint:typed` follows `lint`. Where `coverage` runs the suite in place of `test` (TypeScript and Python in the default run), a failure of that run, including a coverage-floor miss, counts as the `test` step: it is advisory only if `test` is advisory, whatever `coverage` says.",
+      "type": "array",
+      "uniqueItems": true,
+      "items": {
+        "enum": [
+          "format",
+          "lint",
+          "typecheck",
+          "vet",
+          "imports",
+          "deadcode",
+          "ast",
+          "unsafe-allowlist",
+          "arch",
+          "knip",
+          "ratchet",
+          "test",
+          "coverage",
+          "deps",
+          "mutation"
+        ]
+      },
+      "default": ["mutation"]
+    },
+    "skip": {
+      "description": "Steps that are not run at all. Entries cannot be added.",
+      "type": "array",
+      "uniqueItems": true,
+      "items": {
+        "enum": [
+          "format",
+          "lint",
+          "typecheck",
+          "vet",
+          "imports",
+          "deadcode",
+          "ast",
+          "unsafe-allowlist",
+          "arch",
+          "knip",
+          "ratchet",
+          "test",
+          "coverage",
+          "deps",
+          "mutation"
+        ]
+      },
+      "default": []
+    },
+    "strict_missing": {
+      "description": "Treat a missing tool or script as a failure. Once true it cannot be turned off.",
+      "type": "boolean",
+      "default": false
+    },
+    "lint_scope": {
+      "description": "diff: format and lint only files changed against the base. all: the whole repository (today's behaviour). Once all it cannot go back to diff.",
+      "enum": ["diff", "all"],
+      "default": "all"
+    },
+    "lint_profile": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Name of the lint profile the repository adopted. Written by the repository template; check.mjs only validates it and does not read it."
+    },
+    "trunk": {
+      "type": "boolean",
+      "description": "Whether the repository follows the trunk-based rules. Written by the repository template; check.mjs only validates it, the pull request policy applies the rules."
+    }
+  }
+}

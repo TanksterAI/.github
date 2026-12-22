@@ -1,5 +1,6 @@
 # Proves the Rust tooling baseline in standards/rust on a fixture crate
-# (standards/rust/test/run.sh). REQUIRE_ALL=1 makes a tool that fails to
+# (standards/rust/test/run.sh, which also proves every lint rule on its
+# samples). REQUIRE_ALL=1 makes a tool that fails to
 # install a failure, so a green run means every pinned tool actually ran.
 name: standards-rust
 
@@ -43,6 +44,17 @@ jobs:
           for tool in $tools; do
             cargo "+$toolchain" install --locked "$tool"
           done
+
+      - name: Install the pinned ast-grep
+        run: |
+          v=$(python3 -I -c "import tomllib; print(tomllib.load(open('standards/rust/versions.toml','rb'))['cross-language']['ast-grep'])")
+          python3 -m pip install --quiet "ast-grep-cli==$v"
+          echo "AST_GREP=$(command -v ast-grep)" >> "$GITHUB_ENV"
+
+      - name: Run the lint-recipe and ratchet tests
+        run: |
+          python3 standards/lint/test/test_new_language.py -v
+          python3 standards/lint/test/test_ratchet.py -v
 
       - name: Run the baseline proofs
         env:

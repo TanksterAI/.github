@@ -23,3 +23,9 @@ cargo-deny = "0.22.3"
 
 [dev-dependencies]
 proptest = "1.12.0"
+
+# Not a cargo tool: the ast-grep rules run on any language, so it is installed
+# the same way in every repo (the PyPI package ast-grep-cli or the npm package
+# @ast-grep/cli, same version, scripts disabled for npm).
+[cross-language]
+ast-grep = "0.51.4"

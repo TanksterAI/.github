@@ -59,12 +59,26 @@ check("mutants.toml skips no call by name (the key matches any method so named)"
 check("mutants.toml bounds each mutant's test run", mutants.get("timeout_multiplier", 0) >= 1 and mutants.get("minimum_test_timeout", 0) > 0)
 
 lints = load("lints.fragment.toml")["workspace"]["lints"]
-check("lint fragment forbids unsafe_code", lints["rust"]["unsafe_code"] == "forbid")
-for lint in ["unwrap_used", "expect_used", "panic", "todo", "unimplemented", "dbg_macro"]:
+# deny, not forbid: forbid cannot be lifted for one site, and the allow-list file is the gate.
+check("lint fragment denies unsafe_code (the allow-list script names where it may live)", lints["rust"]["unsafe_code"] == "deny")
+for lint in [
+    "unwrap_used", "expect_used", "panic", "todo", "unimplemented", "dbg_macro", "unwrap_in_result",
+    "print_stdout", "print_stderr", "allow_attributes", "allow_attributes_without_reason",
+    "undocumented_unsafe_blocks", "multiple_unsafe_ops_per_block", "missing_safety_doc",
+    "let_underscore_must_use", "map_err_ignore", "too_many_arguments", "fn_params_excessive_bools",
+    "ignore_without_reason",
+]:
     check(f"lint fragment denies clippy::{lint}", lints["clippy"].get(lint) == "deny")
+for lint in ["excessive_nesting", "too_many_lines"]:
+    # Both are on by default once clippy.toml sets a threshold, so only "allow" keeps them out.
+    check(f"lint fragment allows clippy::{lint} (the ratchet measures it)", lints["clippy"].get(lint) == "allow")
+check("lint fragment does not deny clippy::cognitive_complexity (the ratchet measures it)", lints["clippy"].get("cognitive_complexity") != "deny")
 check("lint fragment enables pedantic below the specific lints", lints["clippy"]["pedantic"]["priority"] < 0)
 
 clippy = load("clippy.toml")
+for key in ["too-many-arguments-threshold", "max-fn-params-bools", "cognitive-complexity-threshold", "excessive-nesting-threshold", "too-many-lines-threshold"]:
+    check(f"clippy.toml sets {key}", key in clippy)
+check("clippy.toml bans every boolean parameter", clippy.get("max-fn-params-bools") == 0)
 check("clippy.toml allows unwrap/expect/panic in tests", all(clippy.get(k) is True for k in ["allow-unwrap-in-tests", "allow-expect-in-tests", "allow-panic-in-tests"]))
 
 nextest = load("nextest.toml")
@@ -95,6 +109,13 @@ check("commands.toml lint denies warnings", "-D warnings" in COMMANDS["lint"])
 check("commands.toml deps names the three checks (never a bare check)", COMMANDS["deps"].endswith("licenses bans sources"))
 check("commands.toml mutation-diff writes its diff outside the repository", "mktemp" in COMMANDS["mutation-diff"] and "mutants.diff >" not in COMMANDS["mutation-diff"].replace('"$d/mutants.diff"', ""))
 check("commands.toml mutation-diff covers uncommitted work (diffs the working tree)", '"$base" --' in COMMANDS["mutation-diff"] and "..HEAD" not in COMMANDS["mutation-diff"])
+check("commands.toml defines ast, unsafe-allowlist and ratchet", all(k in COMMANDS for k in ("ast", "unsafe-allowlist", "ratchet")))
+check("commands.toml ratchet counts warnings only (denied lints already fail the lint command)", "--level warning" in COMMANDS["ratchet"])
+check("commands.toml unsafe-allowlist reads the unsafe-code rule only", "unsafe-code" in COMMANDS["unsafe-allowlist"])
+for name in ("ast", "unsafe-allowlist"):
+    check(f"commands.toml {name} refuses ast-grep suppressions in Rust files", "-name '*.rs'" in COMMANDS[name] and "grep -HnaF ast-grep-ignore" in COMMANDS[name])
+check("deny.toml has a bans.deny list for repo boundaries", isinstance(deny["bans"].get("deny"), list))
+check("versions.toml pins ast-grep exactly", re.fullmatch(r"\d+\.\d+\.\d+", VERSIONS["cross-language"]["ast-grep"]) is not None)
 check("toolchain channel is an exact version", re.fullmatch(r"\d+\.\d+\.\d+", TOOLCHAIN["channel"]) is not None)
 check("toolchain has the components the commands need", {"rustfmt", "clippy", "llvm-tools-preview"} <= set(TOOLCHAIN["components"]))
 for tool, version in VERSIONS["tools"].items():
@@ -131,8 +152,8 @@ for tool, version in VERSIONS["tools"].items():
     version_like.add(version)
 
 # Cargo subcommands and flag names are config too: they belong in commands.toml.
-SUBCOMMAND = re.compile(r"\bcargo (?:fmt|clippy|nextest|test|llvm-cov|mutants|deny)\b")
-FLAG = re.compile(r"(?<![\w-])(?:--(?:in-diff|shard|test-tool|fail-under-lines|profile|no-shuffle|workspace|all-features|all-targets|lcov|doc)\b|-D ?warnings|-j ?\d)")
+SUBCOMMAND = re.compile(r"\bcargo (?:fmt|clippy|nextest|test|llvm-cov|mutants|deny)\b|\bast-grep scan\b")
+FLAG = re.compile(r"(?<![\w-])(?:--(?:filter|message-format|in-diff|shard|test-tool|fail-under-lines|profile|no-shuffle|workspace|all-features|all-targets|lcov|doc)\b|-D ?warnings|-j ?\d)")
 
 
 def readable(path):
@@ -152,7 +173,9 @@ def readable(path):
 
 
 TEXT_SUFFIXES = {".md", ".toml", ".rs", ".sh", ".py", ".txt", ".yml", ".yaml", ".json"}
-files = sorted(p for p in ROOT.rglob("*") if p.is_file() and "__pycache__" not in p.parts and p.suffix in TEXT_SUFFIXES)
+files = sorted(
+    p for p in ROOT.rglob("*") if p.is_file() and "__pycache__" not in p.parts and "lint-cases" not in p.parts and p.suffix in TEXT_SUFFIXES
+)
 check("there are text files to scan", len(files) >= 10)
 commands_normal = {name: re.sub(r"\s+", " ", cmd) for name, cmd in COMMANDS.items()}
 for path in files:
@@ -183,6 +206,23 @@ for path in files:
     if path.suffix == ".md":
         check(f"{rel} has no TOML code block (config is not kept in Markdown)", not re.search(r"```\s*toml", path.read_text()))
 
+# Rule names are config too: the lint table, clippy.toml keys and the ast-grep rule ids are
+# stated once, in their own files, and prose points to them. Only multi-word names are
+# scanned: a plain word such as "panic" is ordinary English.
+RULE_NAMES = set()
+for family in lints.values():
+    RULE_NAMES |= {name for name in family if "_" in name}
+RULE_NAMES |= {key for key in clippy if "-" in key}
+RULE_NAMES |= {p.stem for p in (ROOT.parent / "lint" / "ast-grep" / "rust" / "rules").glob("*.yml")}
+OWN_FILES = {"lints.fragment.toml", "clippy.toml"}
+for path in files:
+    rel = path.relative_to(ROOT)
+    if path.name in OWN_FILES or path.suffix in {".yml", ".yaml"} or "test" in rel.parts[:1]:
+        continue
+    text = readable(path)
+    named = sorted(n for n in RULE_NAMES if re.search(rf"(?<![\w-]){re.escape(n)}(?![\w-])|(?<![\w-]){re.escape(n.replace('_', '-'))}(?![\w-])", text))
+    check(f"{rel} names no lint or rule (they live in the lint table, clippy.toml and the ast-grep rules)", not named, ", ".join(named))
+
 example = (ROOT / "proptest_example.rs").read_text()
 check("proptest_example.rs uses the proptest! macro", "proptest!" in example)
 
@@ -190,10 +230,14 @@ check("proptest_example.rs uses the proptest! macro", "proptest!" in example)
 # standard identifiers these files name. No prefix or digit range stands in for
 # a standard, so a key that shares a standard's letters is still caught. The
 # licence identifiers come from deny.toml, where they are config.
-STANDARD_IDS = ["UTF-8", "SHA-256", "MPL-2.0", *deny["licenses"]["allow"]]
-allowed = re.compile(r"(?<![\w-])(?:" + "|".join(map(re.escape, sorted(STANDARD_IDS, key=len, reverse=True))) + r")(?![\w]|\.\d)")
+# The standards' own list is the `not` regex of the ast-grep rule, shared with Go.
+ticket_rule = (ROOT.parent / "lint" / "ast-grep" / "rust" / "rules" / "comment-ticket-id.yml").read_text()
+exact = re.search(r"not:\s*\n\s*regex:\s*'([^']+)'", ticket_rule)
+check("comment-ticket-id rule carries its exact-shape allowlist", exact is not None)
+licences = "|".join(map(re.escape, sorted(deny["licenses"]["allow"], key=len, reverse=True)))
+allowed = re.compile(r"(?<![\w-])(?:" + licences + r")(?![\w]|\.\d)" + (f"|{exact.group(1)}" if exact else ""))
 TICKET = re.compile(r"\b[A-Z][0-9A-Z]{1,9}" + "-" + r"[A-Z]?\d+\b")
-for path in files:
+for path in files:  # the samples, which plant ids on purpose, are not in this list
     found_ids = TICKET.findall(allowed.sub(" ", path.read_text()))
     check(f"{path.relative_to(ROOT)} has no ticket IDs", not found_ids, ", ".join(found_ids))
 

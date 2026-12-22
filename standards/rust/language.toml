@@ -1,0 +1,20 @@
+# How Rust satisfies each step of ../lint/new-language.toml. Paths are relative
+# to this directory; "repo:" paths are relative to the repository root.
+
+formatter = ["rustfmt.toml"]
+linter = ["lints.fragment.toml", "clippy.toml", "test/lint_rules.py"]
+typecheck = ["commands.toml"]
+tests = ["commands.toml", "nextest.toml"]
+property-tests = ["proptest_example.rs", "versions.toml"]
+mutation = ["mutants.toml"]
+import-rules = ["deny.toml"]
+complexity-ratchet = ["clippy.toml", "repo:standards/lint/ratchet.py"]
+commands-file = ["commands.toml"]
+versions-file = ["versions.toml"]
+ast-grep-rules = ["repo:standards/lint/ast-grep/rust/sgconfig.yml"]
+samples = ["test/lint-cases/clippy", "test/lint-cases/clippy-ratchet", "test/lint-cases/ast-grep"]
+stated-once = ["test/static_checks.py"]
+readme = ["README.md"]
+template-stub = { na = "lands with the new-repo template change" }
+sync-manifest = { na = "lands with the sync change" }
+check-script = { na = "lands with the check change" }

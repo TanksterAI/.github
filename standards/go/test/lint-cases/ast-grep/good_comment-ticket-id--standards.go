@@ -13,4 +13,5 @@ package c
 // The timestamp format follows ISO-27001 and the layout follows PEP-8.
 // Keys shorter than RSA-512 are refused, and DSA-2048 keys are still read.
 // Output is escaped so that CWE-79 cannot be injected.
+// Tags follow BCP-47, and RUSTSEC-2024-0001 does not apply here.
 func F() {}

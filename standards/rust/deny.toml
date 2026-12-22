@@ -39,6 +39,10 @@ multiple-versions = "warn"
 wildcards = "deny"
 allow-wildcard-paths = true
 highlight = "all"
+# Crate boundaries: a crate that only some crates may depend on is named here
+# with the crates allowed to use it, as { crate = "NAME", wrappers = ["USER"] }.
+# Repo-specific: the baseline cannot know your crates.
+deny = []
 
 [sources]
 unknown-registry = "deny"
