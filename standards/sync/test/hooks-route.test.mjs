@@ -26,6 +26,13 @@ test("python: the dev group brings lefthook at the same version", () => {
   assert.ok(JSON.parse(group).includes("lefthook"), group);
 });
 
+test("python: a repository made from the template gets every tool of the gate, lefthook among them", () => {
+  const dev = JSON.parse(/^dev = (\[[^\]]*\])$/m.exec(std("template/lang/python/pyproject.toml"))[1]);
+  const group = JSON.parse(/^\[dev-group\]\ntools = (\[[^\]]*\])/m.exec(std("python/versions.toml"))[1]);
+  for (const tool of group) assert.ok(dev.some((d) => d.split("==")[0] === tool), tool);
+  assert.ok(dev.includes(`ast-grep-cli==${quoted("python/versions.toml", "ast-grep-cli")}`), dev.join(", "));
+});
+
 test("rust: the versions file pins the same lefthook and the README says how to install it", () => {
   assert.equal(quoted("rust/versions.toml", "lefthook"), pinned);
   assert.match(std("rust/README.md"), /npm install --global[^\n]*lefthook/);
