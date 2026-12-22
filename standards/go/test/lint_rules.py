@@ -554,6 +554,27 @@ class AstCommand(unittest.TestCase):
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
         self.assertIn("./src/linked_test.go: a link to code the scan does not read", result.stderr)
 
+    def test_only_an_untracked_link_ignored_as_a_directory_is_left_alone(self) -> None:
+        clean = "// Package a is clean.\npackage a\n"
+        for number, (link, ignore) in enumerate((("vendor", "/vendor/\n"), ("src/node_modules", "node_modules/\n"))):
+            with self.subTest(link):
+                d = self.plant(f"dirlink-{number}/repo", "src/a.go", clean)
+                (d.parent / "elsewhere").mkdir()
+                (d / ".gitignore").write_text(ignore, encoding="utf-8")
+                self.commit_all(d)
+                (d / link).symlink_to(d.parent / "elsewhere")
+                result = self.ast(d)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                (d / "linked").symlink_to(d.parent / "elsewhere")
+                result = self.ast(d)
+                self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                self.assertIn("./linked: a link to code the scan does not read", result.stderr)
+                (d / "linked").unlink()
+                run(["git", "add", "-f", "--", link], d)
+                result = self.ast(d)
+                self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                self.assertIn(f"./{link}: a link to code the scan does not read", result.stderr)
+
     def test_a_link_to_code_the_scan_reads_passes(self) -> None:
         d = self.plant("inside", "real/a.go", "// Package a is clean.\npackage a\n")
         (d / "linked").symlink_to("real")

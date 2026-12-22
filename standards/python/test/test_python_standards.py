@@ -2545,6 +2545,72 @@ class CommandsContract(unittest.TestCase):
             r = self.shipped_ast(tmp, {".venv/a.py": "v = 1\n"}, {"linked.py": ".venv/a.py"})
             self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
 
+    def test_ast_command_leaves_alone_an_untracked_link_ignored_as_a_directory(self) -> None:
+        """A pattern ending in a slash does not match a link: worktrees link these in."""
+        need_uv(self)
+        cmd = self.commands()["ast"].replace("{bin}", "")
+        env = {"PATH": f"{FIX.root / '.venv' / 'bin'}{os.pathsep}{os.environ['PATH']}"}
+        cases = {
+            "anchored": ("target", "/target/\n"),
+            "any depth": ("node_modules", "node_modules/\n"),
+            "nested": ("sub/node_modules", "node_modules/\n"),
+            "odd name": ("sub/a b[1]*", "a*/\n"),
+        }
+        for how, (link, ignore) in cases.items():
+            with self.subTest(how), tempfile.TemporaryDirectory() as tmp:
+                outside = Path(tmp, "elsewhere")
+                outside.mkdir()
+                (outside / "a.py").write_text("v = 1  # ast-grep-" + "ignore\n", encoding="utf-8")
+                r = self.shipped_ast(tmp, {"src/a.py": "v = 1\n", "sub/b.py": "v = 1\n"}, {}, ignore=ignore)
+                self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+                d = Path(tmp, "repo")
+                (d / link).symlink_to(outside)
+                r = run(["bash", "-c", cmd], d, env)
+                self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+                # The same link, committed, is part of the change.
+                self.assertEqual(run(["git", "add", "-f", "--", f":(literal){link}"], d).returncode, 0)
+                r = run(["bash", "-c", cmd], d, env)
+                self.assertNotEqual(r.returncode, 0, r.stdout + r.stderr)
+                self.assertIn(f"./{link}: a link to code the scan does not read", r.stderr)
+
+    def test_ast_command_still_refuses_other_untracked_links(self) -> None:
+        need_uv(self)
+        cmd = self.commands()["ast"].replace("{bin}", "")
+        env = {"PATH": f"{FIX.root / '.venv' / 'bin'}{os.pathsep}{os.environ['PATH']}"}
+        cases = {
+            "not ignored": ("linked", "/target/\n", "a.py"),
+            "ignored somewhere else": ("sub/target", "/target/\n", "a.py"),
+            "re-included": ("keep_modules", "*_modules/\n!keep_modules/\n", "a.py"),
+            "a source file, not a directory": ("src/made.py", "made.py/\n", None),
+        }
+        for how, (link, ignore, inside) in cases.items():
+            with self.subTest(how), tempfile.TemporaryDirectory() as tmp:
+                outside = Path(tmp, "elsewhere")
+                if inside:
+                    outside.mkdir()
+                (outside / inside if inside else outside).write_text("v = 1\n", encoding="utf-8")
+                r = self.shipped_ast(tmp, {"src/a.py": "v = 1\n", "sub/b.py": "v = 1\n"}, {}, ignore=ignore)
+                self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+                d = Path(tmp, "repo")
+                (d / link).symlink_to(outside)
+                r = run(["bash", "-c", cmd], d, env)
+                self.assertNotEqual(r.returncode, 0, r.stdout + r.stderr)
+                self.assertIn(f"./{link}: a link to code the scan does not read", r.stderr)
+
+    def test_ast_command_refuses_a_link_where_tracked_code_was(self) -> None:
+        need_uv(self)
+        cmd = self.commands()["ast"].replace("{bin}", "")
+        env = {"PATH": f"{FIX.root / '.venv' / 'bin'}{os.pathsep}{os.environ['PATH']}"}
+        with tempfile.TemporaryDirectory() as tmp:
+            r = self.shipped_ast(tmp, {"made/a.py": "v = 1\n"}, {}, ignore="made/\n")
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            d = Path(tmp, "repo")
+            (d / "made").rename(Path(tmp, "elsewhere"))
+            (d / "made").symlink_to(Path(tmp, "elsewhere"))
+            r = run(["bash", "-c", cmd], d, env)
+            self.assertNotEqual(r.returncode, 0, r.stdout + r.stderr)
+            self.assertIn("./made: a link to code the scan does not read", r.stderr)
+
     def test_ast_command_refuses_a_link_into_any_git_directory(self) -> None:
         need_uv(self)
         links = {"a file": ("linked.py", "sub/.git/hooks/a.py"), "a directory": ("linked", "sub/.git/hooks")}

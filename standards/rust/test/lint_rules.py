@@ -651,6 +651,24 @@ class ShippedCommands(unittest.TestCase):
                     run(["git", "add", "-A"], d)
                     self.refused_link(d, message)
 
+    def test_only_an_untracked_link_ignored_as_a_directory_is_left_alone(self) -> None:
+        for number, (link, ignore) in enumerate((("target", "/target/\n"), ("src/node_modules", "node_modules/\n"))):
+            with self.subTest(link):
+                d = self.plant(f"dirlink-{number}", "src/b.rs", "pub fn f() {}\n")
+                (d.parent / "elsewhere").mkdir()
+                (d / ".gitignore").write_text(ignore, encoding="utf-8")
+                self.commit_all(d)
+                (d / link).symlink_to(d.parent / "elsewhere")
+                for name in self.GATES:
+                    with self.subTest(command=name):
+                        result = self.shipped(name, d)
+                        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                (d / "linked").symlink_to(d.parent / "elsewhere")
+                self.refused_link(d, "./linked: a link to code the scan does not read")
+                (d / "linked").unlink()
+                run(["git", "add", "-f", "--", link], d)
+                self.refused_link(d, f"./{link}: a link to code the scan does not read")
+
     def test_a_link_to_code_the_scan_reads_is_not_followed_and_passes(self) -> None:
         d = self.plant("inside", "real/b.rs", "pub fn f() {}\n")
         (d / "linked").symlink_to("real")

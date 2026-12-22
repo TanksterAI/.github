@@ -58,7 +58,9 @@ here.
 and ignored files. It leaves
 out only what git both ignores and does
 not track. No link is followed: a linked directory or `.go` file must resolve
-to code that is read at its own path, or the command fails.
+to code that is read at its own path, or the command fails. The exception is an
+untracked link to a directory that the ignore rules would leave out if it were a
+directory (`vendor/`), as a shared or worktree setup makes.
 
 ### Not lintable
 
