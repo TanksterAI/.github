@@ -13,9 +13,10 @@ organisation's standards is caught before it is written, not at the pull request
    you open the pull request. `node standards/check/check.mjs --size-alarm` shows where you stand.
 3. **Run `node standards/check/check.mjs --fast` before every commit.**
 4. Tests come with the change. New behaviour needs a test that fails without it.
-5. Do not edit workflow files, `.github/standards.lock` or the files it tracks by
-   hand; the standards sync owns them. Change the standard in the organisation's
-   shared repository instead.
+5. Do not edit `.github/standards.lock` or the files it tracks by hand; the
+   standards sync owns them. Change the standard in the organisation's shared
+   repository instead. The sync never writes workflow files: change a workflow
+   through a pull request that the repository's owner reviews.
 6. No secrets in the repository, ever.
 
 If `standards/check/check.mjs` is not in this repository, fetch it from the

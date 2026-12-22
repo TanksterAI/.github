@@ -122,7 +122,7 @@ before the region and leaves the region alone.
 Line endings are not part of a block's version: a whole-file CRLF/LF conversion, or a lone CR at the end of a block line, is not counted as an edit.
 
 An entry may name an `opt_in` check for a step the block cannot do for the repo. The Rust entry's check reads the
-workspace members (and the root package) and warns, as the finding `lints-not-opted-in`, for each one that does not
+workspace members (the root package, the listed ones and their path dependencies) and warns, as the finding `lints-not-opted-in`, for each one that does not
 set the workspace lints on in its own manifest, because the lints reach a crate only when it does; a member pattern it
 cannot expand is said as `lints-opt-in-unchecked`. The run that first appends the block also prints a note. Findings
 and notes are in the report (`findings`, `notes`) and never change the exit code.
@@ -145,8 +145,8 @@ starts from, so there is one copy of every standard.
 | `diverged` | tracked, and both the repo and the standard have moved on since the lock was written |
 | `append-pending` | an `append-if-absent` file has no block yet and nothing conflicting: `--write` appends |
 | `append-outdated` | the block is intact but the standard's version has moved on: `--write` replaces what is between the markers |
-| `orphaned` | a managed file left over from another profile: kept, reported, never deleted, not drift |
-| `blocked` | a managed file the lock does not track is already there and differs (the repo's own), the repo has another config for the same tool, `.claude/settings.json` exists and is not exactly the approved hooks-only content (other keys, or different hooks), or an `append-if-absent` file conflicts, would repeat a table, has an edited or damaged block, or is missing without `create`; never overwritten, listed for a human with the reason |
+| `orphaned` | a managed file left over from another profile: kept, reported, never deleted, not drift; the lock remembers what was shipped (`left_behind`), so going back to that profile updates an untouched copy |
+| `blocked` | a managed file the lock does not track is already there and differs (the repo's own), the repo has another config for the same tool, `.claude/settings.json` exists and is not exactly the approved hooks-only content (other keys, or different hooks) or the check script its hooks run is not going to be the standard's, or an `append-if-absent` file conflicts, would repeat a table, has an edited or damaged block, or is missing without `create`; never overwritten, listed for a human with the reason |
 | `orphan` | the lock lists a file the standard no longer manages; dropped from the lock, the file is kept |
 
 `--write` overwrites `missing`, `outdated`, `locally-edited` and `diverged` files, and names each one,
@@ -168,7 +168,14 @@ To accept the standard for a file of the repo's own, delete the file and run the
   `hooks`; only `SessionStart` (preflight) and `Stop` (size alarm) with their one fixed command each. Any `permissions`,
   `allow`, `deny`, `env`, `model` or other key, or a different command, makes the run fail before anything is written.
   A repo's own settings file that differs from it in any way, other keys or other hooks, is `blocked`, not replaced.
-- The lock is written last, so it always describes the last run that finished, and the next run finishes an interrupted one.
+- **The hooks are not installed beside another script.** While `standards/check/check.mjs` is `blocked`, or kept different
+  by `--keep-local`, `.claude/settings.json` is `blocked` too and is written after the script on every other run. Hooks
+  that are already there are reported the same way; the sync never removes them.
+- **What a write was decided on is read again before it.** A managed file or seed that changed or appeared since the
+  plan is left as it is, a lock another run wrote is not replaced, and a refused file is listed as blocked (exit 3).
+- The lock is written last, so it always describes the last run that finished. The next run from the same standards
+  finishes an interrupted one. If the standards moved on in between, a file that a first adoption wrote before stopping
+  is not in the lock and no longer matches, so it is `blocked` like any file of the repo's own: delete it and run again.
 - Writes are atomic (temp file, then rename), a new file is 0644 and an existing file keeps its permission bits. No
   entry ships an executable bit: the hooks and CI run the scripts through `node` and `python3`.
 
@@ -230,7 +237,7 @@ repo-settings reconcile work) can start the same run for one new repo.
 ## Tests
 
 ```sh
-node --test standards/sync/test/
+node --test standards/sync/test/*.test.mjs
 ```
 
 Fixture repositories are built in temp directories, removed when each test ends or the run is interrupted.

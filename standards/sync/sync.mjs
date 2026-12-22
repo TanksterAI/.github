@@ -28,7 +28,7 @@ import { createHash } from "node:crypto";
 import {
   chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, writeFileSync, unlinkSync,
 } from "node:fs";
-import { basename, dirname, join, resolve, sep } from "node:path";
+import { basename, dirname, join, posix, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 
 export const LOCK_PATH = ".github/standards.lock";
@@ -96,6 +96,8 @@ export const ALLOWED_PATHS = Object.freeze([
 ]);
 
 const SETTINGS_PATH = ".claude/settings.json";
+// The script both hooks run. The hooks are only as approved as this file is the standard's.
+const CHECK_PATH = "standards/check/check.mjs";
 const GUARD = "[ -f standards/check/check.mjs ] && node standards/check/check.mjs";
 // The only hooks the standards may install: event -> the one command allowed for it.
 export const SETTINGS_HOOKS = Object.freeze({
@@ -909,6 +911,7 @@ function expandMembers(root, pattern) {
   for (const seg of pattern.split("/")) {
     if (seg === "*") {
       dirs = dirs.flatMap((d) => {
+        if (d && throughSymlink(root, d)) return [];
         const st = lstatOrNull(join(root, d));
         if (!st?.isDirectory()) return [];
         return readdirSync(join(root, d), { withFileTypes: true }).filter((x) => x.isDirectory()).map((x) => (d ? `${d}/${x.name}` : x.name)).sort();
@@ -917,6 +920,33 @@ function expandMembers(root, pattern) {
     else dirs = dirs.map((d) => (d ? `${d}/${seg}` : seg));
   }
   return dirs;
+}
+
+/** Whether any part of `rel` below the root is a symlink. It stops at the first, so no lstat goes through a link. */
+const throughSymlink = (root, rel) => rel.split("/").some((_, i, parts) => lstatOrNull(join(root, ...parts.slice(0, i + 1)))?.isSymbolicLink() === true);
+
+const DEPENDENCY_KEY = /^(?:target\u0000[^\u0000]+\u0000)?(?:dev-|build-)?dependencies\u0000([^\u0000]+)\u0000(path|workspace)$/;
+
+/**
+ * The directories below the root that a member's path dependencies name, its own and the workspace ones it
+ * takes up. Cargo makes each of them a member without its being listed.
+ */
+function pathDependencies(dir, scan, rootScan) {
+  return scan.keys.flatMap(({ key }) => {
+    const m = DEPENDENCY_KEY.exec(key);
+    if (!m) return [];
+    const value = scan.values.get(key);
+    let from = dir;
+    let path = value;
+    if (m[2] === "workspace") {
+      if (value?.kind !== "bare" || value.raw !== "true") return [];
+      from = ".";
+      path = rootScan.values.get(["workspace", "dependencies", m[1], "path"].join(NUL));
+    }
+    if (path?.kind !== "string" || posix.isAbsolute(path.text)) return [];
+    const to = posix.join(from, path.text).replace(/\/$/, "");
+    return to === ".." || to.startsWith("../") ? [] : [to];
+  });
 }
 
 const hasWorkspace = (scan) => [...scan.paths].some((p) => p === "workspace" || p.startsWith("workspace."));
@@ -959,15 +989,25 @@ function optInFindings(targetRoot, e) {
     return dirs ?? [];
   });
   const excluded = new Set(expand(list("exclude")));
-  const members = [...new Set([...(hasPackage ? ["."] : []), ...expand(list("members"))])].filter((m) => !excluded.has(m)).sort();
-  const missing = members.filter((m) => {
-    const file = join(targetRoot, m === "." ? "" : m, "Cargo.toml");
-    const fst = lstatOrNull(file);
-    if (m !== "." && !fst?.isFile()) return false;
-    if (m !== ".") {
-      for (const seg of m.split("/")) if (lstatOrNull(join(targetRoot, seg))?.isSymbolicLink()) return false;
+  const members = new Set([...(hasPackage ? ["."] : []), ...expand(list("members"))].filter((m) => !excluded.has(m)));
+  // A member's manifest, or null when there is none or it could only be reached through a symlink.
+  const manifestOf = (m) => {
+    const rel = m === "." ? "Cargo.toml" : `${m}/Cargo.toml`;
+    if (m !== "." && throughSymlink(targetRoot, rel)) return null;
+    const file = join(targetRoot, rel);
+    return lstatOrNull(file)?.isFile() === true ? file : null;
+  };
+  // A set visits what is added while it is walked, so a dependency's own path dependencies are followed too.
+  for (const m of members) {
+    const file = manifestOf(m);
+    if (!file) continue;
+    for (const d of pathDependencies(m, scanToml(readFileSync(file, "utf8")), scan)) {
+      if (![...excluded].some((x) => d === x || d.startsWith(`${x}/`))) members.add(d);
     }
-    return fst?.isFile() === true && !optedIn(file);
+  }
+  const missing = [...members].sort().filter((m) => {
+    const file = manifestOf(m);
+    return file !== null && !optedIn(file);
   });
   const findings = [];
   if (missing.length) {
@@ -1003,7 +1043,9 @@ function assertNoSymlinks(targetRoot, rel) {
 
 function parseLock(targetRoot) {
   const p = join(targetRoot, LOCK_PATH);
-  if (!existsSync(p)) return { exists: false, text: null, files: {}, profiles: {} };
+  // Before anything is opened: a link would have the run read a file outside the checkout.
+  assertNoSymlinks(targetRoot, LOCK_PATH);
+  if (!existsSync(p)) return { exists: false, text: null, files: {}, leftBehind: {}, profiles: {} };
   const text = readFileSync(p, "utf8");
   let doc;
   try {
@@ -1012,7 +1054,8 @@ function parseLock(targetRoot) {
     throw new UsageError(`${LOCK_PATH} is not valid JSON; fix or delete it by hand`);
   }
   if (!isObj(doc) || doc.lock_version !== 1 || !isObj(doc.files)) throw new UsageError(`${LOCK_PATH}: unsupported format`);
-  for (const [path, hash] of Object.entries(doc.files)) {
+  if (doc.left_behind !== undefined && !isObj(doc.left_behind)) throw new UsageError(`${LOCK_PATH}: unsupported format`);
+  for (const [path, hash] of [...Object.entries(doc.files), ...Object.entries(doc.left_behind ?? {})]) {
     if (path === LOCK_PATH) throw new UsageError(`${LOCK_PATH}: lists itself`);
     assertAllowedPath(path);
     if (typeof hash !== "string" || !/^[0-9a-f]{64}$/.test(hash)) throw new UsageError(`${LOCK_PATH}: bad hash for ${path}`);
@@ -1020,7 +1063,7 @@ function parseLock(targetRoot) {
   if (doc.profiles !== undefined && !(isObj(doc.profiles) && Object.values(doc.profiles).every((v) => typeof v === "string"))) {
     throw new UsageError(`${LOCK_PATH}: profiles must map a language to a profile name`);
   }
-  return { exists: true, text, files: doc.files, profiles: doc.profiles ?? {} };
+  return { exists: true, text, files: doc.files, leftBehind: doc.left_behind ?? {}, profiles: doc.profiles ?? {} };
 }
 
 // An existing settings file is only ever replaced when it already is the approved hooks-only
@@ -1084,7 +1127,8 @@ export function plan({ standardsDir, targetDir, langs, keepLocal = false, profil
     const abs = join(targetRoot, e.path);
     const cur = existsSync(abs) ? readFileSync(abs) : null;
     const C = cur ? sha256(cur) : null;
-    const L = lock.files[e.path] ?? null;
+    // A file left behind by a profile change is ours again only while it is byte for byte what was shipped.
+    const L = lock.files[e.path] ?? (C !== null && lock.leftBehind[e.path] === C ? C : null);
     let state;
     let detail;
     let data;
@@ -1103,7 +1147,17 @@ export function plan({ standardsDir, targetDir, langs, keepLocal = false, profil
     } else if (L === C) state = "outdated";
     else if (L === v.hash) state = "locally-edited";
     else state = "diverged";
-    files.push({ path: e.path, mode: e.mode, state, detail, source: v.source, hash: v.hash, entry: e, content: v.content, data });
+    files.push({ path: e.path, mode: e.mode, state, detail, source: v.source, hash: v.hash, seen: C, entry: e, content: v.content, data });
+  }
+  // The hooks run the check script, so they are not installed while that script is, and stays, another one.
+  const script = files.find((f) => f.path === CHECK_PATH);
+  const hooks = files.find((f) => f.path === SETTINGS_PATH);
+  if (script && hooks && hooks.state !== "blocked" && (script.state === "blocked" || (keepLocal && (script.state === "locally-edited" || script.state === "diverged")))) {
+    hooks.detail = hooks.state === "missing"
+      ? `not installed: its hooks run ${CHECK_PATH}, which is ${script.state} here and stays as it is, so they would run another script; settle that file first`
+      : `its hooks are already in place and run ${CHECK_PATH}, which is ${script.state} here, so they run another script than the standard's; the sync never removes them: check that script, or remove this file by hand`;
+    hooks.state = "blocked";
+    hooks.held = true;
   }
   // A managed file that only other profiles of the language get: if this repo has one (it was shipped, or the lock
   // says it was), it is reported as orphaned and left where it is. The sync never deletes.
@@ -1113,7 +1167,8 @@ export function plan({ standardsDir, targetDir, langs, keepLocal = false, profil
     assertNoSymlinks(targetRoot, e.path);
     const abs = join(targetRoot, e.path);
     if (!existsSync(abs)) continue;
-    const ours = lock.files[e.path] !== undefined || [...e.variants.values()].some((v) => v.hash === sha256(readFileSync(abs)));
+    const now = sha256(readFileSync(abs));
+    const ours = lock.files[e.path] !== undefined || lock.leftBehind[e.path] === now || [...e.variants.values()].some((v) => v.hash === now);
     if (!ours) continue;
     orphaned.add(e.path);
     files.push({
@@ -1130,20 +1185,27 @@ export function plan({ standardsDir, targetDir, langs, keepLocal = false, profil
 
   const skipped = (f) => f.state === "blocked" || (keepLocal && (f.state === "locally-edited" || f.state === "diverged"));
   const lockFiles = {};
+  // Files left over from another profile are no longer tracked, but what was shipped there is remembered, so that
+  // going back to the profile still knows an untouched copy after the standard has moved on.
+  const leftBehind = {};
   for (const f of files) {
+    const shipped = lock.files[f.path] ?? lock.leftBehind[f.path];
+    if (f.state === "orphaned" && shipped) leftBehind[f.path] = shipped;
     if (f.mode !== "managed" || f.state === "orphan" || f.state === "orphaned") continue;
-    if (f.state === "blocked") continue;
+    // Hooks held back for their script were ours before and stay tracked; any other blocked file is not.
+    if (f.state === "blocked" && !f.held) continue;
     if (skipped(f)) {
       if (lock.files[f.path]) lockFiles[f.path] = lock.files[f.path];
       continue;
     }
     lockFiles[f.path] = f.hash;
   }
-  const sorted = Object.fromEntries(Object.entries(lockFiles).sort(([a], [b]) => (a < b ? -1 : 1)));
+  const byPath = (o) => Object.fromEntries(Object.entries(o).sort(([a], [b]) => (a < b ? -1 : 1)));
   const lockText =
     JSON.stringify({
       lock_version: 1, standards_version: manifest.standards_version, languages: order,
-      ...(Object.keys(profiles).length ? { profiles } : {}), files: sorted,
+      ...(Object.keys(profiles).length ? { profiles } : {}), files: byPath(lockFiles),
+      ...(Object.keys(leftBehind).length ? { left_behind: byPath(leftBehind) } : {}),
     }, null, 2) + "\n";
   assertNoSymlinks(targetRoot, LOCK_PATH);
   files.push({
@@ -1154,7 +1216,7 @@ export function plan({ standardsDir, targetDir, langs, keepLocal = false, profil
   const drifted = files.filter((f) => !["ok", "seed-present", "seed-equivalent", "orphaned"].includes(f.state)).map((f) => f.path);
   // Languages below the root with none at it: nothing about them was compared, so the repository is not clean.
   const unchecked = order.length === 0 && Object.keys(below).length > 0;
-  return { targetRoot, standardsVersion: manifest.standards_version, languages: order, below, unchecked, profiles, files, drifted, drift: drifted.length > 0, skipped };
+  return { targetRoot, standardsVersion: manifest.standards_version, languages: order, below, unchecked, profiles, files, drifted, drift: drifted.length > 0, skipped, lock };
 }
 
 // A new file is 0644. A file that exists keeps the permission bits it has (the exec bit of a script, a
@@ -1174,26 +1236,67 @@ function atomicWrite(abs, data) {
   }
 }
 
-/** Writes the plan. The lock goes last: until it is written, it describes the last run that finished. */
+const bytesNow = (root, rel) => {
+  assertNoSymlinks(root, rel);
+  const abs = join(root, rel);
+  return existsSync(abs) ? readFileSync(abs) : null;
+};
+const hashNow = (root, rel) => {
+  const cur = bytesNow(root, rel);
+  return cur ? sha256(cur) : null;
+};
+
+/** The planned lock, with each file this run refused back to what the lock said before (or left out). */
+function lockAfter(p, planned) {
+  const doc = JSON.parse(planned);
+  for (const path of p.refused) {
+    if (!(path in doc.files)) continue;
+    if (p.lock.files[path]) doc.files[path] = p.lock.files[path];
+    else delete doc.files[path];
+    if (p.lock.leftBehind[path]) doc.left_behind = { ...doc.left_behind, [path]: p.lock.leftBehind[path] };
+  }
+  return `${JSON.stringify(doc, null, 2)}\n`;
+}
+
+/**
+ * Writes the plan. What a write was decided on is read again first: a file that changed since is left as it is
+ * and listed in `p.refused`. The hooks go after the script they run, and the lock goes last: until it is
+ * written, it describes the last run that finished.
+ */
 export function apply(p) {
   const changed = [];
-  for (const f of [...p.files.filter((x) => x.path !== LOCK_PATH), ...p.files.filter((x) => x.path === LOCK_PATH)]) {
+  p.refused = [];
+  const refuse = (f) => {
+    p.refused.push(f.path);
+    f.detail = "not written: it, or what it depends on, changed after it was read; run the sync again";
+  };
+  const order = (f) => (f.path === LOCK_PATH ? 2 : f.path === SETTINGS_PATH ? 1 : 0);
+  const script = p.files.find((f) => f.path === CHECK_PATH);
+  for (const f of [...p.files].sort((a, b) => order(a) - order(b))) {
     let data = null;
     if (f.path === LOCK_PATH) {
-      if (f.state !== "ok") data = f.lockText;
+      const text = bytesNow(p.targetRoot, f.path)?.toString("utf8") ?? null;
+      const next = lockAfter(p, f.lockText);
+      // Another run has written the lock since: this run's older view must not replace it.
+      if (text !== p.lock.text && text !== next) refuse(f);
+      else if (text !== next) data = next;
     } else if (f.mode === "seed") {
-      if (f.state === "seed-missing") data = f.content;
+      // A seed is written once: whatever has appeared there, or does the same job, is the repository's.
+      if (f.state === "seed-missing" && hashNow(p.targetRoot, f.path) === null && !equivalentsOf(f.entry, p.targetRoot).length) data = f.content;
     } else if (f.mode === "append-if-absent") {
       // Decided again on the bytes now on disk: only an untouched, unblocked file is appended to.
-      assertNoSymlinks(p.targetRoot, f.path);
-      const abs = join(p.targetRoot, f.path);
-      const cur = existsSync(abs) ? readFileSync(abs) : null;
       if (f.state === "append-pending" || f.state === "append-outdated") {
-        const now = appendState(f.entry, f.content, cur, p.targetRoot);
+        const now = appendState(f.entry, f.content, bytesNow(p.targetRoot, f.path), p.targetRoot);
         if (now.state === f.state) data = now.data;
+        else if (now.state !== "ok") refuse(f);
       }
     } else if (["missing", "outdated", "locally-edited", "diverged"].includes(f.state) && !p.skipped(f)) {
-      data = f.content;
+      const cur = hashNow(p.targetRoot, f.path);
+      if (cur === f.hash) continue;
+      const shadowed = cur === null && equivalentsOf(f.entry, p.targetRoot).length > 0;
+      const otherScript = f.path === SETTINGS_PATH && script && hashNow(p.targetRoot, CHECK_PATH) !== script.hash;
+      if (cur !== f.seen || shadowed || otherScript) refuse(f);
+      else data = f.content;
     }
     if (data === null) continue;
     assertAllowedPath(f.path);
@@ -1206,12 +1309,9 @@ export function apply(p) {
 
 const OPT_IN_NOTE = "the workspace lints apply only to members that opt in: add [lints] workspace = true to each member's Cargo.toml";
 
-/**
- * The files left for a person: the blocked ones and, after a write (`changed` is what it wrote), a planned append
- * that was refused because the file changed since the plan was made.
- */
+/** The files left for a person: the blocked ones and, after a write (`changed` is what it wrote), the refused ones. */
 export function blockedOf(p, changed = null) {
-  return p.files.filter((f) => f.state === "blocked" || (changed !== null && f.state.startsWith("append-") && !changed.includes(f.path))).map((f) => f.path);
+  return p.files.filter((f) => f.state === "blocked" || (changed !== null && p.refused?.includes(f.path))).map((f) => f.path);
 }
 
 /** Warnings about what a repo must still do after a block is in (never drift, never an exit code). Read-only. */

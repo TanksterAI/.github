@@ -27,6 +27,8 @@ jobs:
     with:
       timeout-minutes: 20
       build: ""
+      # The lint script's ratchet step runs python3, which the light runner does not have.
+      light: false
 
   security:
     uses: TanksterAI/.github/.github/workflows/security.yml@v1

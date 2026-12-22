@@ -277,7 +277,8 @@ export function headsTree() {
     }
     put(copy, source, content);
   }
-  return { dir: copy, from: reachable ? "heads" : "fixtures", missing, pending };
+  // A pair still read from the fixtures means this tree was not built from the heads alone.
+  return { dir: copy, from: reachable && pending.length === 0 ? "heads" : "fixtures", missing, pending };
 }
 
 // ---- append-if-absent fixtures ----------------------------------------------------------------
@@ -320,6 +321,6 @@ export const cargoState = (t, s, ...flags) => {
  */
 export function assertHeadsWhenRequired(heads, env = process.env) {
   if (env.REQUIRE_HEADS && heads.from !== "heads") {
-    throw new Error(`REQUIRE_HEADS is set but the standards branch heads are not all reachable (built from ${heads.from}): fetch the standards/* branches`);
+    throw new Error(`REQUIRE_HEADS is set but the tree was not built from the standards branch heads alone (built from ${heads.from}): fetch the standards/* branches`);
   }
 }
