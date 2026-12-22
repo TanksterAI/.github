@@ -1,0 +1,51 @@
+# Proves the Python baseline in standards/python on a real fixture project
+# (standards/python/test). The tests fail, never skip, when uv is missing, so a
+# green run means the pinned tools actually ran. Runs on the Python floor and on
+# the recommended interpreter.
+name: standards-python
+
+on:
+  pull_request:
+    paths:
+      - "standards/python/**"
+      - "standards/lint/**"
+      - ".github/workflows/standards-python.yml"
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  python-standards:
+    name: Python standards prove themselves (${{ matrix.python }})
+    runs-on: ${{ vars.CI_RUNNER || 'ubuntu-latest' }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.11", "3.12"]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: ${{ matrix.python }}
+
+      - name: Install the pinned uv
+        run: |
+          set -euo pipefail
+          v=$(sed -n 's/^uv==\([0-9.]*\).*/\1/p' standards/python/commands.md)
+          test -n "$v"
+          python -m pip install --quiet "uv==$v"
+
+      - name: Run the baseline proofs
+        env:
+          UV_PYTHON: ${{ matrix.python }}
+          UV_PYTHON_DOWNLOADS: never
+        run: python standards/python/test/test_python_standards.py -v
