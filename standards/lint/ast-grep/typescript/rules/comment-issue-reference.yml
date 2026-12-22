@@ -1,0 +1,11 @@
+id: comment-issue-reference
+language: Tsx
+severity: error
+message: A comment points at an issue or pull request. Say what the code does or why.
+note: >-
+  References by number or address rot; the tracker holds the history. A bare number sign with
+  digits is not reported, because it can as well be a colour or a rank; in brackets it is reported
+  only where it ends a line, as a reference to a pull request does.
+rule:
+  kind: comment
+  regex: '(?im)\b(?:fix(?:es|ed)?|close[sd]?|resolve[sd]?|see|issue|ticket|bug|PR|GH|pull request)\s+#\d+\b|\(#\d+\)[.;:]?\s*(?:\*/)?$|github\.com/[\w.-]+/[\w.-]+/(?:issues|pull)/\d+|linear\.app/[\w-]+/issue/|/browse/[a-z]+-\d+'

@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import json
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -15,7 +16,7 @@ SCRIPT = Path(__file__).resolve().parent.parent / "ratchet.py"
 
 # The shared file is byte-identical in every language PR. Changing ratchet.py means
 # changing this hash in all of them in the same change.
-SHARED_SHA256 = "ae48e623cbd0681c3118d2d9e4dfa963f0d7af75be6c1b4158db436e2fab6042"
+SHARED_SHA256 = "b9edaed9ecc5b88b3dcb1374bbb538d83fe9f7a9a536615e5dc36c63e66cef92"
 
 
 def run(args: list[str], stdin: str) -> subprocess.CompletedProcess[str]:
@@ -35,6 +36,8 @@ def ruff_report(codes: list[str]) -> str:
 class Ratchet(unittest.TestCase):
     def setUp(self) -> None:
         self.dir = Path(tempfile.mkdtemp(prefix="ratchet-"))
+        # runs after a failing test too
+        self.addCleanup(shutil.rmtree, self.dir)
         self.base = self.dir / "baseline.json"
         self.base.write_text(json.dumps({"C901": 2, "PLR0912": 1}))
 
@@ -84,6 +87,18 @@ class Ratchet(unittest.TestCase):
         self.base.write_text('{"C901": -1}')
         self.assertEqual(run(self.args(), ruff_report([])).returncode, 2)
 
+    def test_counts_that_are_not_counts_are_an_input_error(self) -> None:
+        for bad in ("-1", "true", "1.5", '"1"', "null"):
+            with self.subTest(bad):
+                self.base.write_text('{"R": 1}')
+                args = ["--format", "counts", "--baseline", str(self.base), "--update"]
+                self.assertEqual(run(args, f'{{"R": {bad}}}').returncode, 2)
+                self.assertEqual(json.loads(self.base.read_text()), {"R": 1})
+
+    def test_a_boolean_in_the_baseline_is_refused(self) -> None:
+        self.base.write_text('{"C901": true}')
+        self.assertEqual(run(self.args(), ruff_report([])).returncode, 2)
+
     def test_clippy_lines_are_counted_once_per_location(self) -> None:
         span = {"is_primary": True, "file_name": "src/lib.rs", "line_start": 3, "column_start": 1}
         line = json.dumps(
@@ -92,9 +107,8 @@ class Ratchet(unittest.TestCase):
                 "message": {"code": {"code": "clippy::too_many_lines"}, "spans": [span]},
             }
         )
-        noise = '{"reason":"build-finished"}\nnot json'
         self.base.write_text("{}")
-        noise = noise + '\n{"reason":"build-finished","success":true}'
+        noise = 'not json\n{"reason":"build-finished","success":true}'
         r = run(["--format", "clippy", "--baseline", str(self.base)], f"{line}\n{line}\n{noise}\n")
         self.assertEqual(r.returncode, 1)
         self.assertIn("clippy::too_many_lines: 0 -> 1", r.stderr)
@@ -163,6 +177,39 @@ class Ratchet(unittest.TestCase):
         self.assertEqual(
             run(["--format", "counts", "--baseline", str(self.base)], "[]").returncode, 2
         )
+
+    def assert_input_error(self, fmt: str, stdin: str) -> None:
+        before = self.base.read_text()
+        args = ["--format", fmt, "--baseline", str(self.base)]
+        for extra in ([], ["--update"]):
+            self.assertEqual(run([*args, *extra], stdin).returncode, 2, stdin)
+        self.assertEqual(self.base.read_text(), before)
+        self.base.unlink()
+        self.assertEqual(run([*args, "--update", "--init"], stdin).returncode, 2, stdin)
+        self.assertFalse(self.base.exists())
+        self.base.write_text(before)
+
+    def test_a_file_ruff_could_not_lint_is_an_input_error(self) -> None:
+        for item in (
+            {"code": None},
+            {},
+            {"code": ""},
+            {"code": "invalid-syntax"},
+            {"code": "E902"},
+        ):
+            self.assert_input_error("ruff", json.dumps([{"filename": "a.py", **item}]))
+
+    def test_a_failed_cargo_build_is_an_input_error(self) -> None:
+        self.assert_input_error("clippy", '{"reason":"build-finished","success":false}')
+        self.assert_input_error("clippy", '{"reason":"build-finished"}')
+
+    def test_code_golangci_could_not_check_is_an_input_error(self) -> None:
+        for report in (
+            {"Issues": [{"FromLinter": "typecheck"}]},
+            {"Issues": [{}]},
+            {"Issues": [], "Report": {"Error": "failed to load packages"}},
+        ):
+            self.assert_input_error("golangci", json.dumps(report))
 
     def test_update_writes_nothing_when_any_count_rose(self) -> None:
         # a half-applied update that lowers one rule and refuses another is never written

@@ -1,0 +1,18 @@
+id: suppress-blind
+language: python
+severity: error
+message: Suppressing every exception hides bugs. Name the narrow exception types that are expected.
+note: >-
+  Ruff rewrites a handler that catches everything and passes into this form, and then has no
+  rule for it. contextlib.suppress with narrow types is fine.
+rule:
+  kind: call
+  all:
+    - has:
+        field: function
+        regex: '^(?:\w+\.)?suppress$'
+    - has:
+        field: arguments
+        has:
+          stopBy: end
+          regex: '^(?:\w+\.)?(?:Exception|BaseException)$'

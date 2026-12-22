@@ -1,0 +1,31 @@
+# The one place the Python tool versions are written down. READMEs, command
+# docs and comments point here and never repeat a value; test/test_static.py
+# fails if any other file does. Each repo pins the same versions, exactly, in
+# its own dev dependency group.
+#
+# Verified against PyPI on 19 Dec 2026.
+
+[python]
+floor = "3.11"
+
+[tools]
+uv = "0.14.0"                # the installer; pin it in CI (astral-sh/setup-uv version input)
+ruff = "0.17.8"
+mypy = "2.5.0"
+pytest = "9.2.0"
+pytest-cov = "7.1.0"
+hypothesis = "6.177.1"
+mutmut = "3.10.0"
+import-linter = "2.18"
+vulture = "2.16"
+ast-grep-cli = "0.51.4"      # PyPI build of ast-grep: the cross-language comment and test rules
+ty = "1.5.0"                 # advisory only, never a gate
+
+# Add these to a repo BEFORE its pyproject.toml gets the tables of
+# pyproject.repo.toml. That file ends in the mutmut-diff markers, and `uv add` writes a
+# new [dependency-groups] table before a comment at the end of the file: inside the
+# markers. The mutation command then refuses the block (exit 2). If that happened, move
+# [dependency-groups] above [tool.mutmut].
+# Installed into the repo's dev group by uv (everything in [tools] except uv and ty).
+[dev-group]
+tools = ["ruff", "mypy", "pytest", "pytest-cov", "hypothesis", "mutmut", "import-linter", "vulture", "ast-grep-cli"]

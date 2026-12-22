@@ -1,0 +1,20 @@
+{
+  "$comment": "Read by the ESLint config, the dependency-graph config, ast-grep and the count collector, so what is left alone is stated once. Biome has its own ignore list in biome.shared.json because it cannot read this file.",
+  "ignore": [
+    "standards/**",
+    "**/node_modules/**",
+    "**/dist/**",
+    "build/**",
+    "coverage/**",
+    "reports/**",
+    "**/vendor/**",
+    "**/fixtures/**",
+    "**/.astro/**",
+    "**/.wrangler/**",
+    "**/.stryker-tmp/**",
+    "**/worker-configuration.d.ts",
+    "eslint.shared.mjs",
+    "depcruise.shared.mjs",
+    "**/*.json"
+  ]
+}

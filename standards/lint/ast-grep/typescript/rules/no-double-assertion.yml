@@ -1,0 +1,19 @@
+id: no-double-assertion
+language: Tsx
+severity: error
+message: Do not cast through another type to reach an unrelated one.
+note: >-
+  A double assertion defeats the type checker. Narrow with a type guard or parse the value. If it is
+  truly unavoidable, suppress this rule on the line with a written reason.
+rule:
+  kind: as_expression
+  has:
+    # Brackets, ! and satisfies between the two casts change nothing.
+    stopBy:
+      not:
+        any:
+          - kind: parenthesized_expression
+          - kind: non_null_expression
+          - kind: satisfies_expression
+    kind: as_expression
+    regex: '\bas\s+(?:unknown|never|any)$'

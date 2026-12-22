@@ -9,14 +9,60 @@ line-length = 100
 src = ["src", "tests"]
 
 [lint]
-# E/W pycodestyle, F pyflakes, I isort, UP pyupgrade, B bugbear, SIM simplify,
-# RUF ruff-specific, S bandit, PT pytest style, C4 comprehensions.
-# ANN and D are left off on purpose: mypy --strict already requires annotations.
-select = ["E", "F", "W", "I", "UP", "B", "SIM", "RUF", "S", "PT", "C4"]
+# Only the preview rules named in `select` run: preview alone adds nothing.
+preview = true
+explicit-preview-rules = true
+# One line per owner rule, so a reader can tell why each family is on:
+#   E W F I UP B SIM RUF S PT C4   the base set
+#   ERA   no commented-out code
+#   T20 T10   no debug output or debugger calls left in
+#   FIX   no TODO, FIXME, XXX or HACK markers (ticket ids: lint/ast-grep)
+#   PLR2004   no magic numbers in comparisons
+#   PLR0913 PLR0917   few parameters, and at most the configured number positional
+#   FBT   no boolean flag arguments
+#   BLE   no blind except; E722 S110 S112 SIM105 (in E, S, SIM) no swallowed errors
+#   PGH ANN401 RUF100   type and lint escapes need a code, no Any in signatures, no stale ignores
+#   TID252   no relative imports from a parent package
+#   DTZ   no naive datetimes (tests that need a clock inject it)
+#   ARG   no unused arguments
+#   SLF   no reaching into private members of another module
+#   PLW0603   no `global` statement
+# ANN (other than ANN401) and D are off on purpose: mypy --strict already
+# requires annotations. TD is off on purpose: FIX already bans the markers it
+# polices the format of. Complexity (C901 and friends) is not here: it is
+# measured and ratcheted down in ruff-ratchet.toml.
+select = [
+  "E", "F", "W", "I", "UP", "B", "SIM", "RUF", "S", "PT", "C4",
+  "ERA", "T20", "T10", "FIX",
+  "PLR2004", "PLR0913", "PLR0917", "PLW0603",
+  "FBT", "BLE", "PGH", "ANN401", "TID252", "DTZ", "ARG", "SLF",
+]
 
 [lint.per-file-ignores]
-"tests/**" = ["S101"]                     # assert is how pytest tests are written
-"**/*_test.py" = ["S101"]
+# assert is how pytest tests are written; tests compare against literals, read
+# private members on purpose, and take fixtures they do not touch.
+# S311 is off because it bans seeded generators too: lint/ast-grep bans the unseeded ones.
+"**/tests/**" = ["S101", "S311", "PLR2004", "SLF001", "ARG001", "ARG002"]
+"**/test/**" = ["S101", "S311", "PLR2004", "SLF001", "ARG001", "ARG002"]
+"**/test_*.py" = ["S101", "S311", "PLR2004", "SLF001", "ARG001", "ARG002"]
+"**/*_test.py" = ["S101", "S311", "PLR2004", "SLF001", "ARG001", "ARG002"]
+"**/conftest.py" = ["S311", "ARG001"]
+
+[lint.pylint]
+max-args = 5
+max-positional-args = 2                   # more than this and the rest are keyword-only
+max-nested-blocks = 3
+max-branches = 12
+max-statements = 50
+
+[lint.mccabe]
+max-complexity = 10
+
+[lint.flake8-bandit]
+check-typed-exception = true            # except ValueError: pass is swallowed too, not only except Exception
+
+[lint.flake8-tidy-imports]
+ban-relative-imports = "parents"
 
 [lint.isort]
 known-first-party = []

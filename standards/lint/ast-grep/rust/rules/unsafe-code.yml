@@ -1,0 +1,26 @@
+id: unsafe-code
+language: rust
+severity: hint
+message: Unsafe code. It is allowed only in a file named in the unsafe allow-list, with a SAFETY comment.
+note: >-
+  Findings of this rule feed unsafe-allowlist.py; the lint level itself comes from the lint
+  table. Code generated inside a macro body is not seen here; the compiler still refuses it
+  without an expectation on the site.
+rule:
+  any:
+    - kind: unsafe_block
+    - all:
+        - kind: function_modifiers
+        - regex: '\bunsafe\b'
+    - all:
+        - any:
+            - kind: impl_item
+            - kind: trait_item
+            - kind: foreign_mod_item
+        - regex: '^(?:pub(?:\s*\([^)]*\))?\s+)?unsafe\b'
+    # Attributes the compiler lint also governs.
+    - all:
+        - any:
+            - kind: attribute_item
+            - kind: inner_attribute_item
+        - regex: '^#!?\s*\[\s*(?:unsafe\s*\(|no_mangle\b|export_name\b|link_section\b|cfg_attr\b(?s:.)*\b(?:unsafe\s*\(|no_mangle\b|export_name\b|link_section\b))'

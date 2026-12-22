@@ -1,0 +1,69 @@
+# Paste at the end of the workspace root Cargo.toml, then add
+#   [lints]
+#   workspace = true
+# to every member crate's Cargo.toml. A single-crate repo uses the same tables
+# under [lints.rust] and [lints.clippy] instead of [workspace.lints.*].
+#
+# CI still denies warnings in clippy, so "warn" below fails the build too;
+# the levels say how loud a lint is locally and which ones are never allowed.
+# Every lint the owner rules need is named here, one line each, with the rule
+# it enforces. The thresholds are in clippy.toml, stated once.
+
+[workspace.lints.rust]
+# unsafe: denied everywhere. A file that needs it is named in the unsafe
+# allow-list (see commands.toml), says why with #![expect(unsafe_code, reason = "...")]
+# and puts a SAFETY comment on every block (clippy below).
+unsafe_code = "deny"
+unused_must_use = "deny"
+# pub only where the crate really exports it; everything else is pub(crate).
+unreachable_pub = "warn"
+rust_2018_idioms = { level = "warn", priority = -1 }
+
+[workspace.lints.clippy]
+# The base set, lowest priority so the specific lines below win.
+pedantic = { level = "warn", priority = -1 }
+
+# No panic paths in production code. clippy.toml exempts tests.
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+todo = "deny"
+unimplemented = "deny"
+dbg_macro = "deny"
+unwrap_in_result = "deny"
+
+# No debug output left in. A CLI whose output is its job says so with an #[expect].
+print_stdout = "deny"
+print_stderr = "deny"
+
+# Type and lint escapes: #[expect] with a reason, never a bare #[allow].
+allow_attributes = "deny"
+allow_attributes_without_reason = "deny"
+
+# Unsafe is documented and small.
+undocumented_unsafe_blocks = "deny"
+multiple_unsafe_ops_per_block = "deny"
+missing_safety_doc = "deny"
+
+# No swallowed errors.
+let_underscore_must_use = "deny"
+map_err_ignore = "deny"
+
+# Few parameters, no boolean flags (thresholds in clippy.toml).
+too_many_arguments = "deny"
+fn_params_excessive_bools = "deny"
+
+# Tests: no #[ignore] without a reason.
+ignore_without_reason = "deny"
+
+# Pedantic lints that fire on almost every crate and say little.
+module_name_repetitions = "allow"
+missing_errors_doc = "allow"
+missing_panics_doc = "allow"
+must_use_candidate = "allow"
+
+# Size and nesting are measured, not blocked: the ratchet command turns these
+# on by name and counts them (see commands.toml); the table must not, or the
+# deny-warnings lint command would fail on them.
+too_many_lines = "allow"
+excessive_nesting = "allow"

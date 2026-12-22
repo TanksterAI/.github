@@ -1,6 +1,6 @@
-import { fc, test } from "@fast-check/vitest";
-import { expect } from "vitest";
-import { clampToRange } from "./fast-check.example-subject.ts";
+import { fc, test } from '@fast-check/vitest';
+import { expect } from 'vitest';
+import { clampToRange } from './fast-check.example-subject.ts';
 
 // Copy next to the code under test and rename. Properties state what must hold for every input;
 // fast-check searches for a counterexample and shrinks it. Run 100 inputs locally and more on a
@@ -14,14 +14,14 @@ const orderedRange = fc
   .tuple(fc.integer(), fc.integer())
   .map(([a, b]) => ({ min: Math.min(a, b), max: Math.max(a, b) }));
 
-test.prop([fc.integer(), orderedRange])("the result is always inside the range", (value, range) => {
+test.prop([fc.integer(), orderedRange])('the result is always inside the range', (value, range) => {
   const result = clampToRange(value, range);
   expect(result).toBeGreaterThanOrEqual(range.min);
   expect(result).toBeLessThanOrEqual(range.max);
 });
 
 test.prop([fc.integer(), orderedRange])(
-  "a value already inside the range is unchanged",
+  'a value already inside the range is unchanged',
   (value, range) => {
     fc.pre(value >= range.min && value <= range.max);
     expect(clampToRange(value, range)).toBe(value);
@@ -29,14 +29,14 @@ test.prop([fc.integer(), orderedRange])(
 );
 
 test.prop([fc.integer(), orderedRange])(
-  "clamping twice gives the same result as once",
+  'clamping twice gives the same result as once',
   (value, range) => {
     const once = clampToRange(value, range);
     expect(clampToRange(once, range)).toBe(once);
   },
 );
 
-test.prop([fc.integer(), fc.integer()])("an inverted range is rejected", (a, b) => {
+test.prop([fc.integer(), fc.integer()])('an inverted range is rejected', (a, b) => {
   fc.pre(a > b);
   expect(() => clampToRange(0, { min: a, max: b })).toThrow(RangeError);
 });

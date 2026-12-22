@@ -1,0 +1,5 @@
+# Run from the repo root: ast-grep scan --config <this file> .
+# Rules live in rules/. The tests in standards/lint/test run every rule on a
+# failing and a passing sample, so a rule that stops firing is a failure.
+ruleDirs:
+  - rules

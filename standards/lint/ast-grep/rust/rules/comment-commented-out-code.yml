@@ -1,0 +1,8 @@
+id: comment-commented-out-code
+language: rust
+severity: error
+message: Commented-out code. Delete it; version control keeps it.
+note: A heuristic on the shape of a statement or declaration; clippy has no lint for this.
+rule:
+  kind: line_comment
+  regex: '^//[ \t]*(?:let\s+(?:mut\s+)?\w+\s*(?::[^=]+)?=|(?:pub(?:\s*\([^)]*\))?\s+)?use\s+(?:::)?\w+(?:::(?:\w+|\*|\{[^}]*\}))*(?:\s+as\s+\w+)?\s*;|(?:pub(?:\s*\([^)]*\))?\s+)?use\s+(?:\w+::)+\{\s*$|(?:pub(?:\s*\([^)]*\))?\s+)?(?:(?:const|async|unsafe)\s+)*fn\s+\w+\s*[<(]|(?:pub(?:\s*\([^)]*\))?\s+)?(?:struct|enum|trait|union)\s+\w+\s*(?:<[^>]*>)?\s*(?:[{(;]|where\b|$)|(?:unsafe\s+)?impl(?:\s*<[^>]*>)?\s+[\w:]+(?:<[^>]*>)?(?:\s+for\s+[\w:]+(?:<[^>]*>)?)?\s*(?:\{|where\b)|(?:pub(?:\s*\([^)]*\))?\s+)?mod\s+\w+\s*[;{]|(?:pub(?:\s*\([^)]*\))?\s+)?(?:const|static)\s+(?:mut\s+)?\w+\s*:[^=]+=|return(?:\s+[\w:.]+(?:\(.*\))?\??)?\s*;\s*$|(?:if|while|for|match)\b.*\{\s*$|\}\s*(?:else\b.*)?$|[\w:.]+(?:::<[^>]*>)?\([^)]*\)\??;\s*$|[\w.\[\]]+\s*[-+*/]?=\s*[^=].*;\s*$)'

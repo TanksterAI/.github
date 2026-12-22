@@ -1,0 +1,13 @@
+id: no-jsdoc-types
+language: Tsx
+severity: error
+message: Do not write types in JSDoc in TypeScript files.
+note: The types come from TypeScript. Keep the prose, drop the braces.
+files:
+  - '**/*.ts'
+  - '**/*.mts'
+  - '**/*.cts'
+  - '**/*.tsx'
+rule:
+  kind: comment
+  regex: '@(?:param|returns?|type|typedef|template|property|prop|callback|this|throws|yields?|satisfies|extends|augments|implements|enum)\s*\{'
