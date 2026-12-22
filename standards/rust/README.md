@@ -65,6 +65,9 @@ check: osv-scanner covers those). All are free and open source.
    `proptest_example.rs`. Commit `proptest-regressions/`.
 5. Install the cargo tools with `cargo install --locked NAME@VERSION`, taking
    each name and version from the `[tools]` table of `versions.toml`.
+   Install ast-grep too, at the version in its `[cross-language]` table:
+   `npm install --global --ignore-scripts @ast-grep/cli@VERSION`, or the PyPI
+   package `ast-grep-cli`.
 6. Run every command in `commands.toml`. They cover every workspace member
    and every feature; a repo where that cannot work sets the scope variable
    described at the top of that file.
