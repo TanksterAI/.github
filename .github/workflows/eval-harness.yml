@@ -96,11 +96,16 @@ jobs:
             ref="${HARNESS_REF}"
           elif [[ "${HARNESS_REF}" != refs/* ]] && git check-ref-format "refs/tags/${HARNESS_REF}"; then
             # A short name: ask the harness repo what has it. The token goes in
-            # through the environment, never on the command line.
+            # through the environment, never on the command line. Its base64 form
+            # is masked too, and the empty value drops any github.com header the
+            # runner already has, so only this one is sent.
             if [ -n "${TOKEN}" ]; then
-              export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.https://github.com/.extraheader
-              GIT_CONFIG_VALUE_0="AUTHORIZATION: basic $(printf 'x-access-token:%s' "${TOKEN}" | base64 | tr -d '\n')"
-              export GIT_CONFIG_VALUE_0
+              basic=$(printf 'x-access-token:%s' "${TOKEN}" | base64 | tr -d '\n')
+              echo "::add-mask::${basic}"
+              export GIT_CONFIG_COUNT=2
+              export GIT_CONFIG_KEY_0=http.https://github.com/.extraheader GIT_CONFIG_VALUE_0=
+              export GIT_CONFIG_KEY_1=http.https://github.com/.extraheader
+              export GIT_CONFIG_VALUE_1="AUTHORIZATION: basic ${basic}"
             fi
             tag="refs/tags/${HARNESS_REF}" branch="refs/heads/${HARNESS_REF}"
             if found=$(GIT_TERMINAL_PROMPT=0 git ls-remote https://github.com/TanksterAI/eval-harness "${tag}" "${branch}"); then
