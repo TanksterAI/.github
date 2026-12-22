@@ -74,15 +74,22 @@ test('a tool that cannot run fails the pipe instead of counting nothing', () => 
   const dir = makeLintProject();
   writeFileSync(join(dir, 'lint-ratchet.json'), '{}\n');
   unlinkSync(join(dir, 'node_modules'));
-  const result = exec(
+  const counted = counts(dir);
+  assert.equal(counted.status, 2, counted.out);
+  assert.match(counted.stderr, /could not run ast-grep: .*ENOENT/);
+  // The ratchet is the last command of the pipe, so its status is the one the shell reports.
+  const piped = exec(
     'sh',
     [
       '-c',
-      'node standards/lint/counts.mjs | python3 -I standards/lint/ratchet.py --format counts --baseline lint-ratchet.json',
+      'node standards/lint/counts.mjs | python3 -I standards/lint/ratchet.py --format counts --baseline lint-ratchet.json --update',
     ],
     { cwd: dir },
   );
-  assert.notEqual(result.status, 0, result.out);
+  assert.equal(piped.status, 2, piped.out);
+  assert.match(piped.stderr, /could not run ast-grep/);
+  assert.match(piped.stderr, /ratchet: cannot read input/);
+  assert.equal(readFileSync(join(dir, 'lint-ratchet.json'), 'utf8'), '{}\n');
 });
 
 test('with no baseline the ratchet asks for one; --init records what is there once', () => {

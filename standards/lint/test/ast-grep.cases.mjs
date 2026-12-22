@@ -1,17 +1,10 @@
 // One entry per snippet: every bad one must be caught by its rule and every good one must pass every
 // rule. A snippet is source text (saved as case.ts) or [file name, source text].
+import { timing } from './ast-grep.cases.timing.mjs';
+
 const lines = (...rows) => `${rows.join('\n')}\n`;
 const inTest = (code) => ['case.test.ts', `${code}\n`];
 const caught = (body) => lines('try {', '  load();', `} catch (error) ${body}`);
-const GLOBALS = ['globalThis', 'window', 'global', 'self'];
-const TEST_FILES = [
-  ...['test', 'spec'].flatMap((kind) =>
-    ['ts', 'tsx', 'mts', 'cts', 'js', 'jsx', 'mjs', 'cjs'].map((ending) => `a.${kind}.${ending}`),
-  ),
-  'test/helper.ts',
-  'tests/helper.ts',
-  '__tests__/helper.ts',
-];
 const LOADERS = [
   ...['vi', 'jest'].flatMap((tool) =>
     ['mock', 'doMock', 'unmock', 'doUnmock'].map((name) => `${tool}.${name}`),
@@ -24,7 +17,14 @@ const LOADERS = [
   'require',
 ];
 const NOTHING = ['undefined', 'null', 'void 0', 'true', 'false', '[]', "''", '""'];
-const fakeTimers = 'vi.useFakeTimers();';
+// Further values that say nothing about the failure.
+const EMPTY = [
+  ...['0', '-1', '1.5', '0n', 'NaN', 'Infinity', '-Infinity'],
+  ...['Promise.resolve()', 'Promise.resolve(undefined)', 'Promise.resolve(null)'],
+];
+const VOIDED = ['void error', 'void error.cause', 'void (error)', 'void 0'];
+const predicate = (tried, failed) =>
+  lines('try {', '  new URL(text);', `  return ${tried};`, '} catch {', `  return ${failed};`, '}');
 
 export const cases = {
   'comment-banner': {
@@ -48,12 +48,18 @@ export const cases = {
       .map((word) => `// ${word} #42\n`)
       .concat([
         '// Retries once (#42)\n',
+        '// Retries once (#42).\n',
+        '/*\n * Retries once (#42)\n * and then stops.\n */\n',
+        '/* Retries once (#42) */\n',
         '// see https://github.com/acme/thing/issues/7 about SHA-256\n',
         '// see https://GitHub.com/acme/thing/pull/7\n',
         '// https://linear.app/acme/issue/abc-12/title\n',
         '// https://tracker.example.com/browse/abc-12\n',
       ]),
-    good: ['// The first of the two passes, painted #333, wins.\n'],
+    good: [
+      '// The first of the two passes, painted #333, wins.\n',
+      '// The second pass (#2) wins over the first (#1) every time.\n',
+    ],
   },
   'comment-markers': {
     bad: ['TODO', 'FIXME', 'HACK', 'XXX', 'todo:', 'fixme:', 'Hack:', 'todo(me)', 'fixme(me)'].map(
@@ -62,10 +68,22 @@ export const cases = {
     good: ['// A todo list is what this renders, and no hack is needed.\n'],
   },
   'comment-ticket-id': {
-    bad: ['// Tracked as PROJ-123\n', '// Tracked as RSA-1234\n', '// Tracked as ENG-A12\n'],
+    bad: [
+      '// Tracked as PROJ-123\n',
+      '// Tracked as RSA-1234\n',
+      '// Tracked as ENG-A12\n',
+      '// Tracked as L10-L20.\n',
+      '// Tracked as LIN-12 in a.ts#L10-L20\n',
+      '// Tracked as ADR-12\n',
+      '// Tracked as TEST-NET-4\n',
+    ],
     good: [
       '// The key is RSA-2048, the digest SHA-256 and the text UTF-8 or UTF-16.\n',
       '// The flaw was assigned CVE-2024-1234 upstream.\n',
+      '// Tags follow BCP-47, and RUSTSEC-2024-0001 does not apply here.\n',
+      '// Mirrors https://github.com/o/r/blob/main/a.ts#L10-L20 and b.ts#L7\n',
+      '// Decided in ADR-020 and ADR-0007.\n',
+      '// The address 192.0.2.1 is in TEST-NET-1, not TEST-NET-2 or TEST-NET-3.\n',
     ],
   },
   'no-alias-reexport': {
@@ -95,11 +113,44 @@ export const cases = {
     good: ['// The old name is gone; every caller uses next.\nexport const again = next;\n'],
   },
   'no-default-export-with-others': {
-    bad: ['export const helper = 2;\nexport default helper;\n'],
+    bad: [
+      'export const helper = 2;\nexport default helper;\n',
+      ...[
+        'export const helper = make();',
+        'export const LIMIT = read();',
+        'export const Config = { retries: 1 };',
+        'export const Store = wrap(Base), limit = 2;',
+        'export const { Store } = build();',
+        'export function Counter() {}',
+        "export { helper } from './helper.ts';",
+        "export { Counter, helper } from './helper.ts';",
+        "export { Counter as helper } from './counter.ts';",
+        "export type { Env } from './env.ts';",
+        "export { type Env } from './env.ts';",
+        "export * from './rooms.ts';",
+        'export interface Env {}',
+      ].map((sibling) => `${sibling}\nexport default worker;\n`),
+      ['button.test.ts', 'export const Primary = {};\nexport default meta;\n'],
+    ],
     good: [
       "export { default as shout } from './shout.ts';\nexport { other } from './other.ts';\n",
       'export const one = 1;\nexport const two = 2;\n',
       'const main = 1;\nexport default main;\n',
+      // What the Workers runtime requires beside the default handler.
+      ...[
+        'export class Counter extends DurableObject {}',
+        'export abstract class Room extends DurableObject {}',
+        "export { Counter, RoomStore } from './rooms.ts';",
+        "export { default as Counter } from './counter.ts';",
+        'export { Counter };',
+        'export const RelayStore = instrument(options, RelayStoreBase);',
+        'export const Room = class extends DurableObject {};',
+      ].map((sibling) => `${sibling}\nexport default worker;\n`),
+      // A story file is a default export of metadata and one named export per story.
+      ...['ts', 'tsx', 'mts', 'js', 'jsx', 'mjs'].map((ending) => [
+        `button.stories.${ending}`,
+        'export default meta;\nexport const primary = {};\n',
+      ]),
     ],
   },
   'no-double-assertion': {
@@ -123,8 +174,24 @@ export const cases = {
       ...NOTHING.map((value) => caught(`{ return ${value}; }`)),
       caught('{ return {}; }'),
       ...['break', 'continue'].map((word) => `for (const a of all) ${caught(`{ ${word}; }`)}`),
+      ...EMPTY.map((value) => caught(`{ return ${value}; }`)),
+      ...VOIDED.map((statement) => caught(`{ ${statement}; }`)),
+      predicate('true', 'true'),
+      predicate('false', 'false'),
+      predicate('load()', 'false'),
+      predicate('load()', 'true'),
+      predicate('true', 'null'),
     ],
-    good: [caught("{\n  report(error);\n  return 'fallback';\n}"), caught('{ return cached; }')],
+    good: [
+      caught("{\n  report(error);\n  return 'fallback';\n}"),
+      caught('{ return cached; }'),
+      caught('{ void report(error); }'),
+      caught('{ return Promise.resolve(cached); }'),
+      // The failure is the answer.
+      predicate('true', 'false'),
+      predicate('false', 'true'),
+      predicate('true', 'false; // not an address'),
+    ],
   },
   'no-empty-promise-catch': {
     bad: [
@@ -137,8 +204,33 @@ export const cases = {
       ...['noop', '_.noop', 'noOp', 'NOOP', 'doNothing'],
     ]
       .map((handler) => `task.catch(${handler});\n`)
-      .concat(['task.then(done, () => {});\n', 'task?.catch(noop);\n']),
+      .concat(['task.then(done, () => {});\n', 'task?.catch(noop);\n'])
+      .concat(
+        [...EMPTY, ...VOIDED].flatMap((value) => [
+          `task.catch((error) => ${value});\n`,
+          `task.catch((error) => { return ${value}; });\n`,
+        ]),
+      )
+      .concat(VOIDED.map((statement) => `task.catch((error) => { ${statement}; });\n`))
+      .concat([
+        'task.map(() => true).catch(() => false);\n',
+        'task.map(() => false).catch(() => true);\n',
+        'task.then(() => true, () => true);\n',
+        'task.then(() => false, () => false);\n',
+        'task.then(() => 1, () => false);\n',
+        'task.then(() => 1, () => true);\n',
+        'task.catch(() => false);\n',
+        'task.then(() => true).then(next).catch(() => false);\n',
+        'task.then(() => 1).catch(() => false);\n',
+        'task.then(() => 1).catch(() => true);\n',
+      ]),
     good: [
+      'task.catch((error) => void report(error));\n',
+      // The failure is the answer.
+      'export const ok = task.then(() => true, () => false);\n',
+      'export const failed = task.then(() => false, () => true);\n',
+      'export const ok = task.then(() => true).catch(() => false);\n',
+      'export const failed = task.then(() => false).catch(() => true);\n',
       'task.catch((error) => report(error));\ntask.catch(report);\n',
       'task.then(() => {});\ntask.then(() => null, report);\n',
       "schema.catch('');\ntask.catch(() => cached);\n",
@@ -185,62 +277,7 @@ export const cases = {
       inTest("run('../../../src/feature/index.ts');"),
     ],
   },
-  'no-real-clock-or-random-in-tests': {
-    bad: [
-      ...TEST_FILES.map((file) => [file, 'run(Date.now());\n']),
-      ...GLOBALS.flatMap((name) => ['Date.now()', 'performance.now()'].map((c) => `${name}.${c}`)),
-      ...GLOBALS.map((name) => `new ${name}.Date()`),
-      ...['Date()', 'new Date()', 'new Date', 'process.hrtime()', 'process.hrtime.bigint()'],
-      ...['Math.random()', 'Temporal.Now.instant()', 'globalThis.Temporal.Now.instant()'],
-      ...['randomUUID()', 'randomBytes(8)', 'randomInt(9)', 'randomFillSync(b)', 'randomFill(b)'],
-      ...['crypto.randomUUID()', 'globalThis.crypto.getRandomValues(bytes)'],
-      `${fakeTimers}\nrun(Date.now());`,
-      `vi.setSystemTime();\nrun(new Date())`,
-      `vi.setSystemTime(0);\nvi.useRealTimers();\nrun(new Date())`,
-      `jest.setSystemTime(0);\njest.useRealTimers();\nrun(new Date())`,
-      `jest.useFakeTimers();\njest.useRealTimers();\nrun(performance.now())`,
-      `vi.setSystemTime(0);\nrun(performance.now())`,
-      `${fakeTimers}\nvi.useRealTimers();\nrun(performance.now())`,
-      `${fakeTimers}\nrun(randomUUID())`,
-      `run(new Date());\nvi.setSystemTime(0)`,
-    ].map((item) => (typeof item === 'string' ? inTest(item) : item)),
-    good: [
-      inTest('run(new Date(2026, 0, 1), Date.parse(text), new DateRange());'),
-      ['clock.ts', 'export const now = (): number => Date.now();\n'],
-      inTest('vi.setSystemTime(0);\nrun(new Date(), Date.now());'),
-      inTest('jest.useFakeTimers({ now: 0 });\nit("a", () => run(Date.now()));'),
-      inTest('vi.useFakeTimers().setSystemTime(0);\nrun(new Date());'),
-      inTest(`beforeEach(() => {\n  ${fakeTimers}\n  vi.setSystemTime(0);\n});\nrun(new Date());`),
-      inTest('beforeAll(() => vi.setSystemTime(0));\nrun(new Date());'),
-      inTest(`${fakeTimers}\nrun(performance.now());`),
-      inTest(`beforeEach(() => {\n  ${fakeTimers}\n});\nrun(process.hrtime());`),
-      inTest(`beforeAll(() => jest.useFakeTimers());\nrun(performance.now());`),
-    ],
-  },
-  'no-sleep-in-tests': {
-    bad: [
-      ...TEST_FILES.map((file) => [file, 'setTimeout(done, 5);\n']),
-      ...['setInterval(done, 5)', 'setImmediate(done)', 'await sleep(5)', 'await delay(5)'],
-      ...GLOBALS.map((name) => `${name}.setTimeout(done, 5)`),
-      ...['Atomics.wait(a, 0, 0, 5)', 'Atomics.waitAsync(a, 0, 0, 5)', 'await scheduler.wait(5)'],
-      "import { setTimeout as wait } from 'node:timers/promises'",
-      'import * as timers from "timers/promises"',
-      "const { setTimeout: wait } = await import('node:timers/promises')",
-      "const { setTimeout: wait } = require('timers/promises')",
-      `setTimeout(done, 5);\n${fakeTimers}`,
-      `${fakeTimers}\nvi.useRealTimers();\nsetTimeout(done, 5)`,
-      `jest.useFakeTimers();\njest.useRealTimers();\nsetTimeout(done, 5)`,
-      "vi.useFakeTimers({ toFake: ['Date'] });\nsetTimeout(done, 5)",
-      `it('fakes', () => {\n  ${fakeTimers}\n});\nit('sleeps', () => {\n  setTimeout(done, 5);\n})`,
-    ].map((item) => (typeof item === 'string' ? inTest(item) : item)),
-    good: [
-      ['wait.ts', 'export const wait = (ms) => new Promise((done) => setTimeout(done, ms));\n'],
-      inTest(`${fakeTimers}\nconst done = new Promise((r) => setTimeout(r, 5));`),
-      inTest("jest.useFakeTimers({ toFake: ['setTimeout'] });\nsetTimeout(done, 5);"),
-      inTest(`beforeEach(() => {\n  ${fakeTimers}\n});\nit('a', () => {\n  setTimeout(done);\n});`),
-      inTest('beforeAll(() => vi.useFakeTimers());\nsetInterval(done, 5);'),
-    ],
-  },
+  ...timing,
   'no-snapshot-only-tests': {
     bad: [
       ...['toMatchSnapshot', 'toMatchInlineSnapshot', 'toMatchFileSnapshot'],

@@ -18,7 +18,7 @@ const shipped = (name) => {
   return existsSync(inRepository) ? inRepository : new URL(`./${name}`, import.meta.url);
 };
 const settings = JSON.parse(readFileSync(shipped('lint.config.json'), 'utf8'));
-const { house } = await import(shipped('house.mjs').href);
+const { guarded, house } = await import(shipped('house.mjs').href);
 
 const sourceFiles = ['**/*.{ts,tsx,mts,cts,js,jsx,mjs,cjs}'];
 const typescriptFiles = ['**/*.{ts,tsx,mts,cts}'];
@@ -86,7 +86,7 @@ const base = [
   { ignores: settings.ignore },
   {
     files: sourceFiles,
-    languageOptions: { parser: tseslint.parser },
+    languageOptions: { parser: guarded(tseslint.parser) },
     plugins,
     rules: untypedRules,
   },

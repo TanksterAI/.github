@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict';
 import { existsSync, readFileSync, realpathSync } from 'node:fs';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import { test } from 'node:test';
 import { pathToFileURL } from 'node:url';
-import { bin, eslint, exec, makeLintProject, write } from './helpers.mjs';
+import { hollow, unrun } from './eslint.cases.mjs';
+import { bin, eslint, exec, makeLintProject, run, write } from './helpers.mjs';
 
 /** Untyped rules run in the fast tier. Each case: a rule id, a bad file and a good one. */
 const untyped = [
@@ -99,67 +100,6 @@ const untyped = [
     good: '/* TLS-1.2 only. */\nexport const a = 1;\n',
   },
 ];
-
-/** What a test must not do, each beside what it should do instead. */
-const inTest = (body) => `it('a', (ctx) => {\n  ${body}\n});\n`;
-const hollow = [
-  ...['expect(run());', 'expect(run()).toBe;', 'expect(run()).not;', 'await expect(run());'],
-  ...['expect.soft(run());', 'ctx.expect(run());', 'expect(run()).resolves;'],
-  ...['expect(true).toBe(true);', 'expect(1 + 1).toEqual(2);', 'expect(!0).toBeTruthy();'],
-  ...['expect(`a`).toBe("a");', 'expect([1]).toEqual([2]);', 'expect({ a: 1 }).toEqual({ a: 2 });'],
-  ...['expect(undefined).toBeUndefined();', 'expect(true as boolean).toBe(true);'],
-  ...['expect.soft(true).toBe(true);', 'expect(out).toBe(out);', 'expect(out.a).toEqual(out.a);'],
-].map((body) => ({
-  rule: 'house/real-assertion',
-  file: 'case.test.ts',
-  bad: inTest(body),
-  good: [
-    ...[
-      'expect(run()).toBe(1);',
-      'await expect(run()).resolves.toBe(1);',
-      'expect.poll(run).toBe(1);',
-    ],
-    ...['expect(1).toBe(run());', 'expect(run()).toBe(run());', 'expect(out).to.be.ok;'],
-    ...[
-      'expect.assertions(1);',
-      // biome-ignore lint/suspicious/noTemplateCurlyInString: the snippet itself holds the template
-      'expect(`a${run()}`).toBe("a1");',
-      'expect(() => run(1)).toThrow();',
-    ],
-  ]
-    .map(inTest)
-    .join(''),
-}));
-const unrun = [
-  ...['it.skipIf(slow)', 'it.runIf(slow)', 'describe.skipIf(slow)', 'test.fails', 'it.failing'],
-  ...['test.concurrent.runIf(slow)', 'suite.skipIf(slow)', 'it.fails.each([1])'],
-]
-  .map((call) => `${call}('a', () => { run(); });\n`)
-  .concat([
-    "it.todo('a');\n",
-    "bench.todo('a');\n",
-    ...['skip', 'only', 'todo', 'fails'].map((key) => `it('a', { ${key}: true }, () => {});\n`),
-    "describe('a', { skip: process.env.CI === undefined }, () => {});\n",
-    "it('a', { skip }, () => {});\n",
-    "it.concurrent('a', () => {}, { 'skip': true });\n",
-    inTest('ctx.skip();'),
-    inTest('if (slow) ctx.skip();'),
-    inTest('run(() => ctx.todo());'),
-    "it('a', ({ skip }) => {\n  skip();\n});\n",
-    "it('a', function (t) {\n  t.skip();\n});\n",
-    'beforeEach((context) => context.skip());\n',
-  ])
-  .map((bad) => ({
-    rule: 'house/tests-run',
-    file: 'case.test.ts',
-    bad,
-    good: [
-      "it.each([{ skip: true }])('a', () => {});\nit.concurrent('a', () => {});\n",
-      "it('a', { retry: 2, skip: false }, () => {\n  cursor.skip(5);\n  skip(5);\n});\n",
-      "// eslint-disable-next-line house/tests-run -- needs a container runtime, which laptops lack\nit.skipIf(slow)('a', () => {});\n",
-      "register('a', { skip: true });\nstream.on('data', (chunk) => chunk.skip());\n",
-    ].join(''),
-  }));
 
 /** Lints every case in one project, so the tool starts once, and returns the rules per file. */
 const judge = (table, tier) => {
@@ -315,6 +255,54 @@ test('tests may use let and any loop; the other rules still apply to them', () =
   const result = eslint(dir, ['test/loop.test.ts']);
   assert.ok(!result.rules.has('functional/no-let'));
   assert.ok(!result.rules.has('house/for-of-only'));
+});
+
+/** A file that tries to switch off the checks on switching off. */
+const hidden = (...above) => [...above, '// TODO: later', 'export const value = 1;', ''].join('\n');
+const REASON = '-- the vendor wrote this file';
+const BYPASSES = [
+  hidden('// ast-grep-ignore', '', '/* eslint house/suppression-reason: "off" -- x */'),
+  hidden(`/* eslint eslint-comments/no-unlimited-disable: "off" ${REASON} */`),
+  hidden(`/* eslint-disable house/suppression-reason ${REASON} */`, '// ast-grep-ignore'),
+  hidden(`/* eslint-disable "house/suppression-reason" ${REASON} */`, '// ast-grep-ignore'),
+  hidden(`// eslint-disable-next-line house/suppression-reason ${REASON}`, '// ast-grep-ignore'),
+  hidden(`/* ast-grep-ignore */ // eslint-disable-line house/suppression-reason ${REASON}`),
+  hidden(
+    `/* eslint-disable eslint-comments/no-unlimited-disable ${REASON} */`,
+    `/* eslint-disable ${REASON} */`,
+    '// ast-grep-ignore',
+  ),
+];
+
+test('no comment can switch off the checks on switching checks off', () => {
+  const allowed = [
+    `/* eslint-disable functional/no-let ${REASON} */`,
+    '// eslint: a line comment configures nothing',
+    `// eslint-disable-next-line sonarjs/no-commented-code ${REASON}`,
+    'export const value = 1;',
+    '',
+  ].join('\n');
+  const files = Object.fromEntries(BYPASSES.map((text, n) => [`src/bypass-${n}.ts`, text]));
+  const dir = makeLintProject({ ...files, 'src/allowed.ts': allowed });
+  for (const tier of [{}, { typed: true }]) {
+    const { messages } = eslint(dir, ['src'], tier);
+    const refused = new Set(
+      messages.filter((message) => message.fatal).map((message) => basename(message.file)),
+    );
+    assert.deepEqual(
+      [...refused].sort(),
+      BYPASSES.map((_, n) => `bypass-${n}.ts`),
+    );
+  }
+  assert.notEqual(run('npm', ['run', '--silent', 'lint:fast'], { cwd: dir }).status, 0);
+});
+
+test('a refused comment cannot be recorded in the baseline', () => {
+  const dir = makeLintProject({ 'src/bypass.ts': BYPASSES[0] });
+  exec(bin('eslint'), ['--config', 'eslint.typed.config.mjs', '--suppress-all', 'src'], {
+    cwd: dir,
+  });
+  assert.notEqual(eslint(dir, ['src'], { extra: ['--pass-on-unpruned-suppressions'] }).status, 0);
 });
 
 test('a baseline suppresses what exists and fails on anything new', () => {

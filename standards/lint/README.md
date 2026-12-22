@@ -41,6 +41,9 @@ Commit the two files this writes: `eslint-suppressions.json` holds the ESLint fi
 error is fixed, or its rule is set to `warn` in the repository's own `biome.json`, which makes the
 ratchet count it. A knip finding is fixed.
 
+A file copied from another repository, to be kept identical, is never edited to satisfy a check:
+its findings are recorded like the rest, and fixed where the file is maintained.
+
 ## Bringing the backlog down
 
 After fixing recorded findings, lock the gain in and commit both files:
@@ -56,6 +59,9 @@ Each tool has its own comment for that, and each needs the rule it is for and a 
 comment without them is an error. This is also the way to keep a test that can run only in some
 places: suppress the line and say what is missing elsewhere.
 
+ESLint's configuration comments, and a comment that switches off the checks on these reasons, are
+refused as a file that cannot be read. No comment and no baseline can get past that: remove it.
+
 ## Known limits
 
 - The import boundaries cover one source root, `src` unless the `.dependency-cruiser.mjs` stub passes
@@ -63,4 +69,5 @@ places: suppress the line and say what is missing elsewhere.
   read just that one stub.
 - A bare number sign with digits is not reported as an issue reference: it can as well be a colour.
 - A snapshot, sleep or clock hidden behind a helper with another name is not seen.
+- An issue reference in brackets is seen only where it ends a line.
 - Typed linting reports a file that no `tsconfig` includes as an error: add it to `include`.

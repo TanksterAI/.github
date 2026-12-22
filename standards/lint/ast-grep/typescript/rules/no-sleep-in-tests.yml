@@ -5,7 +5,8 @@ message: A test must not wait for real time.
 note: >-
   Turn on fake timers first, in the same block or in a before hook, or wait on the event the test is
   about. Fake timers do not reach the promise timers module or the atomics wait, so those are never
-  allowed.
+  allowed. A helper of one's own named sleep or delay is judged where it is called, in a file that
+  turns fake timers on; one declared in the file that names no timer is not a wait at all.
 files:
   - '**/*.{test,spec}.{ts,tsx,mts,cts,js,jsx,mjs,cjs}'
   - '**/test/**'
@@ -25,14 +26,127 @@ utils:
           regex: 'toFake'
           not:
             regex: 'toFake[^\]]*setTimeout'
+  # A timer written inside a helper named for waiting, in a file that fakes timers somewhere.
+  in-wait-helper-of-a-faked-file:
+    all:
+      - inside:
+          stopBy: end
+          any:
+            - kind: function_declaration
+              has:
+                field: name
+                regex: '^(?:sleep|delay)$'
+            - kind: variable_declarator
+              all:
+                - has:
+                    field: name
+                    regex: '^(?:sleep|delay)$'
+                - has:
+                    field: value
+                    any:
+                      - kind: arrow_function
+                      - kind: function_expression
+      - inside:
+          stopBy: end
+          kind: program
+          has:
+            stopBy: end
+            kind: call_expression
+            regex: '^(?:vi|jest)\.useFakeTimers\('
+  own-sleep-does-not-wait:
+    inside:
+      stopBy: end
+      kind: program
+      has:
+        stopBy: end
+        any:
+          - kind: function_declaration
+            all:
+              - has:
+                  field: name
+                  regex: '^sleep$'
+              - has:
+                  field: body
+                  not:
+                    has:
+                      stopBy: end
+                      kind: identifier
+                      regex: '^(?:setTimeout|setInterval|setImmediate|sleep|delay|scheduler|Atomics)$'
+          - kind: variable_declarator
+            all:
+              - has:
+                  field: name
+                  regex: '^sleep$'
+              - has:
+                  field: value
+                  any:
+                    - kind: arrow_function
+                    - kind: function_expression
+                  not:
+                    has:
+                      stopBy: end
+                      kind: identifier
+                      regex: '^(?:setTimeout|setInterval|setImmediate|sleep|delay|scheduler|Atomics)$'
+  own-delay-does-not-wait:
+    inside:
+      stopBy: end
+      kind: program
+      has:
+        stopBy: end
+        any:
+          - kind: function_declaration
+            all:
+              - has:
+                  field: name
+                  regex: '^delay$'
+              - has:
+                  field: body
+                  not:
+                    has:
+                      stopBy: end
+                      kind: identifier
+                      regex: '^(?:setTimeout|setInterval|setImmediate|sleep|delay|scheduler|Atomics)$'
+          - kind: variable_declarator
+            all:
+              - has:
+                  field: name
+                  regex: '^delay$'
+              - has:
+                  field: value
+                  any:
+                    - kind: arrow_function
+                    - kind: function_expression
+                  not:
+                    has:
+                      stopBy: end
+                      kind: identifier
+                      regex: '^(?:setTimeout|setInterval|setImmediate|sleep|delay|scheduler|Atomics)$'
 rule:
   any:
     - kind: call_expression
       has:
         field: function
-        regex: '^(?:(?:globalThis|window|global|self)\.)?(?:setTimeout|setInterval|setImmediate|sleep|delay)$'
+        regex: '^(?:(?:globalThis|window|global|self)\.)?(?:setTimeout|setInterval|setImmediate)$'
       not:
-        matches: timers-are-fake
+        any:
+          - matches: timers-are-fake
+          - matches: in-wait-helper-of-a-faked-file
+    - kind: call_expression
+      has:
+        field: function
+        regex: '^(?:(?:globalThis|window|global|self)\.)?sleep$'
+      not:
+        any:
+          - matches: timers-are-fake
+          - matches: own-sleep-does-not-wait
+    - kind: call_expression
+      has:
+        field: function
+        regex: '^(?:(?:globalThis|window|global|self)\.)?delay$'
+      not:
+        any:
+          - matches: timers-are-fake
+          - matches: own-delay-does-not-wait
     - kind: call_expression
       has:
         field: function
