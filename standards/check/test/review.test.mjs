@@ -1,12 +1,12 @@
 // Scope of data-driven checks, Go mutation, timeouts, delegation order, scripts placeholder and fixture isolation.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync, existsSync } from 'node:fs';
+import { readFileSync, existsSync, chmodSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { makeRepo, makeTools, run, git, write, installCheck, realPython, realGo, tempDir, TS_PKG } from './helpers.mjs';
-import { runCmd, downgradeRatchet, classifyText, buildCommentTable } from '../check.mjs';
+import { runCmd, downgradeRatchet, classifyText, buildCommentTable, parseTomlStrings } from '../check.mjs';
 
 const HERE = join(dirname(fileURLToPath(import.meta.url)), '..');
 const PY = { 'pyproject.toml': '[project]\nname = "x"\n', 'a.py': 'x = 1\n', 'b.py': 'y = 1\n', '.ast-grep/python/sgconfig.yml': 'ruleDirs: []\n' };
@@ -89,6 +89,42 @@ test('an interrupt of the check reaches the step it is running', async () => {
   // What a terminal does on Ctrl-C: the signal goes to the whole foreground group. SIGTERM, since a background sleep ignores SIGINT.
   process.kill(-check.pid, 'SIGTERM');
   assert.ok(await gone(pid), 'the step outlived the interrupted check');
+});
+
+test('Ctrl-C (SIGINT) is passed to the step, which runs in a process group of its own', { skip: process.platform === 'win32' }, async () => {
+  const dir = tempDir('sigint-');
+  const pidFile = join(dir, 'pid');
+  const gotFile = join(dir, 'got');
+  // A node step, not a shell background job: those ignore SIGINT. It ends by itself if nothing reaches it.
+  const step = `const fs = require('node:fs'); process.on('SIGINT', () => { fs.writeFileSync(${JSON.stringify(gotFile)}, 'SIGINT'); process.exit(0); });
+    fs.writeFileSync(${JSON.stringify(pidFile)}, String(process.pid)); setTimeout(() => {}, 20000);`;
+  const code = `import { runCmd } from ${JSON.stringify(pathToFileURL(join(HERE, 'check.mjs')).href)};
+    runCmd([process.execPath, '-e', ${JSON.stringify(step)}], '.', process.env, false, 'x');`;
+  const check = spawn(process.execPath, ['--input-type=module', '-e', code], { detached: true, stdio: 'ignore' });
+  for (let i = 0; i < 200 && !(existsSync(pidFile) && readFileSync(pidFile, 'utf8')); i++) await pause(50);
+  const pid = Number(readFileSync(pidFile, 'utf8'));
+  process.kill(-check.pid, 'SIGINT');
+  const ended = await gone(pid);
+  if (!ended) process.kill(pid, 'SIGKILL');
+  assert.ok(ended, 'the step outlived the interrupted check');
+  assert.equal(readFileSync(gotFile, 'utf8'), 'SIGINT');
+});
+
+test('a ratchet tool that itself fails is a failure, even with the exit code that means "nothing compared"', () => {
+  for (const [name, real] of [['ruff', realPython()], ['golangci-lint', realGo()]]) {
+    const command = parseTomlStrings(real.commands.text).commands.ratchet.replaceAll('{run} ', '');
+    const exit = (tool, python) => {
+      const { bin } = makeTools([]);
+      for (const [n, body] of [[name, `exit ${tool}`], ['python3', `exit ${python}`]]) chmodSync(write(bin, n, `#!/bin/sh\n${body}\n`), 0o755);
+      return spawnSync('sh', ['-c', command], { cwd: bin, env: { PATH: `${bin}:/usr/bin:/bin`, TMPDIR: bin } }).status;
+    };
+    assert.equal(exit(2, 0), 1, `${name}: its own exit 2 is a failure`);
+    assert.equal(exit(3, 0), 3, `${name}: another code is kept`);
+    assert.equal(exit(127, 0), 127, `${name}: "not found" is kept, so it can be told apart`);
+    assert.equal(exit(0, 2), 2, `${name}: the ratchet's own exit 2 still reaches the check`);
+    assert.equal(exit(0, 1), 1, `${name}: a count rise`);
+    assert.equal(exit(0, 0), 0, name);
+  }
 });
 
 test('a command that is not installed is still reported missing', () => {

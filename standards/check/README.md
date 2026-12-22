@@ -34,6 +34,15 @@ Only when neither has one does the repository's own copy run, and the row says
 so. The `package.json` scripts and the tools' config files are always the
 repository's own, so a pull request can change what they check: review them.
 
+## Interrupting and killing a run
+
+Each step runs in a process group of its own, so that its time limit ends
+everything it started. The check passes SIGINT (Ctrl-C), SIGTERM and SIGHUP on
+to that group. SIGKILL cannot be caught: killing the check's process group with
+it (`kill -9`, or a runner that escalates to it) can leave the running step
+orphaned, with no time limit left on it. Stop a run with one of the other
+signals. If it was killed, find the step's processes and end them by their ids.
+
 ## The per-rule count baseline
 
 The `ratchet` step compares today's counts with `ratchet-baseline.json`. That
@@ -42,6 +51,11 @@ number, never raise one, add a rule or delete the file. Its first version is
 created once, with `--init`, in a reviewed commit, and the row says so. When
 nothing could be compared (no baseline, unusable input) the row is a warning,
 and a failure where `strict_missing` is on.
+
+A tool that itself fails (a crash, a bad config, a time limit, a signal) is a
+failure, not that warning: nothing about the code was checked, and the baseline
+is not the reason. As with any failure, a step listed in `advisory` reports it
+as WARN.
 
 ## What the sync must ship next to this file
 

@@ -80,7 +80,7 @@ test('--mutation on rust passes cargo-mutants a diff file via --in-diff', () => 
   const t = makeTools(ALL);
   const r = run(dir, ['--mutation', '--base', 'main'], { bin: t.bin, script: installCheck() });
   assert.equal(r.code, 0, r.all);
-  assert.match(t.calls().join('\n'), /cargo mutants --in-diff \S+mutants\.diff --no-shuffle -j 2/);
+  assert.match(t.calls().join('\n'), /cargo mutants --workspace --all-features --in-diff \S+mutants\.diff --no-shuffle -j 2/);
 });
 
 test('usage errors exit 2', () => {

@@ -91,8 +91,9 @@ test('mutation runs the mutation-diff command with BASE_REF set to the base ref'
   chmodSync(join(t.bin, 'cargo'), 0o755);
   const r = run(dir, ['--mutation', '--base', 'main'], { bin: t.bin, script: installCheck() });
   assert.equal(r.code, 0, r.all);
-  assert.equal(readFileSync(seen, 'utf8').trim(), 'main');
-  assert.match(calls(t), /cargo mutants --in-diff \S+mutants\.diff --no-shuffle -j 2/);
+  // The real command calls cargo mutants more than once (it lists the mutants first): every call sees the base.
+  assert.deepEqual([...new Set(readFileSync(seen, 'utf8').trim().split('\n'))], ['main']);
+  assert.match(calls(t), /cargo mutants --workspace --all-features --in-diff \S+mutants\.diff --no-shuffle -j 2/);
 });
 
 test('mutation with no change against the base is skipped, not run on everything', () => {

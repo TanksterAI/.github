@@ -19,9 +19,9 @@ coverage = "cargo llvm-cov nextest ${CARGO_SCOPE---workspace --all-features} --l
 # BASE_REF is the branch the change will merge into. The diff runs from the
 # merge base to the working tree, so uncommitted edits count, and it is written
 # to a temporary directory, never into the repository.
-mutation-diff = "d=\"$(mktemp -d)\" && trap 'rm -rf \"$d\"' EXIT && ref=\"$(git rev-parse --verify --end-of-options \"${BASE_REF:-origin/main}^{commit}\")\" && base=\"$(git merge-base \"$ref\" HEAD)\" && git diff --no-ext-diff --no-color \"$base\" -- > \"$d/mutants.diff\" && cargo mutants --in-diff \"$d/mutants.diff\" --no-shuffle -j 2"
+mutation-diff = "d=\"$(mktemp -d)\" && trap 'rm -rf \"$d\"' EXIT && root=\"$(cargo locate-project --workspace --message-format plain)\" && cd \"$(dirname \"$root\")\" && ref=\"$(git rev-parse --verify --end-of-options \"${BASE_REF:-origin/main}^{commit}\")\" && base=\"$(git merge-base \"$ref\" HEAD)\" && cp -p \"$(git rev-parse --git-path index)\" \"$d/index\" && GIT_INDEX_FILE=\"$d/index\" git add --intent-to-add -- ':(glob)**/*.rs' && GIT_INDEX_FILE=\"$d/index\" git diff --no-ext-diff --no-textconv --text --no-color --relative --default-prefix \"$base\" -- ':(glob)**/*.rs' > \"$d/mutants.diff\" && found=\"$(cargo mutants ${MUTANTS_SCOPE---workspace --all-features} --in-diff \"$d/mutants.diff\" --list)\" && changed=\"$(GIT_INDEX_FILE=\"$d/index\" git diff --no-ext-diff --relative --name-only \"$base\" -- ':(glob)**/*.rs' ':(exclude,glob)**/tests/**' ':(exclude,glob)**/benches/**' ':(exclude,glob)**/examples/**' ':(exclude,glob)**/generated/**')\" && { [ -n \"$found\" ] || [ -z \"$changed\" ] || printf 'WARNING: mutation-diff tested NOTHING in these changed production files:\\n%s\\n' \"$changed\" >&2; } && cargo mutants ${MUTANTS_SCOPE---workspace --all-features} --in-diff \"$d/mutants.diff\" --no-shuffle -j 2"
 # Nightly only. Same denominator and arguments in every shard; SHARD is K/N.
-mutation-shard = "cargo mutants --shard \"${SHARD:?set SHARD to K/N}\" --no-shuffle -j 2"
+mutation-shard = "cargo mutants ${MUTANTS_SCOPE---workspace --all-features} --shard \"${SHARD:?set SHARD to K/N}\" --no-shuffle -j 2"
 # Always the three named checks: advisories are osv-scanner's job.
 deps = "cargo deny check licenses bans sources"
 # Comment, test-hygiene and error-swallowing rules clippy cannot express
