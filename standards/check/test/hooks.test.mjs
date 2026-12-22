@@ -2,10 +2,12 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
+import { readFileSync, rmSync } from 'node:fs';
+import { join } from 'node:path';
 import { CHECK, git, makeRepo, makeTools, write } from './helpers.mjs';
 
 const ALL = ['npm', 'python3', 'python', 'ruff', 'mypy', 'pytest', 'mutmut', 'cargo'];
-const PKG = { scripts: { format: 'biome format .', lint: 'biome lint .', typecheck: 'tsc --noEmit', test: 'vitest run' } };
+const PKG = { scripts: { 'format:check': 'biome format .', lint: 'biome lint .', typecheck: 'tsc --noEmit', test: 'vitest run' } };
 const FILES = { 'package.json': PKG, 'a.ts': 'a', '.gitignore': 'dist/\n' };
 const ON = { version: 1, edit_hook: true };
 
@@ -62,6 +64,24 @@ test('stop hook: a passing check exits 0 and still gives the size line', () => {
   assert.match(r.out, /^size-alarm: /);
 });
 
+test('stop hook: a step that could not run is said on stdout, where the person sees it, not passed over', () => {
+  const dir = makeRepo({ ...FILES, 'package.json': { scripts: {} } });
+  write(dir, 'a.ts', 'a2');
+  const r = hook(dir, '--stop-hook', {});
+  assert.equal(r.code, 0, r.out + r.err);
+  const { systemMessage } = JSON.parse(r.out);
+  assert.match(systemMessage, /not checked: typescript format, typescript lint/);
+  assert.match(systemMessage, /size-alarm: /);
+});
+
+test('stop hook: deleting quality.json alone is still held to the ratchet', () => {
+  const dir = makeRepo({ ...FILES, '.github/quality.json': { version: 1, floors: { coverage_lines: 90 } } });
+  rmSync(join(dir, '.github/quality.json'));
+  const r = hook(dir, '--stop-hook', {});
+  assert.equal(r.code, 2, r.out + r.err);
+  assert.match(r.err, /ratchet: floors\.coverage_lines was removed/);
+});
+
 test('stop hook: input that is not JSON is treated as a first stop', () => {
   const dir = makeRepo(FILES);
   write(dir, 'a.ts', 'a2');
@@ -69,6 +89,13 @@ test('stop hook: input that is not JSON is treated as a first stop', () => {
 });
 
 const edit = (dir, file) => ({ tool_name: 'Edit', cwd: dir, tool_input: { file_path: `${dir}/${file}` } });
+
+test('the kit says where the hooks do not run, wherever it offers them', () => {
+  for (const doc of ['../agent-hook.md', '../README.md', '../../template/README.md', '../../sync/README.md']) {
+    const text = readFileSync(new URL(doc, import.meta.url), 'utf8').replace(/\s+/g, ' ');
+    assert.match(text, /do not run in (claude\.ai )?Project threads or (in )?multi-repository sessions/, doc);
+  }
+});
 
 test('edit hook: off unless quality.json turns it on', () => {
   const dir = makeRepo(FILES);
@@ -86,6 +113,23 @@ test('edit hook: when on, lints and type-checks the edited file and exits 2 on f
   const r = hook(dir, '--edit-hook', edit(dir, 'a.ts'), failing());
   assert.equal(r.code, 2, r.out + r.err);
   assert.match(r.err, /FAIL +typescript/);
+});
+
+test('edit hook: switching it off in the working tree does not switch it off, and it says why', () => {
+  for (const change of [(dir) => write(dir, '.github/quality.json', { version: 1 }), (dir) => rmSync(join(dir, '.github/quality.json'))]) {
+    const dir = makeRepo({ ...FILES, '.github/quality.json': ON });
+    change(dir);
+    const r = hook(dir, '--edit-hook', edit(dir, 'a.ts'));
+    assert.equal(r.code, 2, r.out + r.err);
+    assert.match(r.err, /ratchet: edit_hook was turned off/);
+  }
+});
+
+test('edit hook: a step that could not run is said on stdout', () => {
+  const dir = makeRepo({ ...FILES, '.github/quality.json': ON, 'package.json': { scripts: {} } });
+  const r = hook(dir, '--edit-hook', edit(dir, 'a.ts'));
+  assert.equal(r.code, 0, r.out + r.err);
+  assert.match(JSON.parse(r.out).systemMessage, /not checked: typescript lint, typescript typecheck/);
 });
 
 test('edit hook: a file of no checked language, or outside the repository, is left alone', () => {

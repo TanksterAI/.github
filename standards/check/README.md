@@ -112,6 +112,9 @@ and exits 2 on failure. It does nothing unless `quality.json` sets
 `"edit_hook": true`. Set that only once the repository passes both; turning it
 off again is refused by the ratchet. See `agent-hook.md`.
 
+Neither hook is a gate: repository hooks do not run in Project threads or
+multi-repository sessions, so nothing may rely on them.
+
 ## Where it lives
 
 The one canonical path in a repository is `standards/check/check.mjs`. The

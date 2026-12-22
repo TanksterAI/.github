@@ -2316,12 +2316,41 @@ function hookInput() {
   }
 }
 
-/** Everything a session may have changed: since the merge base (committed, staged or not) and untracked files. */
-function sessionFiles(cwd, baseArg, env) {
+/**
+ * Everything a session may have changed: since the merge base (committed, staged or not) and untracked files. `deleted`
+ * is what it removed: nothing to lint, but still a change (quality.json among them). Null when git could not answer.
+ */
+function sessionChanges(cwd, baseArg, env) {
   const base = resolveBase(cwd, baseArg, env);
-  const changed = changedSince(cwd, (base && mergeBase(cwd, base)) || "HEAD");
+  const from = (base && mergeBase(cwd, base)) || "HEAD";
+  const changed = changedSince(cwd, from);
   const untracked = names(git(cwd, "ls-files", "--others", "--exclude-standard", "-z", "--"));
-  return changed && untracked ? [...new Set([...changed, ...untracked])] : null;
+  const deleted = names(
+    git(
+      cwd,
+      "diff",
+      "--relative",
+      "--name-only",
+      "--no-renames",
+      "--diff-filter=D",
+      "-z",
+      from,
+      "--",
+    ),
+  );
+  return changed && untracked && deleted
+    ? { files: [...new Set([...changed, ...untracked])], deleted }
+    : null;
+}
+
+/** A hook that exits 0 has its stderr dropped, so what was not checked is said where the person sees it. */
+function hookReport(unchecked, size = "") {
+  if (!unchecked.length) {
+    if (size) console.log(size);
+    return;
+  }
+  const what = `The hook passed, but these were not checked: ${unchecked.join(", ")}. Run: node standards/check/check.mjs --fast (--full for typecheck).`;
+  console.log(JSON.stringify({ systemMessage: size ? `${what} ${size}` : what }));
 }
 
 /**
@@ -2330,13 +2359,19 @@ function sessionFiles(cwd, baseArg, env) {
  */
 function stopHook(o, cwd, env, cleanups) {
   const again = hookInput().stop_hook_active === true;
-  const files = isRepo(cwd) ? sessionFiles(cwd, o.base, env) : [];
+  const changes = isRepo(cwd) ? sessionChanges(cwd, o.base, env) : { files: [], deleted: [] };
   const size = sizeAlarm(cwd, o.base, env);
+  const unchecked = [];
   const code =
-    files && !files.length
+    changes && !changes.files.length && !changes.deleted.length
       ? 0
-      : mainRun({ ...o, mode: "fast", hook: { scope: files } }, cwd, env, cleanups);
-  if (code === 0) console.log(size);
+      : mainRun(
+          { ...o, mode: "fast", hook: { scope: changes?.files ?? null, unchecked } },
+          cwd,
+          env,
+          cleanups,
+        );
+  if (code === 0) hookReport(unchecked, size);
   else if (again) {
     console.log(
       JSON.stringify({
@@ -2358,7 +2393,9 @@ function stopHook(o, cwd, env, cleanups) {
 function editHook(o, cwd, env, cleanups) {
   const path = hookInput().tool_input?.file_path;
   const cfg = loadConfig(cwd);
-  if (cfg.raw.edit_hook !== true || typeof path !== "string") return 0;
+  if (typeof path !== "string") return 0;
+  // On in the working tree or at the base: an edit to quality.json must not switch this off without a word.
+  if (cfg.raw.edit_hook !== true && !editHookAtBase(cwd, o.base, env)) return 0;
   let file;
   try {
     file = relative(realpathSync(cwd), realpathSync(isAbsolute(path) ? path : join(cwd, path)));
@@ -2368,18 +2405,30 @@ function editHook(o, cwd, env, cleanups) {
   if (file === ".." || file.startsWith(`..${sep}`) || isAbsolute(file)) return 0;
   const lang = detectLanguages(cwd).find((l) => EXT[l].test(file));
   if (!lang) return 0;
+  const unchecked = [];
   const code = mainRun(
     {
       ...o,
       mode: "fast",
       only: ["lint", "typecheck"],
-      hook: { scope: [file.split(sep).join("/")], lang },
+      hook: { scope: [file.split(sep).join("/")], lang, unchecked },
     },
     cwd,
     env,
     cleanups,
   );
+  if (code === 0) hookReport(unchecked);
   return code === 0 ? 0 : 2;
+}
+
+function editHookAtBase(cwd, baseArg, env) {
+  const base = resolveBase(cwd, baseArg, env);
+  const text = base && baseFile(cwd, base, ".github/quality.json").text;
+  try {
+    return JSON.parse(text).edit_hook === true;
+  } catch {
+    return false;
+  }
 }
 
 // ------------------------------------------------------------------------- main
@@ -2769,6 +2818,10 @@ function mainRun(o, cwd, env, cleanups) {
       if (row.status !== "missing") floorNote(lang, step);
     }
   }
+
+  o.hook?.unchecked.push(
+    ...rows.filter((r) => r.status === "missing").map((r) => `${r.language} ${r.step}`),
+  );
 
   // ---- summary
   const label = {

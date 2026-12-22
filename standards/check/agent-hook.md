@@ -11,6 +11,12 @@ Every command assumes `check.mjs` is at `standards/check/check.mjs` in the
 repository: the one canonical path, which the sync, the lefthook file and the
 hook snippets below all use.
 
+**Where they run.** A repository's agent hooks are read by a session that starts
+in that repository. They do not run in claude.ai Project threads or
+multi-repository sessions, and nothing reports that they did not. Never count on
+them: the Git hooks (once `lefthook install` has been run in the clone) and the
+`quality` action in CI (once its lane is on) are what check a change there.
+
 ## The two report flags
 
 | Flag | Prints | Exit |
@@ -64,8 +70,10 @@ install command.
 staged, unstaged and untracked. While it fails the hook exits 2, and the output
 on stderr goes back to the agent. Claude Code says on the next stop that it is
 already continuing because of a hook (`stop_hook_active`); the check runs again,
-and if it still fails the hook reports that and lets the agent stop. The size
-line is printed too.
+and if it still fails the hook reports that and lets the agent stop. A step that
+could not run (a missing script or tool) does not block, but is named in the same
+kind of message, so a pass is never silent about what it left out. The size line
+is printed too.
 
 ```json
 {
@@ -86,7 +94,8 @@ line is printed too.
 `--edit-hook` reads the edited file's path from the hook input and runs lint and
 type-check for its language; a failure exits 2 and is shown to the agent. The
 edit has already happened: this cannot undo it. It does nothing unless
-`.github/quality.json` sets `"edit_hook": true`. Set it only once lint and
+`.github/quality.json` sets `"edit_hook": true`, here or at the base, so editing
+the file does not switch it off unnoticed. Set it only once lint and
 type-check pass on the whole repository, or every edit reports old findings.
 
 ```json

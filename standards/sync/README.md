@@ -169,6 +169,7 @@ To accept the standard for a file of the repo's own, delete the file and run the
   `quality.json` turns it on) and `Stop` (the fast check) with their one fixed command each. Any `permissions`,
   `allow`, `deny`, `env`, `model` or other key, or a different command, makes the run fail before anything is written.
   A repo's own settings file that differs from it in any way, other keys or other hooks, is `blocked`, not replaced.
+  The hooks do not run in Project threads or multi-repository sessions: installing them gates nothing there.
 - **The hooks are not installed beside another script.** While `standards/check/check.mjs` is `blocked`, or kept different
   by `--keep-local`, `.claude/settings.json` is `blocked` too and is written after the script on every other run. Hooks
   that are already there are reported the same way; the sync never removes them.
