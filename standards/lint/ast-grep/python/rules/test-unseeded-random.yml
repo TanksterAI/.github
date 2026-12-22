@@ -1,0 +1,29 @@
+id: test-unseeded-random
+language: python
+severity: error
+message: Unseeded randomness in a test. Use random.Random(seed), or a Hypothesis strategy, and import random by its own name.
+files:
+  - '**/tests/**'
+  - '**/test/**'
+  - '**/test_*.py'
+  - '**/*_test.py'
+  - '**/conftest.py'
+rule:
+  any:
+    - kind: attribute
+      regex: '^random\.\w+$'
+      not:
+        regex: '\.(?:Random|seed)$'
+    - pattern: random.Random()
+    - pattern: Random()
+    - pattern: random.seed()
+    - kind: import_from_statement
+      regex: '^from\s+random\s+import'
+      not:
+        regex: 'import\s+\(?\s*Random\s*,?\s*\)?$'
+    - kind: import_statement
+      regex: '(?:import|,)\s*random\s+as\s'
+    - kind: attribute
+      regex: '^uuid\.uuid[1467]$'
+    - kind: import_from_statement
+      regex: '^from\s+uuid\s+import[\s\S]*\buuid[1467]\b'

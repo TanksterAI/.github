@@ -1,0 +1,7 @@
+id: cast-any
+language: python
+severity: error
+message: A cast to Any switches the type checker off. Cast to the real type, or narrow with a check.
+rule:
+  kind: call
+  regex: '^(?:\w+\.)?cast\(\s*["'']?(?:\w+\.)?Any["'']?\s*,'

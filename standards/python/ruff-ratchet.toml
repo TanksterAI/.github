@@ -1,0 +1,11 @@
+# Complexity and nesting are measured, not blocked: they are WARN-level rules.
+# This config runs only them (thresholds come from ruff.toml, stated once) and
+# the count of findings per rule may fall but never rise: see
+# lint/ratchet.py and ratchet-baseline.json. A rule that is clean in a repo is
+# removed from the baseline and stays at zero.
+extend = "ruff.toml"
+
+[lint]
+preview = true
+explicit-preview-rules = true
+select = ["C901", "PLR0911", "PLR0912", "PLR0915", "PLR1702"]

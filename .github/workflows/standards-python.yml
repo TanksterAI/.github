@@ -40,8 +40,7 @@ jobs:
       - name: Install the pinned uv
         run: |
           set -euo pipefail
-          v=$(sed -n 's/^uv==\([0-9.]*\).*/\1/p' standards/python/commands.md)
-          test -n "$v"
+          v=$(python -c "import tomllib; print(tomllib.load(open('standards/python/versions.toml','rb'))['tools']['uv'])")
           python -m pip install --quiet "uv==$v"
 
       - name: Run the baseline proofs
@@ -49,3 +48,17 @@ jobs:
           UV_PYTHON: ${{ matrix.python }}
           UV_PYTHON_DOWNLOADS: never
         run: python standards/python/test/test_python_standards.py -v
+
+      - name: Run the lint-rule proofs
+        env:
+          UV_PYTHON: ${{ matrix.python }}
+          UV_PYTHON_DOWNLOADS: never
+          REQUIRE_ALL: "1"
+        run: python standards/python/test/test_lint_rules.py -v
+
+      - name: Run the static checks and the lint-recipe and ratchet tests
+        run: |
+          set -euo pipefail
+          python standards/python/test/test_static.py
+          python standards/lint/test/test_new_language.py -v
+          python standards/lint/test/test_ratchet.py -v
