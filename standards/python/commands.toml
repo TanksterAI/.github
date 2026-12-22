@@ -28,9 +28,11 @@ deadcode = "{bin} vulture"
 # suppressions, silences that rule on its own line, so grep catches those two
 # in every file type ast-grep reads as Python. ast-grep skips everything but
 # letters before the marker (digits, underscores, any punctuation). The C locale
-# makes grep skip non-ASCII letters too, which only refuses more.
+# makes grep skip non-ASCII letters too, which only refuses more. Only the
+# virtual environment is left out, because ast-grep skips hidden directories:
+# any other name, the mutation run's directory included, can be a real package.
 # grep exits 1 for "no match"; a match or a grep error fails the command.
-ast = "{bin} ast-grep scan --config ${AST_GREP_CONFIG:-.ast-grep/python/sgconfig.yml} . && { LC_ALL=C grep -rnE --include='*.py' --include='*.pyi' --include='*.py3' --include='*.bzl' --exclude-dir=.venv --exclude-dir=mutants --exclude-dir=node_modules '#[^[:alpha:]]*ast-grep-ignore([[:space:]]*$|[[:space:]]*[^:[:space:]]|[[:space:]]*:.*ignore-needs-reason)' .; test $? -eq 1; }"
+ast = "{bin} ast-grep scan --config ${AST_GREP_CONFIG:-.ast-grep/python/sgconfig.yml} . && { LC_ALL=C grep -rnE --include='*.py' --include='*.pyi' --include='*.py3' --include='*.bzl' --include='*.bazel' --exclude-dir=.venv '#[^[:alpha:]]*ast-grep-ignore([[:space:]]*$|[[:space:]]*[^:[:space:]]|[[:space:]]*:.*ignore-needs-reason)' .; test $? -eq 1; }"
 # WARN-level rules: counted per rule, never allowed to rise (lint/ratchet.py).
 # The report is a file, not a pipe, so a non-zero exit from the tool stops the
 # command (a pipe would hide it: plain POSIX sh has no pipefail).

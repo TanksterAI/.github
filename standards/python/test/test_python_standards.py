@@ -2216,6 +2216,46 @@ class CommandsContract(unittest.TestCase):
             for probe in (FIX.root / "src" / "fixture_pkg").glob("quiet.*"):
                 probe.unlink()
 
+    def test_ast_command_refuses_a_suppression_wherever_ast_grep_reads(self) -> None:
+        need_uv(self)
+        rules = FIX.root / ".ast-grep" / "python"
+        shutil.copytree(STD.parent / "lint" / "ast-grep" / "python", rules)
+        line = "v = 1 if True else (2 if True else 3)"
+        ignore = "ast-grep-" + "ignore"
+        # Directory names a search might leave out, and every extension read as Python.
+        places = [
+            "src/fixture_pkg/mutants/quiet.py",
+            "src/fixture_pkg/node_modules/quiet.py",
+            "src/fixture_pkg/BUILD.bazel",
+            "src/fixture_pkg/quiet.bzl",
+        ]
+        # ast-grep skips what an ignore file names, and the fixture's names every "mutants".
+        # Anchor it to the root, so a package that only shares the name is read.
+        ignore_file = FIX.root / ".ignore"
+        ignored = ignore_file.read_text(encoding="utf-8")
+        try:
+            ignore_file.write_text(ignored.replace("mutants", "/mutants"), encoding="utf-8")
+            for place in places:
+                probe = FIX.root / place
+                made = not probe.parent.exists()
+                probe.parent.mkdir(exist_ok=True)
+                # The finding first, then silenced: the premise of the refusal.
+                for text, found in ((line, "nested-ternary"), (f"{line}  # {ignore}", ignore)):
+                    with self.subTest(place=place, found=found):
+                        probe.write_text(f"{text}\n", encoding="utf-8")
+                        r = self.shell("ast", "uv")
+                        self.assertNotEqual(r.returncode, 0, r.stdout + r.stderr)
+                        self.assertIn(found, r.stdout)
+                        self.assertIn(probe.name, r.stdout)
+                probe.unlink()
+                if made:
+                    probe.parent.rmdir()
+        finally:
+            ignore_file.write_text(ignored, encoding="utf-8")
+            shutil.rmtree(FIX.root / ".ast-grep")
+            for place in places:
+                (FIX.root / place).unlink(missing_ok=True)
+
     def test_ratchet_command_passes_at_the_baseline_and_fails_above_it(self) -> None:
         need_uv(self)
         shutil.copy(STD.parent / "lint" / "ratchet.py", FIX.root / "scripts" / "ratchet.py")
