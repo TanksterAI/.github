@@ -523,24 +523,63 @@ class AstCommand(unittest.TestCase):
                 self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
                 self.assertIn(path, result.stdout)
 
-    def test_a_finding_behind_a_symlink_is_found(self) -> None:
+    def test_a_link_to_code_the_scan_does_not_read_is_refused(self) -> None:
+        plain = self.HEAD + self.SLEEP + self.TAIL
+        cases = {
+            "a file of another kind": ("src/l_test.go", "../outside.inc", "outside.inc"),
+            "a file outside the repository": ("src/l_test.go", "../../ext/a_test.go", "../ext/a_test.go"),
+            "a directory outside the repository": ("linked", "../ext", "../ext/a_test.go"),
+            "an ignored directory": ("linked", "made", "made/a_test.go"),
+        }
+        for number, (how, (link, target, code)) in enumerate(cases.items()):
+            # A suppressed file may be refused by the marker search first.
+            texts = {"plain": (plain, f"./{link}: a link to code the scan does not read"),
+                     "suppressed": (self.suppressed("whole file"), "")}
+            for kind, (text, message) in texts.items():
+                with self.subTest(how, text=kind):
+                    d = self.plant(f"link-{number}-{kind}/repo", code, text)
+                    (d / ".gitignore").write_text("/made/\n", encoding="utf-8")
+                    (d / link).symlink_to(target)
+                    run(["git", "init", "-q"], d)
+                    run(["git", "add", "-A"], d)
+                    result = self.ast(d)
+                    self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                    self.assertIn(message, result.stderr)
+
+    def test_a_link_of_another_kind_without_a_suppression_is_refused(self) -> None:
         bad = (CASES / "ast-grep" / "bad_test-sleep_test.go").read_text(encoding="utf-8")
         d = self.plant("found-linked", "outside.inc", bad)
         (d / "src" / "linked_test.go").symlink_to("../outside.inc")
         result = self.ast(d)
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
-        self.assertIn("src/linked_test.go", result.stdout)
+        self.assertIn("./src/linked_test.go: a link to code the scan does not read", result.stderr)
+
+    def test_a_link_to_code_the_scan_reads_passes(self) -> None:
+        d = self.plant("inside", "real/a.go", "// Package a is clean.\npackage a\n")
+        (d / "linked").symlink_to("real")
+        (d / "src" / "a.go").symlink_to("../real/a.go")
+        (d / "loop").symlink_to(".")
+        (d / "dangling").symlink_to("nowhere")
+        self.commit_all(d)
+        result = self.ast(d)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
     def test_output_that_git_ignores_and_does_not_track_is_not_read(self) -> None:
         bad = (CASES / "ast-grep" / "bad_test-sleep_test.go").read_text(encoding="utf-8")
         d = self.plant("output", "src/a.go", "// Package a is clean.\npackage a\n")
-        (d / ".gitignore").write_text("/vendor/\nnode_modules/\n", encoding="utf-8")
+        odd = ["\u00e9", "[cache]", "sp ", "a*b", "q?", "{x,y}", "back\\slash", 'qu"ote', "!bang"]
+        patterns = ["/vendor/", "node_modules/"]
+        patterns += ["/" + re.sub(r"([\[\]*?{}\\ !])", r"\\\1", name) + "/" for name in odd]
+        (d / ".gitignore").write_text("\n".join(patterns) + "\n", encoding="utf-8")
         self.commit_all(d)
-        for path in ("vendor/x/a_test.go", "node_modules/x/a_test.go"):
-            (d / path).parent.mkdir(parents=True, exist_ok=True)
-            (d / path).write_text(bad, encoding="utf-8")
+        for directory in ("vendor/x", "node_modules/x", *odd):
+            (d / directory).mkdir(parents=True)
+            (d / directory / "a_test.go").write_text(bad, encoding="utf-8")
         result = self.ast(d)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        # The control: the same finding in a tracked file is reported.
+        (d / "src" / "a_test.go").write_text(bad, encoding="utf-8")
+        self.assertEqual(self.ast(d).returncode, 1)
 
 
 FIXTURE_MOD = 'module example.com/fixture\n\ngo 1.24\n\nrequire pgregory.net/rapid v{rapid}\n'

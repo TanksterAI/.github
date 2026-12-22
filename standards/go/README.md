@@ -54,9 +54,11 @@ string or prose, with or without a rule id or a reason. It searches every `.go`
 file, build output included. Fix the code the rule reports, or change the rule
 here.
 
-**An ignore file hides nothing from the rules.** The scan reads hidden files,
-ignored files and symlinks. It leaves out only what git both ignores and does
-not track.
+**An ignore file hides nothing from the rules.** The scan reads hidden files
+and ignored files. It leaves
+out only what git both ignores and does
+not track. No link is followed: a linked directory or `.go` file must resolve
+to code that is read at its own path, or the command fails.
 
 ### Not lintable
 

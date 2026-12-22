@@ -2267,7 +2267,6 @@ class CommandsContract(unittest.TestCase):
             "parent .ignore": ("src/a.py", "../.ignore", "a.py"),
             ".gitignore, committed all the same": ("src/a.py", ".gitignore", "src/a.py"),
             "info/exclude, committed all the same": ("src/a.py", ".git/info/exclude", "src/a.py"),
-            "behind a symlink": ("outside.inc", "", ""),
         }
         cmd = self.commands()["ast"].replace("{bin}", "")
         env = {"PATH": f"{FIX.root / '.venv' / 'bin'}{os.pathsep}{os.environ['PATH']}"}
@@ -2287,9 +2286,6 @@ class CommandsContract(unittest.TestCase):
         for how, (path, ignore_file, entry) in hidden.items():
             with self.subTest(how), tempfile.TemporaryDirectory() as tmp:
                 d = repo(tmp, path)
-                if how == "behind a symlink":
-                    path = "linked.py"
-                    (d / path).symlink_to("outside.inc")
                 commit_all(d)
                 if ignore_file:
                     (d / ignore_file).parent.mkdir(parents=True, exist_ok=True)
@@ -2302,13 +2298,59 @@ class CommandsContract(unittest.TestCase):
         with self.subTest("untracked output"), tempfile.TemporaryDirectory() as tmp:
             d = repo(tmp, "src/a.py")
             (d / "src" / "a.py").write_text("v = 1\n", encoding="utf-8")
-            (d / ".gitignore").write_text("/mutants/\n/build/\n", encoding="utf-8")
+            odd = ["\u00e9", "[cache]", "sp ", "a*b", "q?", "{x,y}", "back\\slash", 'qu"ote', "!bang"]
+            patterns = ["/mutants/", "/build/"]
+            patterns += ["/" + re.sub(r"([\[\]*?{}\\ !])", r"\\\1", name) + "/" for name in odd]
+            (d / ".gitignore").write_text("\n".join(patterns) + "\n", encoding="utf-8")
             commit_all(d)
-            for path in ("mutants/a.py", "build/lib/a.py", ".venv/a.py"):
+            made = [f"{name}/a.py" for name in odd]
+            for path in ("mutants/a.py", "build/lib/a.py", ".venv/a.py", *made):
                 (d / path).parent.mkdir(parents=True, exist_ok=True)
                 (d / path).write_text(line, encoding="utf-8")
             r = run(["bash", "-c", cmd], d, env)
             self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+
+        # A link is not followed: it must point to code the scan reads at its own path.
+        marker = "ast-grep-" + "ignore"
+        silenced = f"# {marker}\n\n{line}"
+        links = {
+            "a file of another kind": ("src/l.py", "../outside.inc", "outside.inc"),
+            "a file outside the repository": ("src/l.py", "../../ext/a.py", "../ext/a.py"),
+            "a directory outside the repository": ("linked", "../ext", "../ext/a.py"),
+            "an ignored directory": ("linked", "made", "made/a.py"),
+        }
+        for how, (link, target, code) in links.items():
+            with self.subTest(how), tempfile.TemporaryDirectory() as tmp:
+                d = repo(tmp, code)
+                (d / code).write_text(silenced, encoding="utf-8")
+                (d / "src").mkdir(exist_ok=True)
+                (d / ".gitignore").write_text("/made/\n", encoding="utf-8")
+                (d / link).symlink_to(target)
+                for argv in (["git", "init", "-q"], ["git", "add", "-A"]):
+                    run(argv, d)
+                r = run(["bash", "-c", cmd], d, env)
+                self.assertNotEqual(r.returncode, 0, r.stdout + r.stderr)
+                self.assertIn(f"./{link}: a link to code the scan does not read", r.stderr)
+
+        with self.subTest("links to code the scan reads"), tempfile.TemporaryDirectory() as tmp:
+            d = repo(tmp, "real/a.py")
+            (d / "real" / "a.py").write_text("v = 1\n", encoding="utf-8")
+            (d / "linked").symlink_to("real")
+            (d / "b.py").symlink_to("real/a.py")
+            (d / "loop").symlink_to(".")
+            (d / "dangling").symlink_to("nowhere")
+            commit_all(d)
+            r = run(["bash", "-c", cmd], d, env)
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+
+        # A virtual environment with a committed file is read, so its suppressions count.
+        with self.subTest("committed .venv"), tempfile.TemporaryDirectory() as tmp:
+            d = repo(tmp, ".venv/a.py")
+            (d / ".venv" / "a.py").write_text(f"v = 1  # {marker}\n", encoding="utf-8")
+            commit_all(d)
+            r = run(["bash", "-c", cmd], d, env)
+            self.assertNotEqual(r.returncode, 0, r.stdout + r.stderr)
+            self.assertIn(".venv/a.py", r.stdout)
 
     def test_ratchet_command_passes_at_the_baseline_and_fails_above_it(self) -> None:
         need_uv(self)

@@ -29,15 +29,16 @@ deadcode = "{bin} vulture"
 # in every file type ast-grep reads as Python. ast-grep skips everything but
 # letters before the marker (digits, underscores, any punctuation). The C locale
 # makes grep skip non-ASCII letters too, which only refuses more. The search
-# leaves out only the virtual environment: any other name, the mutation run's
+# leaves out only the virtual environment (see below): any other name, the mutation run's
 # directory included, can be a real package. grep exits 1 for "no match"; a match or a grep error fails the command.
 #
-# The scan reads every file, whatever hides it: hidden names, ignore files and
-# symlinks. It leaves out only what git both ignores and does not track, which a
-# fresh checkout does not have (build output, installed packages). Where git
-# cannot answer, nothing is left out.
-# The virtual environment is left out too, unless git tracks a file in one.
-ast = "{ set -- --follow --no-ignore hidden --no-ignore dot --no-ignore exclude --no-ignore global --no-ignore parent --no-ignore vcs --globs '!.git'; set -f; IFS=\"$(printf '\\nx')\"; IFS=\"${IFS%x}\"; for p in $(git ls-files --others --ignored --exclude-standard --directory 2>/dev/null); do case \"$p\" in \"./\"|*[][*?{}\\\\]*|*' ') ;; *) set -- \"$@\" --globs \"!/$p\" ;; esac; done; unset IFS; set +f; [ -n \"$(git ls-files -- ':(glob)**/.venv/**' 2>/dev/null)\" ] || set -- \"$@\" --globs '!.venv'; } && {bin} ast-grep scan --config ${AST_GREP_CONFIG:-.ast-grep/python/sgconfig.yml} . \"$@\" && { LC_ALL=C grep -rnE --include='*.py' --include='*.pyi' --include='*.py3' --include='*.bzl' --include='*.bazel' --exclude-dir=.venv '#[^[:alpha:]]*ast-grep-ignore([[:space:]]*$|[[:space:]]*[^:[:space:]]|[[:space:]]*:.*ignore-needs-reason)' .; test $? -eq 1; }"
+# The scan reads every file, whatever hides it: hidden names and ignore files.
+# It leaves out only what git both ignores and does not track, which a fresh
+# checkout does not have (build output, installed packages). Where git cannot
+# answer, nothing is left out. No link is followed: a linked directory or source
+# file must resolve to code the scan reads at its own path, or the command fails.
+# The virtual environment is left out of both, unless git tracks a file in one.
+ast = "find . -name .git -prune -o -type l -exec sh -c 'root=$(pwd -P); bad=0; for f do case \"$f\" in *.py|*.pyi|*.py3|*.bzl|*.bazel) named=1 ;; *) named= ;; esac; [ -n \"$named\" ] || [ -d \"$f\" ] || continue; git check-ignore -q -- \"$f\" 2>/dev/null && continue; t=$(realpath -- \"$f\" 2>/dev/null); case \"$t\" in \"$root\"/.git|\"$root\"/.git/*) ;; \"$root\"|\"$root\"/*) if git check-ignore -q -- \"$t\" 2>/dev/null; then :; elif [ -d \"$t\" ]; then continue; else case \"$t\" in *.py|*.pyi|*.py3|*.bzl|*.bazel) continue ;; esac; fi ;; esac; echo \"$f: a link to code the scan does not read\" >&2; bad=1; done; exit $bad' sh {} + && { set -- --no-ignore hidden --no-ignore dot --no-ignore exclude --no-ignore global --no-ignore parent --no-ignore vcs --globs '!.git'; set -f; IFS=\"$(printf '\\nx')\"; IFS=\"${IFS%x}\"; for p in $(git ls-files -z --others --ignored --exclude-standard --directory 2>/dev/null | tr '\\n\\0' '\\001\\n' | sed 's/[][*?{}\\\\ !]/\\\\&/g'); do case \"$p\" in \"./\") ;; *) set -- \"$@\" --globs \"!/$p\" ;; esac; done; unset IFS; set +f; skip=; [ -n \"$(git ls-files -- ':(glob)**/.venv/**' 2>/dev/null)\" ] || { set -- \"$@\" --globs '!.venv'; skip=--exclude-dir=.venv; }; } && {bin} ast-grep scan --config ${AST_GREP_CONFIG:-.ast-grep/python/sgconfig.yml} . \"$@\" && { LC_ALL=C grep -rnE --include='*.py' --include='*.pyi' --include='*.py3' --include='*.bzl' --include='*.bazel' $skip '#[^[:alpha:]]*ast-grep-ignore([[:space:]]*$|[[:space:]]*[^:[:space:]]|[[:space:]]*:.*ignore-needs-reason)' .; test $? -eq 1; }"
 # WARN-level rules: counted per rule, never allowed to rise (lint/ratchet.py).
 # The report is a file, not a pipe, so a non-zero exit from the tool stops the
 # command (a pipe would hide it: plain POSIX sh has no pipefail).
