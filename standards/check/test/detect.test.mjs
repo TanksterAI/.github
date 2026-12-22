@@ -52,8 +52,8 @@ test('python repo (pyproject.toml): ruff, ruff format, mypy, pytest', () => {
   const r = run(dir, [], { bin: t.bin });
   assert.equal(r.code, 0, r.all);
   const c = t.calls().join('\n');
-  assert.match(c, /ruff format --check -- \./);
-  assert.match(c, /ruff check -- \./);
+  assert.match(c, /ruff format --check --force-exclude -- \./);
+  assert.match(c, /ruff check --force-exclude -- \./);
   assert.match(c, /mypy \./);
   assert.match(c, /pytest/);
 });

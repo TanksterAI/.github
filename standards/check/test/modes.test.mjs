@@ -36,8 +36,8 @@ test('--fast: a staged python file runs ruff on that file only', () => {
   const r = run(dir, ['--fast'], { bin: t.bin });
   assert.equal(r.code, 0, r.all);
   const c = t.calls().join('\n');
-  assert.match(c, /ruff check -- m\.py/);
-  assert.match(c, /ruff format --check -- m\.py/);
+  assert.match(c, /ruff check --force-exclude -- m\.py/);
+  assert.match(c, /ruff format --check --force-exclude -- m\.py/);
   assert.doesNotMatch(c, /pytest|mypy/);
 });
 
@@ -133,7 +133,7 @@ test('a staged file whose name looks like an option reaches ruff after -- and wi
   const r = run(dir, ['--fast'], { bin: t.bin });
   assert.equal(r.code, 0, r.all);
   const c = t.calls().join('\n');
-  assert.match(c, /ruff check -- \.\/--select=ALL\.py/);
+  assert.match(c, /ruff check --force-exclude -- \.\/--select=ALL\.py/);
   assert.doesNotMatch(c, /ruff check --select/);
 });
 

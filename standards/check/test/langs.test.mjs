@@ -107,7 +107,7 @@ test('every command string of the real files: a tool it needs is named when it i
   const script = installAll();
   const t = makeTools(['go', 'python3', 'golangci-lint']);
   shim(t.bin, 'golangci-lint', 'case "$*" in *--version*) exit 0;; esac\nexit 127');
-  assert.match(run(dir, ['--only', 'ratchet'], { bin: t.bin, script }).out, /WARN\s+go\s+ratchet\s+ratchet: exit 127/);
+  assert.match(run(dir, ['--only', 'ratchet'], { bin: t.bin, script }).out, /FAIL\s+go\s+ratchet\s+ratchet: exit 127/);
   const none = makeTools(['go', 'python3']);
   assert.match(run(dir, ['--only', 'ratchet'], { bin: none.bin, script }).out, /MISSING\s+go\s+ratchet\s+ratchet: golangci-lint: command not found/);
 });

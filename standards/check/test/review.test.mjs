@@ -1,9 +1,10 @@
 // Scope of data-driven checks, Go mutation, timeouts, delegation order, scripts placeholder and fixture isolation.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { readFileSync, existsSync } from 'node:fs';
 import { join, dirname } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { spawn } from 'node:child_process';
 import { makeRepo, makeTools, run, git, write, installCheck, realPython, realGo, tempDir, TS_PKG } from './helpers.mjs';
 import { runCmd, downgradeRatchet, classifyText, buildCommentTable } from '../check.mjs';
 
@@ -18,7 +19,17 @@ test('lint_scope "diff" keeps data-driven Python format and lint on the changed 
   run(dir, ['--only', 'format,lint', '--base', 'main'], { bin: t.bin, script: installCheck({ python: { commands: realPython().commands.text, versions: realPython().versions.text } }) });
   const calls = t.calls().filter((c) => /ruff (check|format --check)/.test(c) && !/--version/.test(c));
   assert.equal(calls.length, 2, t.calls().join('\n'));
-  for (const c of calls) assert.ok(/-- a\.py$/.test(c), c);
+  for (const c of calls) assert.ok(/ --force-exclude -- a\.py$/.test(c), c);
+});
+
+test('lint_scope "diff" lints a changed notebook along with the changed Python files', () => {
+  const dir = makeRepo({ ...PY, 'n.ipynb': '{}\n', '.github/quality.json': { version: 1, lint_scope: 'diff' } });
+  git(dir, 'checkout', '-q', '-b', 'topic'); write(dir, 'a.py', 'x = 2\n'); write(dir, 'n.ipynb', '{ }\n'); git(dir, 'commit', '-qam', 'c');
+  const t = makeTools(PYTOOLS);
+  run(dir, ['--only', 'format,lint', '--base', 'main'], { bin: t.bin });
+  const calls = t.calls().filter((c) => /ruff (check|format --check)/.test(c) && !/--version/.test(c));
+  assert.equal(calls.length, 2, t.calls().join('\n'));
+  for (const c of calls) assert.ok(/ -- a\.py n\.ipynb$/.test(c), c);
 });
 
 test('Go: an explicit mutation request runs mutation-diff', () => {
@@ -41,17 +52,53 @@ for (const [kind, files, want] of [['uv', { 'uv.lock': '' }, /^uv run --frozen p
   });
 }
 
-test('a step that ignores SIGTERM is still ended at the time limit', () => {
-  const t0 = Date.now();
-  const r = runCmd(['sh', '-c', 'trap "" TERM; exec sleep 20'], tempDir('to-'), process.env, false, 'x', 300);
-  assert.equal(r.status, 'fail');
-  assert.equal(r.detail, 'timed out');
-  assert.ok(Date.now() - t0 < 10000);
+const alive = (pid) => {
+  try { process.kill(pid, 0); } catch { return false; }
+  // A zombie has ended; it is only waiting to be reaped.
+  try { return !/^State:\s+Z/m.test(readFileSync(`/proc/${pid}/status`, 'utf8')); } catch { return true; }
+};
+const pause = (ms) => new Promise((done) => setTimeout(done, ms));
+const gone = async (pid) => {
+  for (let i = 0; i < 100 && alive(pid); i++) await pause(50);
+  return !alive(pid);
+};
+// The shell waits on a real grandchild, as `uv run` does.
+const PARENT = 'sleep 30 & echo $! > "$0"; wait';
+
+for (const [name, script, grace] of [
+  ['stops on SIGTERM', PARENT, 20000],
+  ['ignores SIGTERM', `trap "" TERM; ${PARENT}`, 300],
+]) {
+  test(`at the time limit a grandchild that ${name} is ended too`, async () => {
+    const pidFile = join(tempDir('to-'), 'pid');
+    const t0 = Date.now();
+    const r = runCmd(['sh', '-c', script, pidFile], tempDir('to-'), process.env, false, 'x', 500, grace);
+    assert.deepEqual([r.status, r.detail], ['fail', 'timed out']);
+    assert.ok(Date.now() - t0 < 10000);
+    assert.ok(await gone(Number(readFileSync(pidFile, 'utf8'))), 'the grandchild is still running');
+  });
+}
+
+test('an interrupt of the check reaches the step it is running', async () => {
+  const pidFile = join(tempDir('int-'), 'pid');
+  const code = `import { runCmd } from ${JSON.stringify(pathToFileURL(join(HERE, 'check.mjs')).href)};
+    runCmd(['sh', '-c', 'sleep 30 & echo $! > "$0"; wait', ${JSON.stringify(pidFile)}], '.', process.env, false, 'x');`;
+  const check = spawn(process.execPath, ['--input-type=module', '-e', code], { detached: true, stdio: 'ignore' });
+  for (let i = 0; i < 200 && !(existsSync(pidFile) && readFileSync(pidFile, 'utf8').trim()); i++) await pause(50);
+  const pid = Number(readFileSync(pidFile, 'utf8'));
+  // What a terminal does on Ctrl-C: the signal goes to the whole foreground group. SIGTERM, since a background sleep ignores SIGINT.
+  process.kill(-check.pid, 'SIGTERM');
+  assert.ok(await gone(pid), 'the step outlived the interrupted check');
 });
 
-test('only a real non-1 exit of a ratchet is downgraded: a timeout or a signal stays a failure', () => {
+test('a command that is not installed is still reported missing', () => {
+  const r = runCmd(['no-such-tool-here'], tempDir('to-'), process.env, false);
+  assert.deepEqual([r.status, r.detail], ['missing', 'no-such-tool-here not found']);
+});
+
+test('only exit 2 of a ratchet is downgraded: another code, a timeout or a signal stays a failure', () => {
   const row = (detail) => ({ status: 'fail', detail });
-  for (const detail of ['ratchet: timed out', 'ratchet: exit SIGKILL', 'ratchet: exit 1'])
+  for (const detail of ['ratchet: timed out', 'ratchet: exit SIGKILL', 'ratchet: exit 1', 'ratchet: exit 126', 'ratchet: exit 137'])
     assert.equal(downgradeRatchet(row(detail), false).status, 'fail', detail);
   assert.equal(downgradeRatchet(row('ratchet: exit 2'), false).status, 'warn');
   assert.equal(downgradeRatchet(row('ratchet: exit 2'), true).status, 'missing');

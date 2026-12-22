@@ -103,6 +103,8 @@ const ONLY = {
 const stepKey = (step) => (step === "lint:typed" ? "lint" : step);
 const WARN_RATIO = 0.75;
 const STEP_TIMEOUT_MS = 30 * 60 * 1000;
+// How long a timed-out step has to stop after SIGTERM before it is killed.
+const KILL_GRACE_MS = 5000;
 // A probe may start a cold toolchain (rustup, uv), so a run waits; a session hook does not.
 const PROBE_TIMEOUT_MS = 60 * 1000;
 const PREFLIGHT_PROBE_TIMEOUT_MS = 4000;
@@ -390,7 +392,7 @@ export function detectLanguages(cwd) {
 
 const EXT = {
   typescript: /\.(ts|tsx|js|jsx|mjs|cjs|mts|cts|json|jsonc|css)$/,
-  python: /\.pyi?$/,
+  python: /\.(pyi?|ipynb)$/,
   rust: /\.rs$/,
   go: /\.go$/,
 };
@@ -806,8 +808,8 @@ function plan(lang, step, ctx) {
       return {
         cmd:
           step === "lint"
-            ? [...ruff, "check", "--", ...tgt]
-            : [...ruff, "format", "--check", "--", ...tgt],
+            ? [...ruff, "check", "--force-exclude", "--", ...tgt]
+            : [...ruff, "format", "--check", "--force-exclude", "--", ...tgt],
       };
     }
     if (step === "typecheck") {
@@ -860,37 +862,92 @@ function plan(lang, step, ctx) {
 // ---------------------------------------------------------------------- running
 
 /**
- * A ratchet's exit 1 is a count rise. Another exit code (2: no baseline, bad input) means nothing was compared: a loud
- * warning, and a check that could not run (MISSING) where strict_missing is on. A timeout or a signal stays a failure.
+ * A ratchet's exit 2 (no baseline, bad input) means nothing was compared: a loud warning, and a check that could not run
+ * (MISSING) where strict_missing is on. Exit 1 (a count rise), any other code, a timeout or a signal stays a failure.
  */
 export function downgradeRatchet(row, strictMissing) {
-  if (row.status !== "fail" || !/: exit (?!1$)\d+$/.test(row.detail)) return row;
+  if (row.status !== "fail" || !/: exit 2$/.test(row.detail)) return row;
   row.status = strictMissing ? "missing" : "warn";
   row.detail +=
     " (not a count rise: the baseline is created once with --init in a reviewed commit)";
   return row;
 }
 
-export function runCmd(cmd, cwd, env, toStderr, shown = cmd.join(" "), limit = STEP_TIMEOUT_MS) {
+/**
+ * Runs a step's command in a process group of its own, so a time limit ends everything it started, not only the process
+ * that was launched (`uv run` cannot pass SIGKILL on). The group gets SIGTERM, then SIGKILL. Signals sent to this
+ * process, Ctrl-C among them, are passed to the group. The outcome goes back on file descriptor 3.
+ */
+const SUPERVISOR = `
+const { spawn } = require("node:child_process");
+const { writeSync } = require("node:fs");
+const [limit, grace, file, ...args] = process.argv.slice(1);
+const own = process.platform !== "win32";
+const child = spawn(file, args, { stdio: "inherit", detached: own });
+const send = (signal) => {
+  try {
+    if (own) process.kill(-child.pid, signal);
+    else child.kill(signal);
+    return true;
+  } catch {
+    return false;
+  }
+};
+const done = (outcome) => {
+  writeSync(3, JSON.stringify(outcome));
+  process.exit(0);
+};
+for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"]) process.on(signal, () => send(signal));
+let timedOut = false;
+let ended = null;
+setTimeout(() => {
+  timedOut = true;
+  send("SIGTERM");
+  setInterval(() => {
+    if (ended && !(own && send(0))) done({ timedOut });
+  }, 50);
+  setTimeout(() => {
+    send("SIGKILL");
+    done({ timedOut });
+  }, Number(grace));
+}, Number(limit));
+child.on("error", (e) => done({ error: { code: e.code, message: e.message } }));
+child.on("exit", (status, signal) => {
+  ended = { status, signal };
+  if (!timedOut) done(ended);
+});
+`;
+
+export function runCmd(
+  cmd,
+  cwd,
+  env,
+  toStderr,
+  shown = cmd.join(" "),
+  limit = STEP_TIMEOUT_MS,
+  grace = KILL_GRACE_MS,
+) {
   const t0 = Date.now();
   (toStderr ? console.error : console.log)(`$ ${shown}`);
-  const r = spawnSync(cmd[0], cmd.slice(1), {
-    cwd,
-    env,
-    stdio: ["ignore", toStderr ? 2 : 1, 2],
-    timeout: limit,
-    // A step that ignores SIGTERM must not outlast the limit.
-    killSignal: "SIGKILL",
-  });
+  const sup = spawnSync(
+    process.execPath,
+    ["-e", SUPERVISOR, "--", `${limit}`, `${grace}`, ...cmd],
+    {
+      cwd,
+      env,
+      stdio: ["ignore", toStderr ? 2 : 1, 2, "pipe"],
+      encoding: "utf8",
+    },
+  );
   const ms = Date.now() - t0;
+  const r = sup.output?.[3]
+    ? JSON.parse(sup.output[3])
+    : { error: sup.error, status: sup.status, signal: sup.signal };
+  if (r.timedOut) return { status: "fail", detail: "timed out", ms };
   if (r.error)
     return r.error.code === "ENOENT"
       ? { status: "missing", detail: `${cmd[0]} not found`, ms }
-      : {
-          status: "fail",
-          detail: r.error.code === "ETIMEDOUT" ? "timed out" : String(r.error.message),
-          ms,
-        };
+      : { status: "fail", detail: String(r.error.message), ms };
   return r.status === 0
     ? { status: "pass", ms }
     : { status: "fail", detail: `exit ${r.status ?? r.signal}`, ms };

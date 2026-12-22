@@ -104,6 +104,8 @@ blocks a `PreToolUse` hook (exit 1 does not):
 node "$CLAUDE_PROJECT_DIR/standards/check/check.mjs" --fast >&2 || exit 2
 ```
 
+The hook matches every Bash call, so while the check fails it also blocks the commands needed to repair the failure.
+
 lefthook's pre-commit already enforces the same check at `git commit`, whatever
 tool makes the commit.
 
