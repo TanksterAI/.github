@@ -76,14 +76,15 @@ export const cases = {
       '// Tracked as LIN-12 in a.ts#L10-L20\n',
       '// Tracked as ADR-12\n',
       '// Tracked as TEST-NET-4\n',
+      // Every language shares one list, and it names no decision record or address block.
+      '// Decided in ADR-020.\n',
+      '// The address 192.0.2.1 is in TEST-NET-1.\n',
     ],
     good: [
       '// The key is RSA-2048, the digest SHA-256 and the text UTF-8 or UTF-16.\n',
       '// The flaw was assigned CVE-2024-1234 upstream.\n',
       '// Tags follow BCP-47, and RUSTSEC-2024-0001 does not apply here.\n',
       '// Mirrors https://github.com/o/r/blob/main/a.ts#L10-L20 and b.ts#L7\n',
-      '// Decided in ADR-020 and ADR-0007.\n',
-      '// The address 192.0.2.1 is in TEST-NET-1, not TEST-NET-2 or TEST-NET-3.\n',
     ],
   },
   'no-alias-reexport': {
