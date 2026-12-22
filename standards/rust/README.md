@@ -73,6 +73,15 @@ check: osv-scanner covers those). All are free and open source.
 10. Know what the diff run cannot see: a change to nothing but `Cargo.toml`
     or a file pulled in by `include_str!` exits 0 with `Diff file is empty`.
 
+## Calling Claude from Rust
+
+A new Rust service that calls the Claude API uses the official
+[Rust SDK](https://claude.com/changelog/rust-sdk-for-claude-api), the
+`anthropic` crate, rather than a hand-written HTTP client or a community crate.
+Pin it exactly (`=` before the version in `Cargo.toml`) and commit
+`Cargo.lock`: it is in public beta, and before its first stable release a minor
+release may break the build. Upgrade it in its own pull request.
+
 ## Deliberate omissions
 
 - **No `#![forbid(unsafe_code)]` per crate:** the workspace lint does it, in one place.
