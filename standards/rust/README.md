@@ -68,7 +68,10 @@ check: osv-scanner covers those). All are free and open source.
    Install ast-grep too, at the version in its `[cross-language]` table:
    `npm install --global --ignore-scripts @ast-grep/cli@VERSION`, or the PyPI
    package `ast-grep-cli`.
-6. Run every command in `commands.toml`. They cover every workspace member
+6. Run every command in `commands.toml`. The sync places it, and owns it, at
+   `standards/rust/`, with `versions.toml` beside it, `scripts/ratchet.py`,
+   `scripts/unsafe-allowlist.py` and `.ast-grep/rust/`. The commands cover every
+   workspace member
    and every feature; a repo where that cannot work sets the scope variable
    described at the top of that file.
 7. Install the Git hooks. Run `npm install --global lefthook@VERSION` with the version

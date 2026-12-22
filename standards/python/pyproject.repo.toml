@@ -86,11 +86,6 @@ addopts = ["-ra"]
 # an unknown option or unregistered marker is an error, an unexpected xpass fails.
 strict = true
 
-# --- coverage.py (driven by pytest-cov: `pytest --cov`) -----------------------
-[tool.coverage.run]
-source = ["src"]
-branch = true
-
 # --- mutmut 3: mutation testing on the diff -----------------------------------
 # `mutmut run` alone mutates every file under source_paths (the full run).
 # mutmut-diff.py fills the managed block below with the files a branch changed,
@@ -101,3 +96,8 @@ do_not_mutate = []
 # >>> mutmut-diff (managed by mutmut-diff.py; keep empty in git)
 only_mutate = []
 # <<< mutmut-diff
+
+# --- coverage.py (driven by pytest-cov: `pytest --cov`) -----------------------
+[tool.coverage.run]
+source = ["src"]
+branch = true

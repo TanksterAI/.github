@@ -45,17 +45,17 @@ Every pin, with the date it was checked against PyPI, is in `versions.toml`.
    from then on the repo owns them. Every table is in exactly one of the two
    files. Keep the `# >>> mutmut-diff` / `# <<< mutmut-diff` markers, which sit
    inside the `[tool.mutmut]` table of the repo file.
-3. **Copy the helper and the test files.** `mutmut-diff.py` to `scripts/mutmut-diff.py`,
-   `hypothesis_conftest.py` to `tests/conftest.py`, and `hypothesis_example_test.py`
-   to `tests/test_properties.py` (then replace the example function with your own
-   code). Add `mutants/`, `*.mutmut-diff.lock`, `*.mutmut-diff.tmp` and
-   `*.mutmut-diff.saved` to `.gitignore`.
-4. **Copy the ast-grep rules.** The whole of `lint/ast-grep/python/` (the config and its
-   `rules/` directory) to `.ast-grep/python/`, where the `ast` command looks for it.
-5. **Copy the ratchet.** `ruff-ratchet.toml` to the repo root and `lint/ratchet.py` to
-   `scripts/ratchet.py`; run the repo's formatter over the copied script. The config
-   extends `ruff.toml`: in a repo whose Ruff tables are in `pyproject.toml`, make it extend
-   that file instead.
+3. **Know what the sync places.** It writes, and owns, `standards/python/commands.toml`
+   and `versions.toml` (the check script reads them), `scripts/mutmut-diff.py`,
+   `scripts/ratchet.py`, `ruff-ratchet.toml` and `.ast-grep/python/`. Do not edit
+   them: a change goes into the standards repository. The synced `ruff-ratchet.toml`
+   extends `pyproject.toml`, so the Ruff tables live there.
+4. **Copy the test files.** `hypothesis_conftest.py` to `tests/conftest.py`, and
+   `hypothesis_example_test.py` to `tests/test_properties.py` (then replace the
+   example function with your own code). Add `mutants/`, `*.mutmut-diff.lock`,
+   `*.mutmut-diff.tmp` and `*.mutmut-diff.saved` to `.gitignore`.
+5. **Set your package names** in the repo-owned tables (`your_package` in the import
+   rules is a placeholder, and the `imports` step fails until it is real).
 6. **Create the baseline.** Write the ratchet's Ruff report to a file as the `ratchet`
    command does, then run `scripts/ratchet.py` on it with its update and init options (its
    docstring shows how). Commit `ratchet-baseline.json` and put it under code owners: a

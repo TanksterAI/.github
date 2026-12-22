@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# ruff: noqa: E501, EXE001, FURB167, RUF100, TRY004  # reason: managed file, linted in the standards
+# fmt: off
 """A per-rule count ratchet: the number of findings of a rule may fall, never rise.
 
 Standard library only (Python 3.11+). It is how WARN-level rules (complexity,
