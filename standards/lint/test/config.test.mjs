@@ -6,6 +6,7 @@ import { test } from 'node:test';
 import {
   adoption,
   bin,
+  eslint,
   exec,
   fragment,
   lint,
@@ -336,4 +337,30 @@ test('every script the lint slice ships follows the house format and rules', () 
     { cwd: dir },
   );
   assert.equal(result.status, 0, result.out);
+});
+
+// Only the two managed files copied to the root are left alone; the same suffix elsewhere is the repository's own code.
+test('a repository file named *.shared.mjs is linted by Biome and ESLint', () => {
+  const own = ['src/greet/colour.shared.mjs', 'src/greet/eslint.shared.mjs'];
+  const code = 'export const value = () => {\n  debugger;\n  let kept = 1;\n  return kept;\n};\n';
+  const dir = makeLintProject(Object.fromEntries(own.map((file) => [file, code])));
+  for (const file of own) {
+    const biomeRun = exec(bin('biome'), ['lint', file], { cwd: dir });
+    assert.match(biomeRun.out, /noDebugger/, file);
+    assert.ok(eslint(dir, [file]).rules.has('functional/no-let'), file);
+  }
+});
+
+test('the two managed *.shared.mjs files at the root are not held to the repository ESLint rules', () => {
+  const dir = makeLintProject();
+  const result = eslint(dir, ['eslint.shared.mjs', 'depcruise.shared.mjs'], {
+    extra: ['--no-warn-ignored'],
+  });
+  assert.deepEqual(result.messages, []);
+});
+
+test('the count collector leaves only the managed root files alone', () => {
+  const dir = makeLintProject({ 'src/greet/eslint.shared.mjs': 'export const kept = 1; // TODO\n' });
+  const result = exec(process.execPath, ['standards/lint/counts.mjs'], { cwd: dir });
+  assert.match(result.stdout, /comment-markers/, result.out);
 });

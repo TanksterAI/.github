@@ -62,7 +62,11 @@ const report = (name, result) => {
 };
 
 const astGrep = (cwd) => {
-  const globs = settings.ignore.flatMap((glob) => ['--globs', `!${glob}`]);
+  // The list names a root file without a slash; ast-grep would leave that name alone in every folder.
+  const globs = settings.ignore.flatMap((glob) => [
+    '--globs',
+    `!${glob.includes('/') ? glob : `/${glob}`}`,
+  ]);
   const result = tool(
     'ast-grep',
     [

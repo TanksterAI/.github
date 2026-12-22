@@ -13,7 +13,8 @@
     "**/.wrangler/**",
     "**/.stryker-tmp/**",
     "**/worker-configuration.d.ts",
-    "**/*.shared.mjs",
+    "eslint.shared.mjs",
+    "depcruise.shared.mjs",
     "**/*.json"
   ]
 }
