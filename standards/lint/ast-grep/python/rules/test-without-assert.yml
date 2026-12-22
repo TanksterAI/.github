@@ -1,0 +1,37 @@
+id: test-without-assert
+language: python
+severity: error
+message: A test function that asserts nothing. Add the assertion that fails when the code is wrong.
+note: >-
+  A check is an assert that is not "assert True", pytest.raises, fail, warns, deprecated_call
+  or RaisesGroup, or a call
+  whose own name starts with "assert" (mock, numpy, snapshot and helper assertions). A check
+  inside a function the test only defines does not count.
+files:
+  - '**/tests/**'
+  - '**/test/**'
+  - '**/test_*.py'
+  - '**/*_test.py'
+rule:
+  kind: function_definition
+  has:
+    field: name
+    regex: '^test_'
+  not:
+    has:
+      stopBy: end
+      any:
+        - kind: assert_statement
+          not:
+            has:
+              kind: 'true'
+        - kind: call
+          regex: '^(?:(?:[A-Za-z_]\w*\.)*_?assert\w*|pytest\.(?:raises|fail|warns|deprecated_call|RaisesGroup))\('
+      not:
+        inside:
+          stopBy: end
+          kind: function_definition
+          not:
+            has:
+              field: name
+              regex: '^test_'

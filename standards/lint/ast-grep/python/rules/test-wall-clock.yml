@@ -1,0 +1,18 @@
+id: test-wall-clock
+language: python
+severity: error
+message: Real time in a test. Pass the time in, or freeze it.
+files:
+  - '**/tests/**'
+  - '**/test/**'
+  - '**/test_*.py'
+  - '**/*_test.py'
+  - '**/conftest.py'
+rule:
+  any:
+    - kind: call
+      regex: '^time\.(?:time|monotonic|perf_counter)(?:_ns)?\('
+    - kind: call
+      regex: '^(?:\w+\.)?(?:datetime|date)\.(?:now|today|utcnow)\('
+    - kind: import_from_statement
+      regex: '^from\s+time\s+import[\s\S]*\b(?:time|monotonic|perf_counter)(?:_ns)?\b'
