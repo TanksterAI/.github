@@ -48,6 +48,7 @@ for tool in list(VERSIONS["tools"]) + list(VERSIONS["optional-tools"]):
 
 for name in ("fmt", "lint", "vet", "test", "coverage", "mutation-diff", "mutation", "ast", "ratchet", "arch"):
     check(f"commands.toml defines {name}", name in COMMANDS)
+check("commands.toml ast refuses ast-grep suppressions in Go files", "-name '*.go'" in COMMANDS["ast"] and "grep -HnaF ast-grep-ignore" in COMMANDS["ast"])
 check("commands.toml fmt fails on a diff", "fmt --diff" in COMMANDS["fmt"])
 check("commands.toml test shuffles test order", "-shuffle=on" in COMMANDS["test"])
 check("commands.toml ratchet never fails the lint run itself", "--issues-exit-code 0" in COMMANDS["ratchet"])

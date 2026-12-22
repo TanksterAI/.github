@@ -1,0 +1,34 @@
+id: no-snapshot-only-tests
+language: Tsx
+severity: error
+message: A test must assert something besides a snapshot.
+note: >-
+  A snapshot records whatever the code does today. Add an explicit assertion about the behaviour
+  that matters.
+rule:
+  kind: call_expression
+  all:
+    - has:
+        field: function
+        regex: '^(?:it|test)\b'
+    - has:
+        stopBy: end
+        kind: property_identifier
+        regex: '^to(?:Match|ThrowErrorMatching)(?:Inline|File)?Snapshot$'
+  not:
+    any:
+      # node:assert, plain or from the test's context. Its own snapshot methods do not count.
+      - has:
+          stopBy: end
+          kind: call_expression
+          has:
+            field: function
+            regex: '^(?:\w+\.)?assert(?:\.strict)?(?:\.\w+)?$'
+            not:
+              regex: '[sS]napshot$'
+      - has:
+          stopBy: end
+          kind: member_expression
+          regex: '^expect(?:\.\w+)?\([\s\S]*\.to[A-Z]\w*$'
+          not:
+            regex: '\.to(?:Match|ThrowErrorMatching)(?:Inline|File)?Snapshot$'

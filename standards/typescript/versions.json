@@ -15,7 +15,14 @@
     "knip": "6.57.0",
     "@cloudflare/vitest-plugin": "1.13.0",
     "lefthook": "2.3.3",
-    "wrangler": "4.176.0"
+    "wrangler": "4.176.0",
+    "eslint": "10.17.0",
+    "typescript-eslint": "8.76.0",
+    "eslint-plugin-functional": "10.0.1",
+    "eslint-plugin-sonarjs": "4.2.3",
+    "@eslint-community/eslint-plugin-eslint-comments": "4.8.1",
+    "@ast-grep/cli": "0.51.4",
+    "dependency-cruiser": "18.9.1"
   },
   "verifiedWith": {
     "astro": "7.5.2",
