@@ -360,7 +360,9 @@ test('the two managed *.shared.mjs files at the root are not held to the reposit
 });
 
 test('the count collector leaves only the managed root files alone', () => {
-  const dir = makeLintProject({ 'src/greet/eslint.shared.mjs': 'export const kept = 1; // TODO\n' });
+  const dir = makeLintProject({
+    'src/greet/eslint.shared.mjs': 'export const kept = 1; // TODO\n',
+  });
   const result = exec(process.execPath, ['standards/lint/counts.mjs'], { cwd: dir });
   assert.match(result.stdout, /comment-markers/, result.out);
 });

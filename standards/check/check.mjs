@@ -439,7 +439,11 @@ function narrowedBiome(scripts, name, files) {
  * added to the script would reach only that command, whose own last step may not take any.
  */
 const endsInNpmRun = (script) => {
-  const last = script.split(/&&|\|\||[;|&\n]/).filter((part) => part.trim()).at(-1) || "";
+  const last =
+    script
+      .split(/&&|\|\||[;|&\n]/)
+      .filter((part) => part.trim())
+      .at(-1) || "";
   return /^[\s(]*(?:\w+=\S*\s+)*npm\s+run(?:-script)?\s/.test(last);
 };
 /** A file name that starts with "-" must never be read as an option by the tool it is handed to. */
