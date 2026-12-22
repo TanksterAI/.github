@@ -73,6 +73,8 @@ check: osv-scanner covers those). All are free and open source.
 8. Add `mutants.out*/` and `lcov.info` to `.gitignore`: the mutation and
    coverage commands leave them in the workspace root.
 9. `test-doc` needs a library target: in a repo of binaries only, leave it out.
+10. Know what the diff run cannot see: a change to nothing but `Cargo.toml`
+    or a file pulled in by `include_str!` exits 0 with `Diff file is empty`.
 
 ## House lint rules
 

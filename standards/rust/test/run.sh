@@ -384,6 +384,12 @@ $t"
   mutates "mutation-diff reads a source file marked as binary" "$WORK/fx-nodiff"
   build_rooted fx-binary; (cd "$WORK/fx-binary" && printf '\000\377\376' > blob.bin && git add blob.bin && sed -i 's/value > high/value >= high/' "$MEMBER")
   mutates "mutation-diff works beside a changed binary file" "$WORK/fx-binary"
+  # A module may be named build.rs; only a package's own build script is not code.
+  build_rooted fx-module
+  (cd "$WORK/fx-module" && printf '//! A module.\n\n/// Whether `value` is small.\n#[must_use]\npub fn small(value: i64) -> bool {\n    value < 3\n}\n\n#[cfg(test)]\nmod tests {\n    #[test]\n    fn small_below_three() {\n        assert!(super::small(2));\n        assert!(!super::small(3));\n    }\n}\n' > crates/fixture/src/build.rs && printf '\npub mod build;\n' >> "$MEMBER" && printf 'fn main() {\n    let _ = 1 + 1;\n}\n' > crates/fixture/build.rs && git add crates && git commit -qm module && sed -i 's/value < 3/value <= 2/' crates/fixture/src/build.rs) || { echo "FAIL  the build.rs module fixture could not be prepared"; exit 1; }
+  mutates "mutation-diff mutates a module named build.rs" "$WORK/fx-module"
+  out="$(cd "$WORK/fx-module" && cargo mutants --workspace --list 2>&1)"
+  if grep -q '^crates/fixture/src/build.rs:' <<<"$out" && ! grep -q '^crates/fixture/build.rs:' <<<"$out"; then ok "a package build script is not mutated, without a glob for it"; else bad "a package build script is not mutated, without a glob for it" "$out"; fi
   # skip_calls would drop a method by its bare name, with its arguments.
   build_rooted fx-info
   printf 'pub struct Ledger;\nimpl Ledger {\n    pub fn info(&self, _total: i64) {}\n}\npub fn charge(ledger: &Ledger, price: i64, quantity: i64) {\n    ledger.info(price * quantity);\n}\n' >> "$WORK/fx-info/$MEMBER"
