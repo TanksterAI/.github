@@ -495,6 +495,53 @@ class AstCommand(unittest.TestCase):
         result = self.ast(d)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
+    def commit_all(self, d: Path) -> None:
+        for argv in (["git", "init", "-q"], ["git", "add", "-A", "-f", "--", "."]):
+            result = run(argv, d)
+            self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_a_finding_is_found_wherever_the_file_is(self) -> None:
+        # The Go tool builds a file whatever an ignore file says about it.
+        bad = (CASES / "ast-grep" / "bad_test-sleep_test.go").read_text(encoding="utf-8")
+        hidden = {
+            "hidden directory": (".hidden/a_test.go", "", ""),
+            "hidden file": ("src/.a_test.go", "", ""),
+            ".ignore": ("src/a_test.go", ".ignore", "src/a_test.go"),
+            "parent .ignore": ("src/a_test.go", "../.ignore", "a_test.go"),
+            ".gitignore, committed all the same": ("src/a_test.go", ".gitignore", "src/a_test.go"),
+            "info/exclude, committed all the same": ("src/a_test.go", ".git/info/exclude", "src/a_test.go"),
+            "ignored directory, committed all the same": ("vendor/a_test.go", ".gitignore", "vendor/"),
+        }
+        for number, (how, (path, ignore_file, line)) in enumerate(hidden.items()):
+            with self.subTest(how):
+                d = self.plant(f"found-{number}/repo", path, bad)
+                self.commit_all(d)
+                if ignore_file:
+                    (d / ignore_file).parent.mkdir(parents=True, exist_ok=True)
+                    (d / ignore_file).write_text(f"{line}\n", encoding="utf-8")
+                result = self.ast(d)
+                self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                self.assertIn(path, result.stdout)
+
+    def test_a_finding_behind_a_symlink_is_found(self) -> None:
+        bad = (CASES / "ast-grep" / "bad_test-sleep_test.go").read_text(encoding="utf-8")
+        d = self.plant("found-linked", "outside.inc", bad)
+        (d / "src" / "linked_test.go").symlink_to("../outside.inc")
+        result = self.ast(d)
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("src/linked_test.go", result.stdout)
+
+    def test_output_that_git_ignores_and_does_not_track_is_not_read(self) -> None:
+        bad = (CASES / "ast-grep" / "bad_test-sleep_test.go").read_text(encoding="utf-8")
+        d = self.plant("output", "src/a.go", "// Package a is clean.\npackage a\n")
+        (d / ".gitignore").write_text("/vendor/\nnode_modules/\n", encoding="utf-8")
+        self.commit_all(d)
+        for path in ("vendor/x/a_test.go", "node_modules/x/a_test.go"):
+            (d / path).parent.mkdir(parents=True, exist_ok=True)
+            (d / path).write_text(bad, encoding="utf-8")
+        result = self.ast(d)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
 
 FIXTURE_MOD = 'module example.com/fixture\n\ngo 1.24\n\nrequire pgregory.net/rapid v{rapid}\n'
 

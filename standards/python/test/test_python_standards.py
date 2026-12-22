@@ -2256,6 +2256,60 @@ class CommandsContract(unittest.TestCase):
             for place in places:
                 (FIX.root / place).unlink(missing_ok=True)
 
+    def test_ast_command_finds_a_problem_wherever_the_file_is(self) -> None:
+        need_uv(self)
+        rules = STD.parent / "lint" / "ast-grep" / "python"
+        line = "v = 1 if True else (2 if True else 3)\n"
+        hidden = {
+            "hidden directory": (".hidden/a.py", "", ""),
+            "hidden file": ("src/.a.py", "", ""),
+            ".ignore": ("src/a.py", ".ignore", "src/a.py"),
+            "parent .ignore": ("src/a.py", "../.ignore", "a.py"),
+            ".gitignore, committed all the same": ("src/a.py", ".gitignore", "src/a.py"),
+            "info/exclude, committed all the same": ("src/a.py", ".git/info/exclude", "src/a.py"),
+            "behind a symlink": ("outside.inc", "", ""),
+        }
+        cmd = self.commands()["ast"].replace("{bin}", "")
+        env = {"PATH": f"{FIX.root / '.venv' / 'bin'}{os.pathsep}{os.environ['PATH']}"}
+
+        def repo(tmp: str, path: str) -> Path:
+            d = Path(tmp, "repo")
+            shutil.copytree(rules, d / ".ast-grep" / "python")
+            (d / path).parent.mkdir(parents=True, exist_ok=True)
+            (d / path).write_text(line, encoding="utf-8")
+            return d
+
+        def commit_all(d: Path) -> None:
+            for argv in (["git", "init", "-q"], ["git", "add", "-A", "-f", "--", "."]):
+                r = run(argv, d)
+                self.assertEqual(r.returncode, 0, r.stderr)
+
+        for how, (path, ignore_file, entry) in hidden.items():
+            with self.subTest(how), tempfile.TemporaryDirectory() as tmp:
+                d = repo(tmp, path)
+                if how == "behind a symlink":
+                    path = "linked.py"
+                    (d / path).symlink_to("outside.inc")
+                commit_all(d)
+                if ignore_file:
+                    (d / ignore_file).parent.mkdir(parents=True, exist_ok=True)
+                    (d / ignore_file).write_text(f"{entry}\n", encoding="utf-8")
+                r = run(["bash", "-c", cmd], d, env)
+                self.assertNotEqual(r.returncode, 0, r.stdout + r.stderr)
+                self.assertIn(path, r.stdout)
+
+        # What git ignores and does not track is not in a fresh checkout: tool output.
+        with self.subTest("untracked output"), tempfile.TemporaryDirectory() as tmp:
+            d = repo(tmp, "src/a.py")
+            (d / "src" / "a.py").write_text("v = 1\n", encoding="utf-8")
+            (d / ".gitignore").write_text("/mutants/\n/build/\n", encoding="utf-8")
+            commit_all(d)
+            for path in ("mutants/a.py", "build/lib/a.py", ".venv/a.py"):
+                (d / path).parent.mkdir(parents=True, exist_ok=True)
+                (d / path).write_text(line, encoding="utf-8")
+            r = run(["bash", "-c", cmd], d, env)
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+
     def test_ratchet_command_passes_at_the_baseline_and_fails_above_it(self) -> None:
         need_uv(self)
         shutil.copy(STD.parent / "lint" / "ratchet.py", FIX.root / "scripts" / "ratchet.py")

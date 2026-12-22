@@ -575,6 +575,81 @@ class ShippedCommands(unittest.TestCase):
         (d / "unsafe-allowlist.txt").write_text("src/a.rs  # reads a pointer\n", encoding="utf-8")
         self.refused(d, "src/a.rs")
 
+    # Each way a committed file can be left out of ast-grep's own walk: (where the
+    # code is, the ignore file that names it, the line in that file).
+    HIDDEN: ClassVar[dict[str, tuple[str, str, str]]] = {
+        "hidden directory": (".hidden/a.rs", "", ""),
+        "hidden file": ("src/.b.rs", "", ""),
+        ".ignore": ("src/b.rs", ".ignore", "src/b.rs"),
+        "parent .ignore": ("src/b.rs", "../.ignore", "b.rs"),
+        ".gitignore, committed all the same": ("src/b.rs", ".gitignore", "src/b.rs"),
+        "info/exclude, committed all the same": ("src/b.rs", ".git/info/exclude", "src/b.rs"),
+        "ignored directory, committed all the same": ("target/b.rs", ".gitignore", "target/"),
+    }
+
+    def commit_all(self, d: Path) -> None:
+        for argv in (["git", "init", "-q"], ["git", "add", "-A", "-f", "--", "."]):
+            result = run(argv, d)
+            self.assertEqual(result.returncode, 0, result.stderr)
+
+    def hide(self, name: str, how: str, text: str, *, git: bool = True) -> tuple[Path, str]:
+        path, ignore_file, line = self.HIDDEN[how]
+        d = self.plant(name, path, text)
+        if git:
+            self.commit_all(d)
+        if ignore_file:
+            (d / ignore_file).parent.mkdir(parents=True, exist_ok=True)
+            (d / ignore_file).write_text(f"{line}\n", encoding="utf-8")
+        return d, path
+
+    def caught(self, d: Path, path: str) -> None:
+        unsafe = self.shipped("unsafe-allowlist", d)
+        self.assertEqual(unsafe.returncode, 1, unsafe.stdout + unsafe.stderr)
+        self.assertIn(f"{path}: unsafe code, but not in the allow-list", unsafe.stderr)
+
+    def test_unsafe_code_is_found_wherever_the_file_is(self) -> None:
+        for number, how in enumerate(self.HIDDEN):
+            for git in (True, False):
+                # Without a repository nothing is known to be build output, so all is read.
+                with self.subTest(how, git=git):
+                    self.caught(*self.hide(f"unsafe-hidden-{number}-{git}", how, self.UNSAFE, git=git))
+
+    def test_a_finding_is_found_wherever_the_file_is(self) -> None:
+        text = (CASES / "ast-grep" / "bad_swallowed-err--is-err.rs").read_text(encoding="utf-8")
+        for number, how in enumerate(self.HIDDEN):
+            with self.subTest(how):
+                d, path = self.hide(f"ast-hidden-{number}", how, text)
+                result = self.shipped("ast", d)
+                self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                self.assertIn(path, result.stdout)
+
+    def test_unsafe_code_behind_a_symlink_is_found(self) -> None:
+        d = self.plant("unsafe-linked", "outside.inc", self.UNSAFE)
+        (d / "src" / "linked.rs").symlink_to("../outside.inc")
+        self.commit_all(d)
+        self.caught(d, "src/linked.rs")
+
+    def test_build_output_that_git_ignores_and_does_not_track_is_not_read(self) -> None:
+        d = self.plant("output", "src/b.rs", "pub fn f() {}\n")
+        (d / ".gitignore").write_text("/target/\nnode_modules/\n/src/made.rs\n", encoding="utf-8")
+        self.commit_all(d)
+        for path in ("target/debug/build/x/out/made.rs", "node_modules/x/made.rs", "src/made.rs"):
+            (d / path).parent.mkdir(parents=True, exist_ok=True)
+            (d / path).write_text(self.UNSAFE, encoding="utf-8")
+        for name in self.GATES:
+            with self.subTest(command=name):
+                result = self.shipped(name, d)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_an_ignored_name_that_reads_as_a_pattern_hides_nothing_else(self) -> None:
+        d = self.plant("pattern", "src/b.rs", self.UNSAFE)
+        (d / ".gitignore").write_text("made\n", encoding="utf-8")
+        self.commit_all(d)
+        for name in ("*", "[s]rc", "{src,x}"):
+            (d / name).mkdir()
+            (d / name / "made").write_text("", encoding="utf-8")
+        self.caught(d, "src/b.rs")
+
 
 class ImportBoundaries(unittest.TestCase):
     """Workspace crates plus cargo-deny bans: a crate that must not be used is refused."""
