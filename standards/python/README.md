@@ -68,6 +68,10 @@ Every pin, with the date it was checked against PyPI, is in `versions.toml`.
 8. **Set the coverage floor to today's number**, not the 80 in the fragment, if the
    repo is below it. The floor only goes up.
 
+9. **Install the Git hooks.** The dev group brings lefthook: run `uv run lefthook install`
+   (in a pip repo, `lefthook install` inside its virtual environment) once in every clone.
+   A hook that cannot find lefthook fails the commit.
+
 ### Existing repos: strict typing without a big bang
 
 `strict = true` will report many errors on an untyped codebase. Do not turn it
