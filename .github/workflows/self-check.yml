@@ -159,6 +159,12 @@ jobs:
         if: ${{ !cancelled() }}
         run: python3 -m unittest discover -s tests/node-current -v
 
+      # A tag and a branch can share a name (v1 here does): the steps that take
+      # a ref from a person resolve it by its full name or refuse it.
+      - name: Test the ref lookups
+        if: ${{ !cancelled() }}
+        run: python3 -m unittest discover -s tests/refs -v
+
       # The verification action's rules (risk tier, test integrity), each
       # shown catching what it is for and passing what it should allow, on
       # real git repositories.
