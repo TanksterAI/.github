@@ -97,8 +97,14 @@ every one of them off, for one line or a whole file, including the finder the
 unsafe allow-list reads. So the ast and unsafe-allowlist commands fail when any
 `.rs` file contains that text, whatever the spelling: in a comment, a string or
 prose, with or without a rule id or a reason, allow-listed file or not. They
-search the files ast-grep skips too (hidden and ignored ones, build output
-included). Fix the code the rule reports, or change the rule here.
+search every `.rs` file, build output included. Fix the code the rule reports,
+or change the rule here.
+
+**An ignore file hides nothing from the rules.** Both scans read hidden files
+and ignored files. They leave
+out only what git both ignores and does
+not track. No link is followed: a linked directory or `.rs` file must resolve
+to code that is read at its own path, or the command fails.
 
 ### Not lintable
 

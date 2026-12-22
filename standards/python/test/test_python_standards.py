@@ -2256,6 +2256,202 @@ class CommandsContract(unittest.TestCase):
             for place in places:
                 (FIX.root / place).unlink(missing_ok=True)
 
+    def test_ast_command_finds_a_problem_wherever_the_file_is(self) -> None:
+        need_uv(self)
+        rules = STD.parent / "lint" / "ast-grep" / "python"
+        line = "v = 1 if True else (2 if True else 3)\n"
+        hidden = {
+            "hidden directory": (".hidden/a.py", "", ""),
+            "hidden file": ("src/.a.py", "", ""),
+            ".ignore": ("src/a.py", ".ignore", "src/a.py"),
+            "parent .ignore": ("src/a.py", "../.ignore", "a.py"),
+            ".gitignore, committed all the same": ("src/a.py", ".gitignore", "src/a.py"),
+            "info/exclude, committed all the same": ("src/a.py", ".git/info/exclude", "src/a.py"),
+        }
+        cmd = self.commands()["ast"].replace("{bin}", "")
+        env = {"PATH": f"{FIX.root / '.venv' / 'bin'}{os.pathsep}{os.environ['PATH']}"}
+
+        def repo(tmp: str, path: str) -> Path:
+            d = Path(tmp, "repo")
+            shutil.copytree(rules, d / ".ast-grep" / "python")
+            (d / path).parent.mkdir(parents=True, exist_ok=True)
+            (d / path).write_text(line, encoding="utf-8")
+            return d
+
+        def commit_all(d: Path) -> None:
+            for argv in (["git", "init", "-q"], ["git", "add", "-A", "-f", "--", "."]):
+                r = run(argv, d)
+                self.assertEqual(r.returncode, 0, r.stderr)
+
+        for how, (path, ignore_file, entry) in hidden.items():
+            with self.subTest(how), tempfile.TemporaryDirectory() as tmp:
+                d = repo(tmp, path)
+                commit_all(d)
+                if ignore_file:
+                    (d / ignore_file).parent.mkdir(parents=True, exist_ok=True)
+                    (d / ignore_file).write_text(f"{entry}\n", encoding="utf-8")
+                r = run(["bash", "-c", cmd], d, env)
+                self.assertNotEqual(r.returncode, 0, r.stdout + r.stderr)
+                self.assertIn(path, r.stdout)
+
+        # What git ignores and does not track is not in a fresh checkout: tool output.
+        with self.subTest("untracked output"), tempfile.TemporaryDirectory() as tmp:
+            d = repo(tmp, "src/a.py")
+            (d / "src" / "a.py").write_text("v = 1\n", encoding="utf-8")
+            odd = ["\u00e9", "[cache]", "sp ", "a*b", "q?", "{x,y}", "back\\slash", 'qu"ote', "!bang"]
+            patterns = ["/mutants/", "/build/"]
+            patterns += ["/" + re.sub(r"([\[\]*?{}\\ !])", r"\\\1", name) + "/" for name in odd]
+            (d / ".gitignore").write_text("\n".join(patterns) + "\n", encoding="utf-8")
+            commit_all(d)
+            made = [f"{name}/a.py" for name in odd]
+            for path in ("mutants/a.py", "build/lib/a.py", ".venv/a.py", *made):
+                (d / path).parent.mkdir(parents=True, exist_ok=True)
+                (d / path).write_text(line, encoding="utf-8")
+            r = run(["bash", "-c", cmd], d, env)
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+
+        # A link is not followed: it must point to code the scan reads at its own path.
+        marker = "ast-grep-" + "ignore"
+        silenced = f"# {marker}\n\n{line}"
+        links = {
+            "a file of another kind": ("src/l.py", "../outside.inc", "outside.inc"),
+            "a file outside the repository": ("src/l.py", "../../ext/a.py", "../ext/a.py"),
+            "a directory outside the repository": ("linked", "../ext", "../ext/a.py"),
+            "an ignored directory": ("linked", "made", "made/a.py"),
+        }
+        for how, (link, target, code) in links.items():
+            with self.subTest(how), tempfile.TemporaryDirectory() as tmp:
+                d = repo(tmp, code)
+                (d / code).write_text(silenced, encoding="utf-8")
+                (d / "src").mkdir(exist_ok=True)
+                (d / ".gitignore").write_text("/made/\n", encoding="utf-8")
+                (d / link).symlink_to(target)
+                for argv in (["git", "init", "-q"], ["git", "add", "-A"]):
+                    run(argv, d)
+                r = run(["bash", "-c", cmd], d, env)
+                self.assertNotEqual(r.returncode, 0, r.stdout + r.stderr)
+                self.assertIn(f"./{link}: a link to code the scan does not read", r.stderr)
+
+        with self.subTest("links to code the scan reads"), tempfile.TemporaryDirectory() as tmp:
+            d = repo(tmp, "real/a.py")
+            (d / "real" / "a.py").write_text("v = 1\n", encoding="utf-8")
+            (d / "linked").symlink_to("real")
+            (d / "b.py").symlink_to("real/a.py")
+            (d / "loop").symlink_to(".")
+            (d / "dangling").symlink_to("nowhere")
+            commit_all(d)
+            r = run(["bash", "-c", cmd], d, env)
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+
+        # A virtual environment with a committed file is read, so its suppressions count.
+        with self.subTest("committed .venv"), tempfile.TemporaryDirectory() as tmp:
+            d = repo(tmp, ".venv/a.py")
+            (d / ".venv" / "a.py").write_text(f"v = 1  # {marker}\n", encoding="utf-8")
+            commit_all(d)
+            r = run(["bash", "-c", cmd], d, env)
+            self.assertNotEqual(r.returncode, 0, r.stdout + r.stderr)
+            self.assertIn(".venv/a.py", r.stdout)
+
+    def shipped_ast(self, tmp: str, files: dict[str, str], links: dict[str, str], ignore: str = "") -> subprocess.CompletedProcess[str]:
+        """The ast command in a repository that tracks files and links; names starting with + stay untracked."""
+        d = Path(tmp, "repo")
+        shutil.copytree(STD.parent / "lint" / "ast-grep" / "python", d / ".ast-grep" / "python")
+        (d / ".gitignore").write_text(ignore, encoding="utf-8")
+        for name, text in files.items():
+            if not name.startswith("+"):
+                (d / name).parent.mkdir(parents=True, exist_ok=True)
+                (d / name).write_text(text, encoding="utf-8")
+        for link, target in links.items():
+            (d / link).parent.mkdir(parents=True, exist_ok=True)
+            (d / link).symlink_to(target)
+        for argv in (["git", "init", "-q"], ["git", "add", "-A", "-f", "--", "."]):
+            r = run(argv, d)
+            self.assertEqual(r.returncode, 0, r.stderr)
+        for name, text in files.items():
+            if name.startswith("+"):
+                (d / name[1:]).parent.mkdir(parents=True, exist_ok=True)
+                (d / name[1:]).write_text(text, encoding="utf-8")
+        cmd = self.commands()["ast"].replace("{bin}", "")
+        env = {"PATH": f"{FIX.root / '.venv' / 'bin'}{os.pathsep}{os.environ['PATH']}"}
+        return run(["bash", "-c", cmd], d, env)
+
+    def test_ast_command_refuses_a_link_into_a_skipped_virtual_environment(self) -> None:
+        need_uv(self)
+        silenced = "# ast-grep-" + "ignore\n\nv = 1 if True else (2 if True else 3)\n"
+        links = {
+            "a file": ("linked.py", ".venv/a.py"),
+            "a directory": ("linked", ".venv/pkg"),
+            "the environment itself": ("linked", ".venv"),
+            "a nested one": ("linked.py", "sub/.venv/a.py"),
+        }
+        for how, (link, target) in links.items():
+            code = f"+{target}" if target.endswith(".py") else f"+{target}/a.py"
+            with self.subTest(how), tempfile.TemporaryDirectory() as tmp:
+                r = self.shipped_ast(tmp, {code: silenced}, {link: target})
+                self.assertNotEqual(r.returncode, 0, r.stdout + r.stderr)
+                self.assertIn(f"./{link}: a link to code the scan does not read", r.stderr)
+
+    def test_ast_command_allows_links_a_virtual_environment_makes_itself(self) -> None:
+        need_uv(self)
+        with tempfile.TemporaryDirectory() as tmp:
+            files = {"+.venv/lib/a.py": "v = 1\n"}
+            r = self.shipped_ast(tmp, files, {})
+            (Path(tmp, "repo", ".venv", "lib64")).symlink_to("lib")
+            r = run(["bash", "-c", self.commands()["ast"].replace("{bin}", "")], Path(tmp, "repo"),
+                    {"PATH": f"{FIX.root / '.venv' / 'bin'}{os.pathsep}{os.environ['PATH']}"})
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        # Committed, so the environment is read, and a link into it is too.
+        with tempfile.TemporaryDirectory() as tmp:
+            r = self.shipped_ast(tmp, {".venv/a.py": "v = 1\n"}, {"linked.py": ".venv/a.py"})
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+
+    def test_ast_command_refuses_a_link_into_any_git_directory(self) -> None:
+        need_uv(self)
+        links = {"a file": ("linked.py", "sub/.git/hooks/a.py"), "a directory": ("linked", "sub/.git/hooks")}
+        for how, (link, target) in links.items():
+            with self.subTest(how), tempfile.TemporaryDirectory() as tmp:
+                r = self.shipped_ast(tmp, {"+sub/.git/hooks/a.py": "v = 1\n"}, {link: target})
+                self.assertNotEqual(r.returncode, 0, r.stdout + r.stderr)
+                self.assertIn(f"./{link}: a link to code the scan does not read", r.stderr)
+
+    def test_ast_command_leaves_alone_a_virtual_environment_that_is_a_link(self) -> None:
+        need_uv(self)
+        cmd = self.commands()["ast"].replace("{bin}", "")
+        env = {"PATH": f"{FIX.root / '.venv' / 'bin'}{os.pathsep}{os.environ['PATH']}"}
+        for where in (".venv", "sub/.venv"):
+            with self.subTest(where), tempfile.TemporaryDirectory() as tmp:
+                outside = Path(tmp, "environment")
+                outside.mkdir()
+                (outside / "a.py").write_text("v = 1  # ast-grep-" + "ignore\n", encoding="utf-8")
+                r = self.shipped_ast(tmp, {"src/a.py": "v = 1\n"}, {})
+                self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+                d = Path(tmp, "repo")
+                (d / where).parent.mkdir(exist_ok=True)
+                (d / where).symlink_to(outside)
+                r = run(["bash", "-c", cmd], d, env)
+                self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+                # Code outside the environment may still not link into it.
+                (d / "linked.py").symlink_to(f"{where}/a.py")
+                r = run(["bash", "-c", cmd], d, env)
+                self.assertNotEqual(r.returncode, 0, r.stdout + r.stderr)
+                self.assertIn("./linked.py: a link to code the scan does not read", r.stderr)
+        # A committed link is part of the change, so it is checked like any other.
+        with tempfile.TemporaryDirectory() as tmp:
+            Path(tmp, "environment").mkdir()
+            r = self.shipped_ast(tmp, {}, {".venv": "../environment"})
+            self.assertNotEqual(r.returncode, 0, r.stdout + r.stderr)
+            self.assertIn("./.venv: a link to code the scan does not read", r.stderr)
+
+    def test_ast_command_reads_an_ignored_path_holding_a_newline(self) -> None:
+        need_uv(self)
+        line = "v = 1 if True else (2 if True else 3)\n"
+        with tempfile.TemporaryDirectory() as tmp:
+            files = {"n\x01l/a.py": line, "+n\nl/made.py": line}
+            r = self.shipped_ast(tmp, files, {}, ignore="n*/\n")
+            self.assertNotEqual(r.returncode, 0, r.stdout + r.stderr)
+            for path in ("n\x01l/a.py", "n\nl/made.py"):
+                self.assertIn(path, r.stdout)
+
     def test_ratchet_command_passes_at_the_baseline_and_fails_above_it(self) -> None:
         need_uv(self)
         shutil.copy(STD.parent / "lint" / "ratchet.py", FIX.root / "scripts" / "ratchet.py")

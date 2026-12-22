@@ -50,9 +50,15 @@ Go has no nested ternary, so there is no rule for one.
 **The ast-grep rules have no escape.** An `ast-grep-ignore` comment can switch
 every one of them off, for one line or a whole file. So the ast command fails
 when any `.go` file contains that text, whatever the spelling: in a comment, a
-string or prose, with or without a rule id or a reason. It searches the files
-ast-grep skips too (hidden and ignored ones, vendored code included). Fix the
-code the rule reports, or change the rule here.
+string or prose, with or without a rule id or a reason. It searches every `.go`
+file, build output included. Fix the code the rule reports, or change the rule
+here.
+
+**An ignore file hides nothing from the rules.** The scan reads hidden files
+and ignored files. It leaves
+out only what git both ignores and does
+not track. No link is followed: a linked directory or `.go` file must resolve
+to code that is read at its own path, or the command fails.
 
 ### Not lintable
 

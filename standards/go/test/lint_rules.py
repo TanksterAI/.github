@@ -495,6 +495,117 @@ class AstCommand(unittest.TestCase):
         result = self.ast(d)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
+    def commit_all(self, d: Path) -> None:
+        for argv in (["git", "init", "-q"], ["git", "add", "-A", "-f", "--", "."]):
+            result = run(argv, d)
+            self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_a_finding_is_found_wherever_the_file_is(self) -> None:
+        # The Go tool builds a file whatever an ignore file says about it.
+        bad = (CASES / "ast-grep" / "bad_test-sleep_test.go").read_text(encoding="utf-8")
+        hidden = {
+            "hidden directory": (".hidden/a_test.go", "", ""),
+            "hidden file": ("src/.a_test.go", "", ""),
+            ".ignore": ("src/a_test.go", ".ignore", "src/a_test.go"),
+            "parent .ignore": ("src/a_test.go", "../.ignore", "a_test.go"),
+            ".gitignore, committed all the same": ("src/a_test.go", ".gitignore", "src/a_test.go"),
+            "info/exclude, committed all the same": ("src/a_test.go", ".git/info/exclude", "src/a_test.go"),
+            "ignored directory, committed all the same": ("vendor/a_test.go", ".gitignore", "vendor/"),
+        }
+        for number, (how, (path, ignore_file, line)) in enumerate(hidden.items()):
+            with self.subTest(how):
+                d = self.plant(f"found-{number}/repo", path, bad)
+                self.commit_all(d)
+                if ignore_file:
+                    (d / ignore_file).parent.mkdir(parents=True, exist_ok=True)
+                    (d / ignore_file).write_text(f"{line}\n", encoding="utf-8")
+                result = self.ast(d)
+                self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                self.assertIn(path, result.stdout)
+
+    def test_a_link_to_code_the_scan_does_not_read_is_refused(self) -> None:
+        plain = self.HEAD + self.SLEEP + self.TAIL
+        cases = {
+            "a file of another kind": ("src/l_test.go", "../outside.inc", "outside.inc"),
+            "a file outside the repository": ("src/l_test.go", "../../ext/a_test.go", "../ext/a_test.go"),
+            "a directory outside the repository": ("linked", "../ext", "../ext/a_test.go"),
+            "an ignored directory": ("linked", "made", "made/a_test.go"),
+        }
+        for number, (how, (link, target, code)) in enumerate(cases.items()):
+            # A suppressed file may be refused by the marker search first.
+            texts = {"plain": (plain, f"./{link}: a link to code the scan does not read"),
+                     "suppressed": (self.suppressed("whole file"), "")}
+            for kind, (text, message) in texts.items():
+                with self.subTest(how, text=kind):
+                    d = self.plant(f"link-{number}-{kind}/repo", code, text)
+                    (d / ".gitignore").write_text("/made/\n", encoding="utf-8")
+                    (d / link).symlink_to(target)
+                    run(["git", "init", "-q"], d)
+                    run(["git", "add", "-A"], d)
+                    result = self.ast(d)
+                    self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                    self.assertIn(message, result.stderr)
+
+    def test_a_link_of_another_kind_without_a_suppression_is_refused(self) -> None:
+        bad = (CASES / "ast-grep" / "bad_test-sleep_test.go").read_text(encoding="utf-8")
+        d = self.plant("found-linked", "outside.inc", bad)
+        (d / "src" / "linked_test.go").symlink_to("../outside.inc")
+        result = self.ast(d)
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("./src/linked_test.go: a link to code the scan does not read", result.stderr)
+
+    def test_a_link_to_code_the_scan_reads_passes(self) -> None:
+        d = self.plant("inside", "real/a.go", "// Package a is clean.\npackage a\n")
+        (d / "linked").symlink_to("real")
+        (d / "src" / "a.go").symlink_to("../real/a.go")
+        (d / "loop").symlink_to(".")
+        (d / "dangling").symlink_to("nowhere")
+        self.commit_all(d)
+        result = self.ast(d)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_output_that_git_ignores_and_does_not_track_is_not_read(self) -> None:
+        bad = (CASES / "ast-grep" / "bad_test-sleep_test.go").read_text(encoding="utf-8")
+        d = self.plant("output", "src/a.go", "// Package a is clean.\npackage a\n")
+        odd = ["\u00e9", "[cache]", "sp ", "a*b", "q?", "{x,y}", "back\\slash", 'qu"ote', "!bang"]
+        patterns = ["/vendor/", "node_modules/"]
+        patterns += ["/" + re.sub(r"([\[\]*?{}\\ !])", r"\\\1", name) + "/" for name in odd]
+        (d / ".gitignore").write_text("\n".join(patterns) + "\n", encoding="utf-8")
+        self.commit_all(d)
+        for directory in ("vendor/x", "node_modules/x", *odd):
+            (d / directory).mkdir(parents=True)
+            (d / directory / "a_test.go").write_text(bad, encoding="utf-8")
+        result = self.ast(d)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        # The control: the same finding in a tracked file is reported.
+        (d / "src" / "a_test.go").write_text(bad, encoding="utf-8")
+        self.assertEqual(self.ast(d).returncode, 1)
+
+    def test_an_ignored_path_holding_a_newline_hides_nothing(self) -> None:
+        bad = (CASES / "ast-grep" / "bad_test-sleep_test.go").read_text(encoding="utf-8")
+        d = self.plant("newline", "n\x01l/a_test.go", bad)
+        (d / ".gitignore").write_text("n*/\n", encoding="utf-8")
+        self.commit_all(d)
+        (d / "n\nl").mkdir()
+        (d / "n\nl" / "made_test.go").write_text(bad, encoding="utf-8")
+        result = self.ast(d)
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        for path in ("n\x01l/a_test.go", "n\nl/made_test.go"):
+            self.assertIn(path, result.stdout)
+
+    def test_a_link_into_any_git_directory_is_refused(self) -> None:
+        plain = self.HEAD + self.SLEEP + self.TAIL
+        links = {"a file": ("src/l_test.go", "../sub/.git/hooks/a_test.go"), "a directory": ("linked", "sub/.git/hooks")}
+        for number, (how, (link, target)) in enumerate(links.items()):
+            with self.subTest(how):
+                d = self.plant(f"gitdir-{number}/repo", "sub/.git/hooks/a_test.go", plain)
+                (d / link).symlink_to(target)
+                run(["git", "init", "-q"], d)
+                run(["git", "add", "-A"], d)
+                result = self.ast(d)
+                self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                self.assertIn(f"./{link}: a link to code the scan does not read", result.stderr)
+
 
 FIXTURE_MOD = 'module example.com/fixture\n\ngo 1.24\n\nrequire pgregory.net/rapid v{rapid}\n'
 
