@@ -35,4 +35,4 @@ ast = "{bin} ast-grep scan --config ${AST_GREP_CONFIG:-.ast-grep/python/sgconfig
 # The report is a file, not a pipe, so a non-zero exit from the tool stops the
 # command (a pipe would hide it: plain POSIX sh has no pipefail).
 # A tool that itself fails never exits 2: that code is the ratchet's "nothing compared".
-ratchet = "report=$(mktemp \"${TMPDIR:-/tmp}/ratchet-report.XXXXXX\") || exit 1; {run} ruff check --config ruff-ratchet.toml --output-format json --exit-zero . > \"$report\"; status=$?; [ \"$status\" -ne 2 ] || status=1; if [ \"$status\" -eq 0 ]; then python3 scripts/ratchet.py --format ruff --baseline ratchet-baseline.json < \"$report\"; status=$?; fi; rm -f \"$report\"; exit $status"
+ratchet = "report=$(mktemp \"${TMPDIR:-/tmp}/ratchet-report.XXXXXX\") && {run} ruff check --config ruff-ratchet.toml --output-format json --exit-zero . > \"$report\"; status=$?; [ \"$status\" -ne 2 ] || status=1; if [ \"$status\" -eq 0 ]; then python3 scripts/ratchet.py --format ruff --baseline ratchet-baseline.json < \"$report\"; status=$?; fi; rm -f \"$report\"; exit $status"
