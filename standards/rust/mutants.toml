@@ -1,0 +1,28 @@
+# Tankster AI cargo-mutants settings. Copy to .cargo/mutants.toml in the repo.
+#
+# Mutation testing is slow: it rebuilds and re-tests once per mutant. So it
+# runs on the diff locally and as a nightly sharded job, never on every pull
+# request. The commands are mutation-diff and mutation-shard in commands.toml.
+#
+# There is no config key for parallelism: it is a command-line option, set in
+# commands.toml. Keep it low; cargo build and the test runner already use every
+# core, and a high value thrashes memory and disk (one target directory per
+# job).
+#
+# Sharding (nightly, several jobs): every shard must get the same arguments
+# and the same denominator, only the shard index changes (0-indexed). A shard
+# that exits 2 found survivors; any shard failing fails the night.
+
+test_tool = "nextest"
+# Use the nextest profile that stops at the first failing test.
+additional_cargo_test_args = ["--profile=mutants"]
+# Spurious timeouts under -j are likelier than real hangs: be generous.
+timeout_multiplier = 3.0
+minimum_test_timeout = 60.0
+# Never mutate tests or generated code. A package's build script needs no
+# entry: only library and binary sources are mutated. Do not add one: a glob
+# without a slash matches that file name at every depth, ordinary modules too.
+exclude_globs = ["tests/**", "**/tests/**", "benches/**", "**/generated/**"]
+# No skip_calls entry: it matches a method or function by its bare name, so a
+# logging level listed there would also silence `ledger.info(price * qty)`,
+# arguments and all, while logging macros are not matched by it anyway.

@@ -1,0 +1,20 @@
+# How Python satisfies each step of ../lint/new-language.toml. Paths are relative
+# to this directory; "repo:" paths are relative to the repository root.
+
+formatter = ["ruff.toml", "pyproject.fragment.toml"]
+linter = ["ruff.toml", "test/test_lint_rules.py"]
+typecheck = ["pyproject.repo.toml", "commands.toml"]
+tests = ["pyproject.repo.toml", "commands.toml"]
+property-tests = ["hypothesis_example_test.py", "hypothesis_conftest.py", "versions.toml"]
+mutation = ["mutmut-diff.py", "pyproject.repo.toml"]
+import-rules = ["pyproject.repo.toml"]
+complexity-ratchet = ["ruff-ratchet.toml", "repo:standards/lint/ratchet.py"]
+commands-file = ["commands.toml"]
+versions-file = ["versions.toml"]
+ast-grep-rules = ["repo:standards/lint/ast-grep/python/sgconfig.yml"]
+samples = ["test/lint-cases/ruff", "test/lint-cases/mypy", "test/lint-cases/ast-grep"]
+stated-once = ["test/test_static.py"]
+readme = ["README.md"]
+template-stub = { na = "lands with the new-repo template change" }
+sync-manifest = { na = "lands with the sync change" }
+check-script = { na = "lands with the check change" }

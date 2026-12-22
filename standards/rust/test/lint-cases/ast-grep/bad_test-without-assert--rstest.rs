@@ -1,0 +1,4 @@
+#[rstest]
+fn t() {
+    run();
+}

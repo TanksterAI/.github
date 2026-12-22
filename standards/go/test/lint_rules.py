@@ -30,6 +30,7 @@ import tempfile
 import tomllib
 import unittest
 from pathlib import Path
+from typing import ClassVar
 
 HERE = Path(__file__).resolve().parent
 NEW_STD = HERE.parent
@@ -419,6 +420,191 @@ class AstCommand(unittest.TestCase):
 
     def test_the_command_finds_the_rules_in_an_adopting_repos_layout(self) -> None:
         self.check(".ast-grep/go")
+
+    # Every spelling the pinned ast-grep honours: the marker is the first
+    # alphabetic text of any comment. Each one silences the sleep rule on the sample.
+    HEAD = 'package a\n\nimport (\n\t"testing"\n\t"time"\n)\n\nfunc TestA(t *testing.T) {\n'
+    SLEEP = "\ttime.Sleep(time.Second)"
+    TAIL = "\n\tt.Fatal(1)\n}\n"
+    SUPPRESSIONS: ClassVar[dict[str, str]] = {
+        "bare, line above": "{head}\t// ast-grep-ignore\n{sleep}{tail}",
+        "whole file": "// ast-grep-ignore\n\n{head}{sleep}{tail}",
+        "with a rule id": "{head}\t// ast-grep-ignore: test-sleep\n{sleep}{tail}",
+        "with a reason": "{head}\t// ast-grep-ignore: test-sleep // reason: slow\n{sleep}{tail}",
+        "id without a colon": "{head}\t// ast-grep-ignore test-sleep\n{sleep}{tail}",
+        "no space": "{head}\t//ast-grep-ignore\n{sleep}{tail}",
+        "tabs and spaces": "{head}\t//\t   ast-grep-ignore   :   test-sleep\n{sleep}{tail}",
+        "punctuation and digits first": "{head}\t// -- 1) _ ast-grep-ignore\n{sleep}{tail}",
+        "trailing": "{head}{sleep} // ast-grep-ignore{tail}",
+        "block": "{head}\t/* ast-grep-ignore */\n{sleep}{tail}",
+        "block, trailing": "{head}{sleep} /* ast-grep-ignore: test-sleep */{tail}",
+        "block over lines": "{head}\t/*\n\t ast-grep-ignore */ time.Sleep(time.Second){tail}",
+        "block over lines, whole file": "/*\n * ast-grep-ignore\n */\n\n{head}{sleep}{tail}",
+        "CRLF, whole file": "// ast-grep-ignore\r\n\r\n{head}{sleep}{tail}",
+    }
+
+    def suppressed(self, spelling: str) -> str:
+        text = self.SUPPRESSIONS[spelling]
+        return text.replace("{head}", self.HEAD).replace("{sleep}", self.SLEEP).replace("{tail}", self.TAIL)
+
+    def plant(self, name: str, path: str, text: str) -> Path:
+        d = self.staged(name, ".ast-grep/go", [])
+        (d / path).parent.mkdir(parents=True, exist_ok=True)
+        (d / path).write_bytes(text.encode())
+        return d
+
+    def refused(self, d: Path, where: str) -> None:
+        result = self.ast(d)
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn(where, result.stdout)
+        self.assertIn("ast-grep-ignore is banned", result.stderr)
+
+    def test_every_suppression_spelling_silences_ast_grep(self) -> None:
+        # The premise of the refusals below: without it they could pass for another reason.
+        assert AST_GREP is not None
+        plain = self.HEAD + self.SLEEP + self.TAIL
+        for number, spelling in enumerate(["none", *self.SUPPRESSIONS]):
+            with self.subTest(spelling):
+                text = plain if spelling == "none" else self.suppressed(spelling)
+                d = self.plant(f"premise-{number}", "src/a_test.go", text)
+                argv = [str(AST_GREP), "scan", "--config", ".ast-grep/go/sgconfig.yml", "--filter", "^test-sleep$", "--json=compact", "src"]
+                found = json.loads(run(argv, d).stdout)
+                self.assertEqual(len(found), 1 if spelling == "none" else 0)
+
+    def test_every_suppression_spelling_is_refused(self) -> None:
+        for number, spelling in enumerate(self.SUPPRESSIONS):
+            with self.subTest(spelling):
+                d = self.plant(f"suppressed-{number}", "src/a_test.go", self.suppressed(spelling))
+                self.refused(d, "src/a_test.go")
+
+    def test_a_suppression_is_refused_wherever_the_file_is(self) -> None:
+        # ast-grep skips hidden paths; the other names are ones a search might leave out.
+        paths = ["a.go", ".hidden/a.go", "src/.a.go", "src/vendor/a.go", "src/testdata/a.go", "with space/a b.go"]
+        for number, path in enumerate(paths):
+            with self.subTest(path):
+                self.refused(self.plant(f"placed-{number}", path, self.suppressed("whole file")), path)
+
+    def test_a_suppression_behind_a_symlink_is_refused(self) -> None:
+        d = self.plant("linked", "outside.inc", self.suppressed("whole file"))
+        (d / "src" / "linked.go").symlink_to("../outside.inc")
+        self.refused(d, "src/linked.go")
+
+    def test_the_marker_outside_go_files_is_not_refused(self) -> None:
+        d = self.plant("prose", "README.md", "ast-grep-ignore is for other files\n")
+        (d / "src" / "a.go").write_text("// Package a ignores nothing.\npackage a\n", encoding="utf-8")
+        result = self.ast(d)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def commit_all(self, d: Path) -> None:
+        for argv in (["git", "init", "-q"], ["git", "add", "-A", "-f", "--", "."]):
+            result = run(argv, d)
+            self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_a_finding_is_found_wherever_the_file_is(self) -> None:
+        # The Go tool builds a file whatever an ignore file says about it.
+        bad = (CASES / "ast-grep" / "bad_test-sleep_test.go").read_text(encoding="utf-8")
+        hidden = {
+            "hidden directory": (".hidden/a_test.go", "", ""),
+            "hidden file": ("src/.a_test.go", "", ""),
+            ".ignore": ("src/a_test.go", ".ignore", "src/a_test.go"),
+            "parent .ignore": ("src/a_test.go", "../.ignore", "a_test.go"),
+            ".gitignore, committed all the same": ("src/a_test.go", ".gitignore", "src/a_test.go"),
+            "info/exclude, committed all the same": ("src/a_test.go", ".git/info/exclude", "src/a_test.go"),
+            "ignored directory, committed all the same": ("vendor/a_test.go", ".gitignore", "vendor/"),
+        }
+        for number, (how, (path, ignore_file, line)) in enumerate(hidden.items()):
+            with self.subTest(how):
+                d = self.plant(f"found-{number}/repo", path, bad)
+                self.commit_all(d)
+                if ignore_file:
+                    (d / ignore_file).parent.mkdir(parents=True, exist_ok=True)
+                    (d / ignore_file).write_text(f"{line}\n", encoding="utf-8")
+                result = self.ast(d)
+                self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                self.assertIn(path, result.stdout)
+
+    def test_a_link_to_code_the_scan_does_not_read_is_refused(self) -> None:
+        plain = self.HEAD + self.SLEEP + self.TAIL
+        cases = {
+            "a file of another kind": ("src/l_test.go", "../outside.inc", "outside.inc"),
+            "a file outside the repository": ("src/l_test.go", "../../ext/a_test.go", "../ext/a_test.go"),
+            "a directory outside the repository": ("linked", "../ext", "../ext/a_test.go"),
+            "an ignored directory": ("linked", "made", "made/a_test.go"),
+        }
+        for number, (how, (link, target, code)) in enumerate(cases.items()):
+            # A suppressed file may be refused by the marker search first.
+            texts = {"plain": (plain, f"./{link}: a link to code the scan does not read"),
+                     "suppressed": (self.suppressed("whole file"), "")}
+            for kind, (text, message) in texts.items():
+                with self.subTest(how, text=kind):
+                    d = self.plant(f"link-{number}-{kind}/repo", code, text)
+                    (d / ".gitignore").write_text("/made/\n", encoding="utf-8")
+                    (d / link).symlink_to(target)
+                    run(["git", "init", "-q"], d)
+                    run(["git", "add", "-A"], d)
+                    result = self.ast(d)
+                    self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                    self.assertIn(message, result.stderr)
+
+    def test_a_link_of_another_kind_without_a_suppression_is_refused(self) -> None:
+        bad = (CASES / "ast-grep" / "bad_test-sleep_test.go").read_text(encoding="utf-8")
+        d = self.plant("found-linked", "outside.inc", bad)
+        (d / "src" / "linked_test.go").symlink_to("../outside.inc")
+        result = self.ast(d)
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("./src/linked_test.go: a link to code the scan does not read", result.stderr)
+
+    def test_a_link_to_code_the_scan_reads_passes(self) -> None:
+        d = self.plant("inside", "real/a.go", "// Package a is clean.\npackage a\n")
+        (d / "linked").symlink_to("real")
+        (d / "src" / "a.go").symlink_to("../real/a.go")
+        (d / "loop").symlink_to(".")
+        (d / "dangling").symlink_to("nowhere")
+        self.commit_all(d)
+        result = self.ast(d)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_output_that_git_ignores_and_does_not_track_is_not_read(self) -> None:
+        bad = (CASES / "ast-grep" / "bad_test-sleep_test.go").read_text(encoding="utf-8")
+        d = self.plant("output", "src/a.go", "// Package a is clean.\npackage a\n")
+        odd = ["\u00e9", "[cache]", "sp ", "a*b", "q?", "{x,y}", "back\\slash", 'qu"ote', "!bang"]
+        patterns = ["/vendor/", "node_modules/"]
+        patterns += ["/" + re.sub(r"([\[\]*?{}\\ !])", r"\\\1", name) + "/" for name in odd]
+        (d / ".gitignore").write_text("\n".join(patterns) + "\n", encoding="utf-8")
+        self.commit_all(d)
+        for directory in ("vendor/x", "node_modules/x", *odd):
+            (d / directory).mkdir(parents=True)
+            (d / directory / "a_test.go").write_text(bad, encoding="utf-8")
+        result = self.ast(d)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        # The control: the same finding in a tracked file is reported.
+        (d / "src" / "a_test.go").write_text(bad, encoding="utf-8")
+        self.assertEqual(self.ast(d).returncode, 1)
+
+    def test_an_ignored_path_holding_a_newline_hides_nothing(self) -> None:
+        bad = (CASES / "ast-grep" / "bad_test-sleep_test.go").read_text(encoding="utf-8")
+        d = self.plant("newline", "n\x01l/a_test.go", bad)
+        (d / ".gitignore").write_text("n*/\n", encoding="utf-8")
+        self.commit_all(d)
+        (d / "n\nl").mkdir()
+        (d / "n\nl" / "made_test.go").write_text(bad, encoding="utf-8")
+        result = self.ast(d)
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        for path in ("n\x01l/a_test.go", "n\nl/made_test.go"):
+            self.assertIn(path, result.stdout)
+
+    def test_a_link_into_any_git_directory_is_refused(self) -> None:
+        plain = self.HEAD + self.SLEEP + self.TAIL
+        links = {"a file": ("src/l_test.go", "../sub/.git/hooks/a_test.go"), "a directory": ("linked", "sub/.git/hooks")}
+        for number, (how, (link, target)) in enumerate(links.items()):
+            with self.subTest(how):
+                d = self.plant(f"gitdir-{number}/repo", "sub/.git/hooks/a_test.go", plain)
+                (d / link).symlink_to(target)
+                run(["git", "init", "-q"], d)
+                run(["git", "add", "-A"], d)
+                result = self.ast(d)
+                self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                self.assertIn(f"./{link}: a link to code the scan does not read", result.stderr)
 
 
 FIXTURE_MOD = 'module example.com/fixture\n\ngo 1.24\n\nrequire pgregory.net/rapid v{rapid}\n'

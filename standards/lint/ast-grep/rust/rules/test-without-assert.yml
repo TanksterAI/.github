@@ -1,0 +1,53 @@
+id: test-without-assert
+language: rust
+severity: error
+message: A test that asserts nothing. Add the assertion that fails when the code is wrong.
+note: >-
+  Assertion macros are matched by whole name. An assert inside a nested fn does not count,
+  since the test need not call it. A #[test_case] with an expected value (=>) asserts by
+  its return value and is skipped.
+utils:
+  test-fn:
+    follows:
+      kind: attribute_item
+      regex: '^#\s*\[\s*(?:\w+::)*(?:test|rstest|test_case|test_log)\b'
+      stopBy:
+        not:
+          any:
+            - kind: attribute_item
+            - kind: line_comment
+            - kind: block_comment
+  asserts-by-attribute:
+    follows:
+      kind: attribute_item
+      regex: '^#\s*\[\s*(?:should_panic\b|cfg_attr\b[^"]*,\s*should_panic\b|(?:\w+::)*test_case\s*\((?:[^"]|"(?:[^"\\]|\\.)*")*?=>)'
+      stopBy:
+        not:
+          any:
+            - kind: attribute_item
+            - kind: line_comment
+            - kind: block_comment
+rule:
+  kind: function_item
+  matches: test-fn
+  not:
+    any:
+      - matches: asserts-by-attribute
+      - has:
+          stopBy:
+            kind: function_item
+          kind: macro_invocation
+          has:
+            field: macro
+            regex: '^(?:\w+::)*(?:(?:debug_)?assert(?:_eq|_ne)?|(?:debug_)?assert_matches|prop_assert(?:_eq|_ne)?|assert_(?:relative|abs_diff|ulps)_(?:eq|ne)|assert(?:_\w+)?_snapshot|panic|unreachable)$'
+      # An assertion written as a method: expect.assert_eq(..), cmd.assert().
+      - has:
+          stopBy:
+            kind: function_item
+          kind: call_expression
+          has:
+            field: function
+            kind: field_expression
+            has:
+              field: field
+              regex: '^assert(?:_eq|_debug_eq)?$'

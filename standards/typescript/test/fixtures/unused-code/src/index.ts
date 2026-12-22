@@ -1,3 +1,3 @@
-import { used } from "./lib.ts";
+import { used } from './lib.ts';
 
 export const main = used;
