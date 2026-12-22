@@ -1,0 +1,6 @@
+{
+  "version": 1,
+  "lint_profile": "repo",
+  "lint_scope": "all",
+  "trunk": true
+}
