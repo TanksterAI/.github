@@ -1,0 +1,51 @@
+# Tankster AI cargo-deny policy. Copy to the repo root as deny.toml.
+#
+# Run only the command named deps in commands.toml: it names the checks it
+# runs. There is deliberately no [advisories] table: osv-scanner (security.yml)
+# already reads Cargo.lock for advisories, and a second database to keep in
+# step is a second place for a false alarm. Never run the bare form of the
+# tool: it would add the advisories check and fetch its database.
+
+[graph]
+all-features = true
+
+[licenses]
+# Permissive licences only, so no copyleft of any strength (MPL-2.0 included:
+# no dependency this baseline pins needs it). Add a licence here in the pull
+# request that needs it, with the crate that brings it in named in the
+# description.
+allow = [
+    "MIT",
+    "Apache-2.0",
+    "Apache-2.0 WITH LLVM-exception",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "ISC",
+    "Unicode-3.0",
+    "Zlib",
+    "CC0-1.0",
+]
+confidence-threshold = 0.93
+
+# Crates that are never published (publish = false) are the org's own code and
+# most have no licence field; without this they all fail as unlicensed.
+[licenses.private]
+ignore = true
+
+[bans]
+# Two versions of one crate are a size and audit cost, not an error.
+multiple-versions = "warn"
+# "*" means "any version, including one that was never reviewed".
+wildcards = "deny"
+allow-wildcard-paths = true
+highlight = "all"
+# Crate boundaries: a crate that only some crates may depend on is named here
+# with the crates allowed to use it, as { crate = "NAME", wrappers = ["USER"] }.
+# Repo-specific: the baseline cannot know your crates.
+deny = []
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]
+allow-git = []

@@ -1,0 +1,53 @@
+# Runs the proofs for the standards sync and the new-repository template.
+# REQUIRE_HEADS=1 makes a fallback to the pinned stand-ins, or a missing cargo,
+# tomllib or pytest, a failure: a green run means the manifest was synced from the
+# real files (merged here, or on the branch that ships them).
+name: standards-sync
+
+on:
+  pull_request:
+    paths:
+      - "standards/**"
+      - "docs/**"
+      - ".github/actions/node-stable/**"
+      - ".github/workflows/standards-sync.yml"
+      # The template tests run the commands these really run.
+      - ".github/workflows/node-ci.yml"
+      - ".github/workflows/python-ci.yml"
+      - ".github/workflows/rust-ci.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  tests:
+    name: Standards sync tests
+    runs-on: ${{ vars.CI_RUNNER || 'ubuntu-latest' }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # Full history and every branch: files of slices that are not merged
+          # yet are read from their branches.
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Resolve the latest stable Node
+        id: node
+        uses: ./.github/actions/node-stable
+
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: ${{ steps.node.outputs.version }}
+
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: "3.x"
+
+      - name: Run the tests
+        env:
+          REQUIRE_HEADS: "1"
+        run: |
+          cargo --version
+          node --test standards/sync/test/*.test.mjs

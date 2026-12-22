@@ -1,0 +1,73 @@
+# CI is defined once in TanksterAI/.github and called from here.
+# Change the shared pipeline there, not in this file.
+#
+# The quality lane (organisation variable CI_QUALITY_LANE) is off by default: nothing here
+# changes when it is switched on. Add checks to `needs` of ci-gate as they are added.
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  # The pinned toolchain is written once, in standards/rust/versions.toml. This job reads it, so
+  # the call below never restates it. (No rust-toolchain.toml: it would override that input.)
+  toolchain:
+    runs-on: ${{ vars.CI_RUNNER || 'ubuntu-latest' }}
+    timeout-minutes: 2
+    outputs:
+      channel: ${{ steps.read.outputs.channel }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: standards/rust/versions.toml
+          sparse-checkout-cone-mode: false
+      - name: Read the toolchain channel
+        id: read
+        run: |
+          channel="$(awk '/^\[/ { in_toolchain = ($0 == "[toolchain]"); next } in_toolchain && /^channel[ \t]*=/ { gsub(/^[^"]*"|".*$/, ""); print; exit }' standards/rust/versions.toml)"
+          case "${channel}" in
+            "" | *[!0-9.]*) echo "::error::no numeric channel in the [toolchain] table of standards/rust/versions.toml"; exit 1 ;;
+          esac
+          echo "channel=${channel}" >> "${GITHUB_OUTPUT}"
+
+  ci:
+    needs: toolchain
+    uses: TanksterAI/.github/.github/workflows/rust-ci.yml@v1
+    with:
+      toolchain: ${{ needs.toolchain.outputs.channel }}
+
+  security:
+    uses: TanksterAI/.github/.github/workflows/security.yml@v1
+    with:
+      ecosystem: rust
+
+  workflows-lint:
+    uses: TanksterAI/.github/.github/workflows/workflows-lint.yml@v1
+
+  # The one check the org-wide ruleset requires. It passes only when every CI job in
+  # `needs` succeeded or was deliberately skipped. Add new CI jobs to `needs`.
+  ci-gate:
+    name: ci-gate
+    if: always()
+    needs: [toolchain, ci, security, workflows-lint]
+    runs-on: ${{ vars.CI_RUNNER || 'ubuntu-latest' }}
+    timeout-minutes: 2
+    steps:
+      - name: A required CI job failed or was cancelled
+        if: contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled')
+        run: |
+          echo "::error::toolchain: ${{ needs.toolchain.result }}, ci: ${{ needs.ci.result }}, security: ${{ needs.security.result }}, workflows-lint: ${{ needs.workflows-lint.result }}"
+          exit 1
+      - name: All required CI jobs passed
+        run: echo 'ci-gate ok'

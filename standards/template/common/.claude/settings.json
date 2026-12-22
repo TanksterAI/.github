@@ -1,0 +1,24 @@
+{
+  "hooks": {
+    "SessionStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "[ -f standards/check/check.mjs ] && node standards/check/check.mjs --preflight || true"
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "[ -f standards/check/check.mjs ] && node standards/check/check.mjs --size-alarm || true"
+          }
+        ]
+      }
+    ]
+  }
+}

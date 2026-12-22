@@ -1,0 +1,6 @@
+target/
+lcov.info
+mutants.out*/
+.env
+.env.*
+!.env.example
