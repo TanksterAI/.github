@@ -765,19 +765,6 @@ consuming repo:
 - **Reference this repository at `@v1`**, never by SHA: a SHA pin turns every
   change into a pull request in every consuming repository.
 
-## New code is TypeScript: the JavaScript ratchet
-
-`standards/check/js-ratchet.ts` fails on any tracked `.js`, `.mjs`, `.cjs` or
-`.jsx` file that `.github/js-ratchet.json` does not list. `baseline` holds the
-files written before the rule and only shrinks. `exceptions` holds files that
-stay JavaScript, each with its reason (a browser loads it directly, or it ships
-inside a package). What may be listed comes from the base branch, so an
-exception is agreed in one pull request and used in a later one.
-
-Run it locally with `node standards/check/js-ratchet.ts` (it judges the index
-against `origin/main`); `--init` writes a repository's first config. Here the
-`ci-gate` workflow runs it.
-
 ## Changing a workflow
 
 A change here lands on every consuming repo at once. Treat it accordingly:
