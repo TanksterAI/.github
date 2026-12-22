@@ -39,7 +39,7 @@ cmd() { tomlget commands.toml commands "$1"; }
 WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
 export CARGO_TERM_COLOR=never CARGO_INCREMENTAL=0
-unset RUSTFLAGS
+unset RUSTFLAGS CARGO_SCOPE MUTANTS_SCOPE
 
 pass=0 fail=0 skip=0
 ok() { echo "PASS  $1"; pass=$((pass + 1)); }
@@ -375,6 +375,13 @@ $t"
   mutates "mutation-diff reads a source file marked as binary" "$WORK/fx-nodiff"
   build_rooted fx-binary; (cd "$WORK/fx-binary" && printf '\000\377\376' > blob.bin && git add blob.bin && sed -i 's/value > high/value >= high/' "$MEMBER")
   mutates "mutation-diff works beside a changed binary file" "$WORK/fx-binary"
+  # A new module that was never staged, beside a tracked edit that yields mutants
+  # of its own: the run must cover both, and must leave the real index alone.
+  build_rooted fx-new
+  (cd "$WORK/fx-new" && printf '//! A module.\n\n/// Whether `value` is odd.\n#[must_use]\npub fn odd(value: i64) -> bool {\n    value %% 2 == 1\n}\n' > crates/fixture/src/odd.rs && printf '\npub mod odd;\n' >> "$MEMBER" && sed -i 's/value > high/value >= high/' "$MEMBER") || { echo "FAIL  the new-module fixture could not be prepared"; exit 1; }
+  out="$(cd "$WORK/fx-new" && BASE_REF=main bash -c "$(cmd mutation-diff)" 2>&1)"; code=$?
+  if { [ "$code" = 0 ] || [ "$code" = 2 ]; } && grep -q 'src/odd.rs' "$WORK/fx-new/mutants.out/missed.txt" 2>/dev/null; then ok "mutation-diff mutates a new file that was never staged"; else bad "mutation-diff mutates a new file that was never staged (exit $code)" "$out"; fi
+  if [ "$(git -C "$WORK/fx-new" status --porcelain -- crates/fixture/src/odd.rs)" = "?? crates/fixture/src/odd.rs" ]; then ok "mutation-diff leaves the index as it found it"; else bad "mutation-diff leaves the index as it found it"; fi
   # A module may be named build.rs; only a package's own build script is not code.
   build_rooted fx-module
   (cd "$WORK/fx-module" && printf '//! A module.\n\n/// Whether `value` is small.\n#[must_use]\npub fn small(value: i64) -> bool {\n    value < 3\n}\n\n#[cfg(test)]\nmod tests {\n    #[test]\n    fn small_below_three() {\n        assert!(super::small(2));\n        assert!(!super::small(3));\n    }\n}\n' > crates/fixture/src/build.rs && printf '\npub mod build;\n' >> "$MEMBER" && printf 'fn main() {\n    let _ = 1 + 1;\n}\n' > crates/fixture/build.rs && git add crates && git commit -qm module && sed -i 's/value < 3/value <= 2/' crates/fixture/src/build.rs) || { echo "FAIL  the build.rs module fixture could not be prepared"; exit 1; }

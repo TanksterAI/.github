@@ -166,7 +166,11 @@ for path in files:
     hits = []
     for key, value in numeric:
         key_re = re.escape(key).replace("_", "[-_ ]").replace("\\-", "[-_ ]")
-        pattern = rf"\b{key_re}\b[^\n]{{0,12}}(?<![\d.]){re.escape(str(value))}(?![\d])"
+        # TOML keeps 60.0 apart from 60; a document may write either.
+        number = re.escape(str(value))
+        if isinstance(value, float) and value.is_integer():
+            number = rf"{int(value)}(?:\.0)?"
+        pattern = rf"\b{key_re}\b[^\n]{{0,12}}(?<![\d.]){number}(?![\d])"
         if re.search(pattern, text, re.IGNORECASE):
             hits.append(f"{key}={value}")
     check(f"{rel} repeats no configured threshold", not hits, ", ".join(hits))

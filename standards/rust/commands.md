@@ -23,8 +23,8 @@ document: link to the file instead.
   It also exits 0 when production code changed but nothing in it can be
   mutated (a comment or a type definition); it then prints a `WARNING` that
   nothing was tested. Read that as untested, not as passed. The diff runs from the
-  merge base to the working tree, so uncommitted edits to tracked files count;
-  a brand-new file counts once it is staged with `git add -N`. It is written
+  merge base to the working tree, so uncommitted edits and new files that are
+  not ignored count, without touching your git index. It is written
   to a temporary directory, never into the repository. It covers the whole
   workspace from whichever directory it is run in. It looks at Rust sources
   only: a change to nothing but `Cargo.toml` or a file pulled in by

@@ -20,7 +20,8 @@ test-doc = "cargo test ${CARGO_SCOPE---workspace --all-features} --doc"
 # Add --fail-under-lines N per repo once a floor is chosen; only ever raise it.
 coverage = "cargo llvm-cov nextest ${CARGO_SCOPE---workspace --all-features} --lcov --output-path lcov.info"
 # BASE_REF is the branch the change will merge into. The diff runs from the
-# merge base to the working tree, so uncommitted edits count, and it is written
+# merge base to the working tree, so uncommitted edits and new files that are not
+# ignored count (through a copy of the index: yours is not touched), and it is written
 # to a temporary directory, never into the repository. Its paths are relative to
 # the workspace root with the standard prefixes, whatever the developer's git
 # config says, because the mutation tool matches them as written. When
@@ -31,7 +32,7 @@ coverage = "cargo llvm-cov nextest ${CARGO_SCOPE---workspace --all-features} --l
 # break it. The command
 # also moves to the workspace root first: the relative diff would otherwise stop at
 # the directory it was run from, and report an empty diff.
-mutation-diff = "d=\"$(mktemp -d)\" && trap 'rm -rf \"$d\"' EXIT && root=\"$(cargo locate-project --workspace --message-format plain)\" && cd \"$(dirname \"$root\")\" && ref=\"$(git rev-parse --verify --end-of-options \"${BASE_REF:-origin/main}^{commit}\")\" && base=\"$(git merge-base \"$ref\" HEAD)\" && git diff --no-ext-diff --no-textconv --text --no-color --relative --default-prefix \"$base\" -- ':(glob)**/*.rs' > \"$d/mutants.diff\" && found=\"$(cargo mutants ${MUTANTS_SCOPE---workspace --all-features} --in-diff \"$d/mutants.diff\" --list)\" && changed=\"$(git diff --no-ext-diff --relative --name-only \"$base\" -- ':(glob)**/*.rs' ':(exclude,glob)**/tests/**' ':(exclude,glob)**/benches/**' ':(exclude,glob)**/examples/**' ':(exclude,glob)**/generated/**')\" && { [ -n \"$found\" ] || [ -z \"$changed\" ] || printf 'WARNING: mutation-diff tested NOTHING in these changed production files:\\n%s\\n' \"$changed\" >&2; } && cargo mutants ${MUTANTS_SCOPE---workspace --all-features} --in-diff \"$d/mutants.diff\" --no-shuffle -j 2"
+mutation-diff = "d=\"$(mktemp -d)\" && trap 'rm -rf \"$d\"' EXIT && root=\"$(cargo locate-project --workspace --message-format plain)\" && cd \"$(dirname \"$root\")\" && ref=\"$(git rev-parse --verify --end-of-options \"${BASE_REF:-origin/main}^{commit}\")\" && base=\"$(git merge-base \"$ref\" HEAD)\" && cp -p \"$(git rev-parse --git-path index)\" \"$d/index\" && GIT_INDEX_FILE=\"$d/index\" git add --intent-to-add -- ':(glob)**/*.rs' && GIT_INDEX_FILE=\"$d/index\" git diff --no-ext-diff --no-textconv --text --no-color --relative --default-prefix \"$base\" -- ':(glob)**/*.rs' > \"$d/mutants.diff\" && found=\"$(cargo mutants ${MUTANTS_SCOPE---workspace --all-features} --in-diff \"$d/mutants.diff\" --list)\" && changed=\"$(GIT_INDEX_FILE=\"$d/index\" git diff --no-ext-diff --relative --name-only \"$base\" -- ':(glob)**/*.rs' ':(exclude,glob)**/tests/**' ':(exclude,glob)**/benches/**' ':(exclude,glob)**/examples/**' ':(exclude,glob)**/generated/**')\" && { [ -n \"$found\" ] || [ -z \"$changed\" ] || printf 'WARNING: mutation-diff tested NOTHING in these changed production files:\\n%s\\n' \"$changed\" >&2; } && cargo mutants ${MUTANTS_SCOPE---workspace --all-features} --in-diff \"$d/mutants.diff\" --no-shuffle -j 2"
 # Nightly only. Same denominator and arguments in every shard; SHARD is K/N.
 mutation-shard = "cargo mutants ${MUTANTS_SCOPE---workspace --all-features} --shard \"${SHARD:?set SHARD to K/N}\" --no-shuffle -j 2"
 # Always the three named checks: advisories are osv-scanner's job.
