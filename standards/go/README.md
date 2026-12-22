@@ -47,6 +47,13 @@ holds which kind.
 
 Go has no nested ternary, so there is no rule for one.
 
+**The ast-grep rules have no escape.** An `ast-grep-ignore` comment can switch
+every one of them off, for one line or a whole file. So the ast command fails
+when any `.go` file contains that text, whatever the spelling: in a comment, a
+string or prose, with or without a rule id or a reason. It searches the files
+ast-grep skips too (hidden and ignored ones, vendored code included). Fix the
+code the rule reports, or change the rule here.
+
 ### Not lintable
 
 Say so rather than pretend. These stay in the repo's `AGENTS.md` by pointer to
