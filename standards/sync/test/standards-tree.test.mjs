@@ -28,12 +28,26 @@ test("the real manifest loads, and every entry is in the allow-list", () => {
   assert.deepEqual(Object.keys(manifest.detect), ["node", "python", "rust"]);
 });
 
+// ast-grep reads its rules as YAML and nothing else; only this one folder of them may be.
+const LINT_RULE = /^standards\/lint\/ast-grep\/typescript\/(sgconfig|rules\/[a-z0-9-]+)\.yml$/;
+
 test("no manifest entry, and nothing in the allow-list, is a workflow file", () => {
   const { entries } = loadStandards(STD);
   for (const p of [...entries.map((e) => e.path), ...ALLOWED_PATHS]) {
     assert.ok(!/^\.github\/workflows(\/|$)/i.test(p), p);
-    assert.ok(!/\.ya?ml$/.test(p) || p === "lefthook.yml", `${p}: only lefthook.yml may be YAML`);
+    assert.ok(!/\.ya?ml$/.test(p) || p === "lefthook.yml" || LINT_RULE.test(p), `${p}: only lefthook.yml and the ast-grep lint rules may be YAML`);
   }
+});
+
+// What the lint slice keeps in the standards tree for people or for other languages, not for a repository's tools to read.
+const LINT_NOT_SHIPPED = /^(test\/|README\.md$|agents-only\.json$|branded\.example\.ts$|new-language\.toml$|ast-grep\/(go|python|rust)\/)/;
+
+test("every TypeScript lint file of the standards tree is shipped by the sync, or named as not shipped", () => {
+  const { entries } = loadStandards(STD);
+  const shipped = new Set(entries.filter((e) => e.root === "standards").flatMap((e) => [...e.variants.values()].map((v) => v.source)));
+  const files = walk(join(STD, "lint")).filter((f) => !LINT_NOT_SHIPPED.test(f));
+  assert.ok(files.length > 0);
+  for (const f of files) assert.ok(shipped.has(`lint/${f}`), `lint/${f} has no manifest entry`);
 });
 
 test("every file under template/ is either a manifest source or a layout entry", () => {

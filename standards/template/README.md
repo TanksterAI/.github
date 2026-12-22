@@ -17,7 +17,8 @@ assemble.mjs       builds one language's tree
 Which file goes where, and which are managed or seeded, is `../sync/manifest.json` and `layout.json`; this page does
 not list them. The lefthook file, the check script and the pull request limits are not under this directory: the
 manifest takes them from the standards tree, where they have one owner. So are the language configs: the TypeScript,
-Rust and Python files come from their own directories of the standards tree, never from a copy here. The Rust set
+Rust and Python files come from their own directories of the standards tree (the TypeScript lint files from the lint
+slice), never from a copy here. The Rust set
 carries a minimal crate (the layout names it), so the sync has a manifest to append the lint tables to.
 The ignore files are kept here without their leading dot, so they do not apply to this repository.
 

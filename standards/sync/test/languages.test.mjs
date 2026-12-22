@@ -406,8 +406,8 @@ test("append: a repo that edits the appended block is told so (blocked), and the
   const s = appendStd();
   const t = cargoRepo();
   assert.equal(sync(s, t, "--write").code, 0);
-  const edited = read(t, "Cargo.toml").replace('unsafe_code = "forbid"', 'unsafe_code = "deny"');
-  assert.notEqual(edited, read(t, "Cargo.toml"));
+  const edited = read(t, "Cargo.toml").replace('unsafe_code = "deny"', 'unsafe_code = "warn"');
+  assert.notEqual(edited, read(t, "Cargo.toml"), "the edit touches the block");
   put(t, "Cargo.toml", edited);
   assert.equal(sync(s, t, "--write").code, 3);
   assert.equal(read(t, "Cargo.toml"), edited);
@@ -584,6 +584,16 @@ test("rust: the baseline configs land at the paths cargo, nextest and the check 
   for (const p of [".config/nextest.toml", ".cargo/mutants.toml", "deny.toml", "standards/rust/versions.toml"]) assert.ok(p in lock.files, p);
   assert.ok(!("Cargo.toml" in lock.files));
   assert.equal(sync(STD, t, "--check").code, 0);
+});
+
+test("a repository's own ESLint or dependency-cruiser config is kept: the lint seeds are not written beside it", () => {
+  for (const [own, seed] of [["eslint.config.js", "eslint.config.mjs"], [".eslintrc.json", "eslint.config.mjs"], [".dependency-cruiser.cjs", ".dependency-cruiser.mjs"]]) {
+    const t = nodeRepo({ [own]: "{}\n" });
+    const r = sync(STD, t, "--write");
+    assert.equal(r.code, 0, r.stderr);
+    assert.equal(r.json.files.find((f) => f.path === seed).state, "seed-equivalent", own);
+    assert.ok(!exists(t, seed), `${seed} beside ${own}`);
+  }
 });
 
 // ---- 5. the template CI callers --------------------------------------------------------------------

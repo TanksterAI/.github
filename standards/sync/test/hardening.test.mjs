@@ -224,7 +224,8 @@ test("version: an update that would repeat a table the repo defined outside the 
 
 test("version: an edited body is blocked with a reason, never ok, and never rewritten", () => {
   const { s, t } = written();
-  const edited = read(t, "Cargo.toml").replace('unsafe_code = "forbid"', 'unsafe_code = "deny"');
+  const edited = read(t, "Cargo.toml").replace('unsafe_code = "deny"', 'unsafe_code = "warn"');
+  assert.notEqual(edited, read(t, "Cargo.toml"), "the edit touches the block");
   put(t, "Cargo.toml", edited);
   for (const flags of [[], ["--check"], ["--write"]]) {
     const r = cargoState(t, s, ...flags);
@@ -237,7 +238,8 @@ test("version: an edited body is blocked with a reason, never ok, and never rewr
 
 test("version: an edited body is still blocked, not outdated, when the fragment has moved on as well", () => {
   const { s, t } = written();
-  const edited = read(t, "Cargo.toml").replace('unsafe_code = "forbid"', 'unsafe_code = "deny"');
+  const edited = read(t, "Cargo.toml").replace('unsafe_code = "deny"', 'unsafe_code = "warn"');
+  assert.notEqual(edited, read(t, "Cargo.toml"), "the edit touches the block");
   put(t, "Cargo.toml", edited);
   withNewFragment(s, V2);
   assert.equal(cargoState(t, s, "--write").state.state, "blocked");
@@ -712,7 +714,7 @@ test("repo-owned part: the manifest names it only on append entries, inside a st
 
 test("an edited block says how to get back: restore the text, or delete the block and run again; repo settings go outside it", () => {
   const { s, t } = written();
-  put(t, "Cargo.toml", read(t, "Cargo.toml").replace('unsafe_code = "forbid"', 'unsafe_code = "deny"'));
+  put(t, "Cargo.toml", read(t, "Cargo.toml").replace('unsafe_code = "deny"', 'unsafe_code = "warn"'));
   const detail = cargoState(t, s, "--check").state.detail;
   assert.match(detail, /restore/i);
   assert.match(detail, /delete/i);

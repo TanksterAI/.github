@@ -46,6 +46,35 @@ export const ALLOWED_PATHS = Object.freeze([
   "stryker.config.json",
   "knip.json",
   "standards/typescript/mutate-diff.mjs",
+  "standards/lint/lint.config.json",
+  "standards/lint/house.mjs",
+  "standards/lint/counts.mjs",
+  "standards/lint/ratchet.py",
+  "standards/lint/no-baseline.json",
+  "standards/lint/ast-grep/typescript/sgconfig.yml",
+  "standards/lint/ast-grep/typescript/rules/comment-banner.yml",
+  "standards/lint/ast-grep/typescript/rules/comment-decoration.yml",
+  "standards/lint/ast-grep/typescript/rules/comment-issue-reference.yml",
+  "standards/lint/ast-grep/typescript/rules/comment-markers.yml",
+  "standards/lint/ast-grep/typescript/rules/comment-ticket-id.yml",
+  "standards/lint/ast-grep/typescript/rules/no-alias-reexport.yml",
+  "standards/lint/ast-grep/typescript/rules/no-boolean-flag-params.yml",
+  "standards/lint/ast-grep/typescript/rules/no-compat-shims.yml",
+  "standards/lint/ast-grep/typescript/rules/no-default-export-with-others.yml",
+  "standards/lint/ast-grep/typescript/rules/no-double-assertion.yml",
+  "standards/lint/ast-grep/typescript/rules/no-empty-catch.yml",
+  "standards/lint/ast-grep/typescript/rules/no-empty-promise-catch.yml",
+  "standards/lint/ast-grep/typescript/rules/no-internal-path-in-calls.yml",
+  "standards/lint/ast-grep/typescript/rules/no-jsdoc-types.yml",
+  "standards/lint/ast-grep/typescript/rules/no-long-relative-in-calls.yml",
+  "standards/lint/ast-grep/typescript/rules/no-real-clock-or-random-in-tests.yml",
+  "standards/lint/ast-grep/typescript/rules/no-sleep-in-tests.yml",
+  "standards/lint/ast-grep/typescript/rules/no-snapshot-only-tests.yml",
+  "eslint.shared.mjs",
+  "depcruise.shared.mjs",
+  "eslint.config.mjs",
+  "eslint.typed.config.mjs",
+  ".dependency-cruiser.mjs",
   "pyproject.toml",
   "scripts/mutmut-diff.py",
   "Cargo.toml",
@@ -78,7 +107,7 @@ export class UsageError extends Error {}
 
 // Where a manifest source is read from: "template" (the default) is standards/template/, "standards"
 // is the standards tree itself, limited to the directories of the files it carries into target repos.
-const SOURCE_ROOTS = Object.freeze({ template: null, standards: ["check", "pr-policy", "typescript", "rust", "python"] });
+const SOURCE_ROOTS = Object.freeze({ template: null, standards: ["check", "pr-policy", "typescript", "lint", "rust", "python"] });
 
 const MODES = Object.freeze(["managed", "seed", "append-if-absent"]);
 const NAME = /^[a-z][a-z0-9-]*$/;

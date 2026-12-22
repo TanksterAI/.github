@@ -1,1 +1,1 @@
-export { clamp } from "./clamp.ts";
+export { clamp, type Range } from './clamp.ts';
