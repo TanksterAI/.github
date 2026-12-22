@@ -104,7 +104,9 @@ or change the rule here.
 and ignored files. They leave
 out only what git both ignores and does
 not track. No link is followed: a linked directory or `.rs` file must resolve
-to code that is read at its own path, or the command fails.
+to code that is read at its own path, or the command fails. The exception is an
+untracked link to a directory that the ignore rules would leave out if it were a
+directory (`target/`), as a shared or worktree setup makes.
 
 ### Not lintable
 
