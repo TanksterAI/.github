@@ -1,0 +1,52 @@
+[
+  {
+    "rule": "Functional style where it makes code easier to read",
+    "why": "No linter can say when a loop or a mutation reads better than the functional form.",
+    "nearest": "eslint functional rules in the typed tier, which ban only the clear cases"
+  },
+  {
+    "rule": "A default export that really means one thing",
+    "why": "The export count is checkable, but whether the one export is the module's purpose is a judgement.",
+    "nearest": "the default-export ast-grep rule, which polices the export count"
+  },
+  {
+    "rule": "A shim is a compatibility layer that is only a rename or alias",
+    "why": "Only marked or obviously aliased shims can be found by pattern; a hidden wrapper cannot.",
+    "nearest": "the compat-shim ast-grep rule and the alias re-export rule"
+  },
+  {
+    "rule": "Branded types are adopted where they matter",
+    "why": "The type system can check a brand is used; deciding which values deserve one is design work.",
+    "nearest": "the branded example and its test, which pin the convention"
+  },
+  {
+    "rule": "A boolean literal passed at a call site",
+    "why": "Call-site literals look the same as any other argument to a parser; only a declared flag parameter is checkable.",
+    "nearest": "the boolean flag parameter ast-grep rule, which bans the declaration"
+  },
+  {
+    "rule": "A non-empty catch block really handles the error",
+    "why": "A catch with logic can still drop the error; the lint sees a body, not its intent.",
+    "nearest": "the empty-catch rules, which ban only empty bodies"
+  },
+  {
+    "rule": "A repeated string is a magic value rather than a label",
+    "why": "The repeat count is measured; whether the string means something worth a name is not.",
+    "nearest": "the duplicate-string rule"
+  },
+  {
+    "rule": "Exhaustive matching with a pattern library",
+    "why": "Exhaustiveness is a compiler property, not a lint one; a non-exhaustive match is a type error, not a lint finding.",
+    "nearest": "the switch exhaustiveness rule in the typed tier"
+  },
+  {
+    "rule": "Names say what the thing does",
+    "why": "Naming quality is judgement; the lint can only measure length and shape.",
+    "nearest": "review, with the naming rules of the glossary"
+  },
+  {
+    "rule": "Read the documentation of every tool before changing its config",
+    "why": "Whether the reading happened is invisible to any check.",
+    "nearest": "the pinned versions file, which forces a deliberate bump"
+  }
+]

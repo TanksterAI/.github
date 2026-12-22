@@ -63,6 +63,10 @@ test('that check can fail: the same rules refuse a shipped file with an unused i
 });
 
 test('the commands checked here are the ones the shipped package scripts run', () => {
-  const scripts = readFileSync(join(STANDARDS, 'typescript/package-scripts.json'), 'utf8');
-  assert.ok(scripts.includes('"lint": "biome lint ."') && scripts.includes('"format:check": "biome check --linter-enabled=false ."'));
+  const { profiles } = JSON.parse(readFileSync(join(STANDARDS, 'typescript/package-scripts.json'), 'utf8'));
+  for (const [profile, { scripts }] of Object.entries(profiles)) {
+    assert.ok(scripts.lint.startsWith('npm run lint:fast && '), profile);
+    assert.ok(scripts['lint:fast'].startsWith('biome lint . && '), profile);
+    assert.equal(scripts['format:check'], 'biome check --linter-enabled=false .', profile);
+  }
 });

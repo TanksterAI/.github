@@ -192,6 +192,12 @@ function staged(scripts) {
   return { r, calls: t.calls().filter((c) => c.startsWith('npm')) };
 }
 
+test('a script that ends in npm run gets no file names: they would reach only its last step', () => {
+  const { r, calls } = staged({ lint: 'npm run lint:a && npm run knip', 'lint:a': 'biome lint .', knip: 'knip' });
+  assert.ok(calls.includes('npm run --silent lint'), calls.join('\n'));
+  assert.match(r.out, /PASS\s+typescript\s+lint\s+the "lint" script ends in "npm run": run as written, without file names/, r.all);
+});
+
 test('a Biome script that targets "." is run on the files instead, keeping its flags', () => {
   const { r, calls } = staged({ 'format:check': 'biome check --linter-enabled=false .', 'lint:fast': 'biome lint --error-on-warnings ./' });
   assert.deepEqual(calls, [
@@ -209,5 +215,31 @@ for (const [why, scripts] of [
     const { r, calls } = staged(scripts);
     assert.ok(calls.includes('npm run --silent lint -- src/a.ts'), calls.join('\n'));
     assert.match(r.out, /PASS\s+typescript\s+lint\s+the "lint" script targets "\.": the whole repository was checked/, r.all);
+  });
+}
+
+const DIFF = JSON.stringify({ version: 1, lint_scope: 'diff' });
+for (const [mode, quality] of [['--fast', null], ['lint_scope "diff"', DIFF]]) {
+  const changed = (scripts) => {
+    const dir = makeRepo({ 'package.json': pkg(scripts), 'src/a.ts': 'a', ...(quality ? { '.github/quality.json': quality } : {}) });
+    git(dir, 'checkout', '-q', '-b', 'topic');
+    write(dir, 'scripts/x.ts', 'x'); git(dir, 'add', 'scripts/x.ts');
+    if (quality) git(dir, 'commit', '-qm', 'x');
+    const t = makeTools(ALL);
+    const r = run(dir, ['--only', 'lint', ...(quality ? ['--base', 'main'] : ['--fast'])], { bin: t.bin });
+    return { r, calls: t.calls().filter((c) => c.startsWith('npm run')) };
+  };
+
+  test(`${mode}: a script with npm run before its last command still gets the changed files`, () => {
+    const { r, calls } = changed({ gen: 'true', lint: 'npm run gen && biome lint src' });
+    assert.deepEqual(calls, ['npm run --silent lint -- scripts/x.ts'], r.all);
+    assert.doesNotMatch(r.out, /whole repository/, r.all);
+  });
+
+  test(`${mode}: a script ending in npm run is run as written, with no claim about what it covers`, () => {
+    const { r, calls } = changed({ 'lint:src': 'biome lint src', lint: 'echo generate; npm run lint:src' });
+    assert.deepEqual(calls, ['npm run --silent lint'], r.all);
+    assert.match(r.out, /the "lint" script ends in "npm run": run as written, without file names/, r.all);
+    assert.doesNotMatch(r.out, /whole repository/, r.all);
   });
 }

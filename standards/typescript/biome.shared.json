@@ -11,15 +11,17 @@
       "**",
       "!**/node_modules",
       "!**/dist",
-      "!**/build",
-      "!**/coverage",
-      "!**/reports",
+      "!build",
+      "!coverage",
+      "!reports",
       "!**/.stryker-tmp",
       "!**/.wrangler",
       "!**/.astro",
       "!**/vendor",
       "!**/worker-configuration.d.ts",
-      "!**/package-lock.json"
+      "!**/package-lock.json",
+      "!eslint-suppressions.json",
+      "!**/standards/**/*.yml"
     ]
   },
   "formatter": {
@@ -40,7 +42,7 @@
   },
   "javascript": {
     "formatter": {
-      "quoteStyle": "double",
+      "quoteStyle": "single",
       "semicolons": "always",
       "trailingCommas": "all",
       "arrowParentheses": "always"
@@ -54,7 +56,9 @@
         "noUnusedImports": "error",
         "noUnusedVariables": "error",
         "noUnusedFunctionParameters": "error",
-        "noUnusedPrivateClassMembers": "error"
+        "noUnusedPrivateClassMembers": "error",
+        "noUnreachable": "error",
+        "noConstantCondition": "error"
       },
       "style": {
         "noEnum": "error",
@@ -66,29 +70,102 @@
         "useImportType": "error",
         "useExportType": "error",
         "useNodejsImportProtocol": "error",
-        "useTemplate": "error"
+        "useTemplate": "error",
+        "noMagicNumbers": "warn",
+        "noNestedTernary": "error",
+        "noDefaultExport": "off",
+        "noExcessiveLinesPerFile": {
+          "level": "warn",
+          "options": {
+            "maxLines": 400
+          }
+        },
+        "noRestrictedImports": {
+          "level": "error",
+          "options": {
+            "patterns": [
+              {
+                "group": ["../../../**"],
+                "message": "Import through a path alias instead of climbing three or more folders."
+              }
+            ]
+          }
+        }
       },
       "suspicious": {
         "noExplicitAny": "error",
         "noVar": "error",
-        "noConsole": "off"
+        "noConsole": "error",
+        "noDebugger": "error",
+        "noFocusedTests": "error",
+        "noSkippedTests": "error",
+        "useExpect": "error",
+        "noEmptyBlockStatements": "error",
+        "noTsIgnore": "error"
       },
       "nursery": {
         "noFloatingPromises": "error",
-        "noMisusedPromises": "error"
+        "noMisusedPromises": "error",
+        "noExcessiveNestedBlocks": {
+          "level": "warn",
+          "options": {
+            "max": 4
+          }
+        }
+      },
+      "complexity": {
+        "noExcessiveCognitiveComplexity": {
+          "level": "warn",
+          "options": {
+            "maxAllowedComplexity": 15
+          }
+        },
+        "noExcessiveLinesPerFunction": {
+          "level": "warn",
+          "options": {
+            "maxLines": 60
+          }
+        },
+        "noForEach": "error",
+        "noUselessCatch": "error",
+        "useArrowFunction": "error",
+        "useMaxParams": {
+          "level": "error",
+          "options": {
+            "max": 2
+          }
+        }
+      },
+      "performance": {
+        "noBarrelFile": "off",
+        "noReExportAll": "off"
       }
     }
   },
   "overrides": [
     {
-      "includes": ["**/*.test.ts", "**/*.test.tsx", "**/test/**", "**/tests/**"],
+      "includes": ["**/*.test.*", "**/*.spec.*", "**/test/**", "**/tests/**", "**/__tests__/**"],
       "linter": {
         "rules": {
           "style": {
-            "noNonNullAssertion": "off"
+            "noNonNullAssertion": "off",
+            "noMagicNumbers": "off"
           },
           "suspicious": {
             "noExplicitAny": "warn"
+          },
+          "complexity": {
+            "noExcessiveLinesPerFunction": "off"
+          }
+        }
+      }
+    },
+    {
+      "includes": ["**/scripts/**", "**/bin/**", "**/cli/**", "**/*.cli.*"],
+      "linter": {
+        "rules": {
+          "suspicious": {
+            "noConsole": "off"
           }
         }
       }
@@ -103,6 +180,34 @@
           },
           "style": {
             "useImportType": "off"
+          }
+        }
+      }
+    },
+    {
+      "includes": ["**/standards/check/**"],
+      "javascript": {
+        "formatter": {
+          "quoteStyle": "double"
+        }
+      },
+      "linter": {
+        "rules": {
+          "style": {
+            "noExcessiveLinesPerFile": "off",
+            "noMagicNumbers": "off",
+            "noNestedTernary": "off"
+          },
+          "suspicious": {
+            "noConsole": "off"
+          },
+          "nursery": {
+            "noExcessiveNestedBlocks": "off"
+          },
+          "complexity": {
+            "noExcessiveCognitiveComplexity": "off",
+            "noExcessiveLinesPerFunction": "off",
+            "useMaxParams": "off"
           }
         }
       }
