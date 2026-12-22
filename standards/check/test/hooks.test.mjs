@@ -1,0 +1,110 @@
+// The two agent hooks: a Stop hook that blocks once while the fast check fails, and an opt-in hook after each edit.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { CHECK, git, makeRepo, makeTools, write } from './helpers.mjs';
+
+const ALL = ['npm', 'python3', 'python', 'ruff', 'mypy', 'pytest', 'mutmut', 'cargo'];
+const PKG = { scripts: { format: 'biome format .', lint: 'biome lint .', typecheck: 'tsc --noEmit', test: 'vitest run' } };
+const FILES = { 'package.json': PKG, 'a.ts': 'a', '.gitignore': 'dist/\n' };
+const ON = { version: 1, edit_hook: true };
+
+function hook(dir, flag, input, tools = makeTools(ALL)) {
+  const r = spawnSync(process.execPath, [CHECK, flag], {
+    cwd: dir,
+    input: typeof input === 'string' ? input : JSON.stringify(input),
+    encoding: 'utf8',
+    env: { PATH: `${tools.bin}:/usr/bin:/bin`, HOME: process.env.HOME },
+  });
+  return { code: r.status, out: r.stdout, err: r.stderr, calls: tools.calls() };
+}
+const failing = () => makeTools(ALL, { failOn: { npm: ['lint'] } });
+
+test('stop hook: nothing changed means nothing runs and the agent may stop', () => {
+  const r = hook(makeRepo(FILES), '--stop-hook', {}, failing());
+  assert.equal(r.code, 0, r.out + r.err);
+  assert.equal(r.calls.length, 0, r.calls.join('\n'));
+});
+
+test('stop hook: an edit that was never staged is checked, and a failure blocks with exit 2 on stderr', () => {
+  const dir = makeRepo(FILES);
+  write(dir, 'a.ts', 'a2');
+  const r = hook(dir, '--stop-hook', { stop_hook_active: false }, failing());
+  assert.equal(r.code, 2, r.out + r.err);
+  assert.match(r.err, /FAIL +typescript +lint/);
+  assert.doesNotMatch(r.err, /typecheck/);
+});
+
+test('stop hook: a new untracked file and a commit on the branch are both checked', () => {
+  const untracked = makeRepo(FILES);
+  write(untracked, 'b.ts', 'b');
+  assert.equal(hook(untracked, '--stop-hook', {}, failing()).code, 2);
+  const committed = makeRepo(FILES);
+  git(committed, 'checkout', '-q', '-b', 'topic');
+  write(committed, 'a.ts', 'a2');
+  git(committed, 'commit', '-qam', 'edit');
+  assert.equal(hook(committed, '--stop-hook', {}, failing()).code, 2);
+});
+
+test('stop hook: the second time round it says so and lets the agent stop, so it cannot loop', () => {
+  const dir = makeRepo(FILES);
+  write(dir, 'a.ts', 'a2');
+  const r = hook(dir, '--stop-hook', { stop_hook_active: true }, failing());
+  assert.equal(r.code, 0, r.out + r.err);
+  assert.match(JSON.parse(r.out).systemMessage, /still fails/);
+});
+
+test('stop hook: a passing check exits 0 and still gives the size line', () => {
+  const dir = makeRepo(FILES);
+  write(dir, 'a.ts', 'a2');
+  const r = hook(dir, '--stop-hook', {});
+  assert.equal(r.code, 0, r.out + r.err);
+  assert.match(r.out, /^size-alarm: /);
+});
+
+test('stop hook: input that is not JSON is treated as a first stop', () => {
+  const dir = makeRepo(FILES);
+  write(dir, 'a.ts', 'a2');
+  assert.equal(hook(dir, '--stop-hook', 'not json', failing()).code, 2);
+});
+
+const edit = (dir, file) => ({ tool_name: 'Edit', cwd: dir, tool_input: { file_path: `${dir}/${file}` } });
+
+test('edit hook: off unless quality.json turns it on', () => {
+  const dir = makeRepo(FILES);
+  const r = hook(dir, '--edit-hook', edit(dir, 'a.ts'), failing());
+  assert.equal(r.code, 0, r.out + r.err);
+  assert.equal(r.calls.length, 0, r.calls.join('\n'));
+});
+
+test('edit hook: when on, lints and type-checks the edited file and exits 2 on failure', () => {
+  const dir = makeRepo({ ...FILES, '.github/quality.json': ON });
+  const passed = hook(dir, '--edit-hook', edit(dir, 'a.ts'));
+  assert.equal(passed.code, 0, passed.out + passed.err);
+  assert.ok(passed.calls.some((c) => c.includes('typecheck')), passed.calls.join('\n'));
+  assert.ok(!passed.calls.some((c) => c.includes('run format') || c.includes('vitest')), passed.calls.join('\n'));
+  const r = hook(dir, '--edit-hook', edit(dir, 'a.ts'), failing());
+  assert.equal(r.code, 2, r.out + r.err);
+  assert.match(r.err, /FAIL +typescript/);
+});
+
+test('edit hook: a file of no checked language, or outside the repository, is left alone', () => {
+  const dir = makeRepo({ ...FILES, '.github/quality.json': ON, 'README.md': 'x' });
+  for (const input of [edit(dir, 'README.md'), { tool_input: { file_path: '/etc/hosts.ts' } }, {}]) {
+    const r = hook(dir, '--edit-hook', input, failing());
+    assert.equal(r.code, 0, r.out + r.err);
+    assert.equal(r.calls.length, 0, r.calls.join('\n'));
+  }
+});
+
+test('edit hook: turning it off again loosens the bar, and the ratchet says so', () => {
+  const dir = makeRepo({ ...FILES, '.github/quality.json': ON });
+  git(dir, 'checkout', '-q', '-b', 'topic');
+  write(dir, '.github/quality.json', { version: 1 });
+  git(dir, 'commit', '-qam', 'off');
+  const r = spawnSync(process.execPath, [CHECK, '--only', 'lint', '--base', 'main'], {
+    cwd: dir, encoding: 'utf8', env: { PATH: `${makeTools(ALL).bin}:/usr/bin:/bin`, HOME: process.env.HOME },
+  });
+  assert.equal(r.status, 1, r.stdout + r.stderr);
+  assert.match(r.stdout, /ratchet: edit_hook was turned off/);
+});

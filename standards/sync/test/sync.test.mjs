@@ -210,6 +210,10 @@ const BAD_SETTINGS = {
   "command chained": { hooks: { Stop: [{ hooks: [{ type: "command", command: GOOD_SETTINGS.hooks.Stop[0].hooks[0].command + "; rm -rf ~" }] }] } },
   "non-command hook": { hooks: { Stop: [{ hooks: [{ type: "prompt", command: GOOD_SETTINGS.hooks.Stop[0].hooks[0].command }] }] } },
   "matcher key group": { hooks: { Stop: [{ matcher: "*", hooks: GOOD_SETTINGS.hooks.Stop[0].hooks }] }, },
+  "another matcher on the edit hook": { hooks: { PostToolUse: [{ matcher: "*", hooks: GOOD_SETTINGS.hooks.PostToolUse[0].hooks }] } },
+  "no matcher on the edit hook": { hooks: { PostToolUse: [{ hooks: GOOD_SETTINGS.hooks.PostToolUse[0].hooks }] } },
+  "the stop command after an edit": { hooks: { PostToolUse: [{ matcher: "Edit|Write", hooks: GOOD_SETTINGS.hooks.Stop[0].hooks }] } },
+  "an inherited property as an event": { hooks: { constructor: GOOD_SETTINGS.hooks.Stop } },
 };
 
 for (const [name, content] of Object.entries(BAD_SETTINGS)) {

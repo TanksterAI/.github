@@ -19,7 +19,7 @@
 //     that list; it cannot extend it. Nothing under .github/workflows, ever.
 //   * It never follows a symlink, never deletes a file, never leaves the target.
 //   * It never replaces a file the lock does not track: a repository's own file is reported as "blocked".
-//   * .claude/settings.json may contain only the two fixed hooks (see validateSettings).
+//   * .claude/settings.json may contain only the three fixed hooks (see validateSettings).
 //   * append-if-absent adds a marked block to the end of a file, once, and later replaces only the text
 //     between its own start and end markers when the standard moves on; it never edits or removes anything
 //     outside them, and reports "blocked" when the file already holds a conflicting table, when the
@@ -97,13 +97,17 @@ export const ALLOWED_PATHS = Object.freeze([
 ]);
 
 const SETTINGS_PATH = ".claude/settings.json";
-// The script both hooks run. The hooks are only as approved as this file is the standard's.
+// The script the hooks run. The hooks are only as approved as this file is the standard's.
 const CHECK_PATH = "standards/check/check.mjs";
 const GUARD = "[ -f standards/check/check.mjs ] && node standards/check/check.mjs";
 // The only hooks the standards may install: event -> the one command allowed for it.
+// The blocking hooks run from the project root and must pass the script's exit code on: 2 is what blocks.
+const blocking = (flag) =>
+  `cd "\${CLAUDE_PROJECT_DIR:-.}" && if [ -f standards/check/check.mjs ]; then node standards/check/check.mjs ${flag}; fi`;
 export const SETTINGS_HOOKS = Object.freeze({
-  SessionStart: `${GUARD} --preflight || true`,
-  Stop: `${GUARD} --size-alarm || true`,
+  SessionStart: Object.freeze({ command: `${GUARD} --preflight || true` }),
+  PostToolUse: Object.freeze({ matcher: "Edit|Write", command: blocking("--edit-hook") }),
+  Stop: Object.freeze({ command: blocking("--stop-hook") }),
 });
 
 export class UsageError extends Error {}
@@ -165,15 +169,16 @@ export function validateSettings(text, label = SETTINGS_PATH) {
   if (!isObj(doc) || !sameKeys(doc, ["hooks"])) fail('the only key group allowed is "hooks"');
   if (!isObj(doc.hooks) || Object.keys(doc.hooks).length === 0) fail('"hooks" must list at least one event');
   for (const [event, groups] of Object.entries(doc.hooks)) {
-    const command = SETTINGS_HOOKS[event];
-    if (command === undefined) fail(`hook event ${JSON.stringify(event)} is not allowed`);
+    const approved = Object.hasOwn(SETTINGS_HOOKS, event) ? SETTINGS_HOOKS[event] : undefined;
+    if (approved === undefined) fail(`hook event ${JSON.stringify(event)} is not allowed`);
     if (!Array.isArray(groups) || groups.length !== 1) fail(`${event} must hold exactly one hook group`);
     const [group] = groups;
-    if (!isObj(group) || !sameKeys(group, ["hooks"]) || !Array.isArray(group.hooks) || group.hooks.length !== 1) {
-      fail(`${event} group must be exactly {"hooks":[one hook]}`);
+    const keys = approved.matcher === undefined ? ["hooks"] : ["matcher", "hooks"];
+    if (!isObj(group) || !sameKeys(group, keys) || group.matcher !== approved.matcher || !Array.isArray(group.hooks) || group.hooks.length !== 1) {
+      fail(`${event} group must be exactly {${approved.matcher === undefined ? "" : `"matcher":${JSON.stringify(approved.matcher)},`}"hooks":[one hook]}`);
     }
     const [hook] = group.hooks;
-    if (!isObj(hook) || !sameKeys(hook, ["type", "command"]) || hook.type !== "command" || hook.command !== command) {
+    if (!isObj(hook) || !sameKeys(hook, ["type", "command"]) || hook.type !== "command" || hook.command !== approved.command) {
       fail(`${event} hook must be the one fixed command`);
     }
   }

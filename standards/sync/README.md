@@ -164,8 +164,9 @@ To accept the standard for a file of the repo's own, delete the file and run the
   carries the pull requests has no Workflows permission either, so GitHub itself would refuse such a push.
 - **It never follows a symlink** (the file, or `.github` or `.claude` above it) and never deletes a file.
 - **A hand-edited lock cannot widen the allow-list**: lock entries are checked the same way.
-- **`.claude/settings.json` holds only two fixed hooks.** The standard's copy is validated on every run: the only key group is
-  `hooks`; only `SessionStart` (preflight) and `Stop` (size alarm) with their one fixed command each. Any `permissions`,
+- **`.claude/settings.json` holds only three fixed hooks.** The standard's copy is validated on every run: the only key group is
+  `hooks`; only `SessionStart` (preflight), `PostToolUse` on `Edit|Write` (the edit check, which does nothing until
+  `quality.json` turns it on) and `Stop` (the fast check) with their one fixed command each. Any `permissions`,
   `allow`, `deny`, `env`, `model` or other key, or a different command, makes the run fail before anything is written.
   A repo's own settings file that differs from it in any way, other keys or other hooks, is `blocked`, not replaced.
 - **The hooks are not installed beside another script.** While `standards/check/check.mjs` is `blocked`, or kept different

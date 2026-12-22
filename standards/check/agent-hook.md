@@ -1,9 +1,8 @@
 # Catching a rule break before the pull request
 
 An agent can do a day of work and only learn at `gh pr create` that the branch
-is stale, a tool is missing, or the diff is three times the size limit. These
-two flags of `check.mjs` move that discovery to the start and the middle of the
-session. This document is **documentation only**: this repository ships no
+is stale, a tool is missing, a check fails, or the diff is three times the size
+limit. These flags of `check.mjs` move that discovery into the session. This document is **documentation only**: this repository ships no
 `.claude/settings.json`, and nothing here changes anyone's permission settings.
 The repo template and sync ship the real file; the snippets below are what it
 would contain, so a repo that wants the hooks sooner can add them by hand.
@@ -12,7 +11,7 @@ Every command assumes `check.mjs` is at `standards/check/check.mjs` in the
 repository: the one canonical path, which the sync, the lefthook file and the
 hook snippets below all use.
 
-## The two flags
+## The two report flags
 
 | Flag | Prints | Exit |
 |---|---|---|
@@ -31,8 +30,8 @@ call of its own. `--preflight` does start each language's tools to ask for a
 version, and their managers may go online: in a uv repository
 `uv run --frozen` synchronises the environment first, so it can download
 packages, and rustup and Go can download a toolchain. A probe that gives no
-answer in time is reported as `UNKNOWN`, not as missing. Neither flag can block
-anything: a hook that cannot fail cannot wedge a session. Both catch
+answer in time is reported as `UNKNOWN`, not as missing. Neither report flag can block
+anything. Both catch
 every error and exit 0, and each tool probe has a short timeout.
 
 ## SessionStart: look before working
@@ -58,10 +57,15 @@ A `WARN default branch` or `WARN stale` line means: branch from the fresh
 default branch or rebase before writing code. A `MISSING` line names the
 install command.
 
-## Stop: look before declaring done
+## Stop: check before declaring done
 
-`Stop` fires when the agent finishes a turn. The size line is short, so it can
-be shown every time. Exit 0 means it never blocks the agent from stopping.
+`Stop` fires when the agent finishes a turn. `--stop-hook` runs the fast check
+(format and lint) over what the session changed: committed since the merge base,
+staged, unstaged and untracked. While it fails the hook exits 2, and the output
+on stderr goes back to the agent. Claude Code says on the next stop that it is
+already continuing because of a hook (`stop_hook_active`); the check runs again,
+and if it still fails the hook reports that and lets the agent stop. The size
+line is printed too.
 
 ```json
 {
@@ -69,7 +73,7 @@ be shown every time. Exit 0 means it never blocks the agent from stopping.
     "Stop": [
       {
         "hooks": [
-          { "type": "command", "command": "node \"$CLAUDE_PROJECT_DIR/standards/check/check.mjs\" --size-alarm" }
+          { "type": "command", "command": "cd \"${CLAUDE_PROJECT_DIR:-.}\" && if [ -f standards/check/check.mjs ]; then node standards/check/check.mjs --stop-hook; fi" }
         ]
       }
     ]
@@ -77,14 +81,37 @@ be shown every time. Exit 0 means it never blocks the agent from stopping.
 }
 ```
 
-The line is advice, not a gate. The gates stay where they are: lefthook (`--fast` on
-commit, `--full` on push) and the `quality` action in CI.
+## PostToolUse: check each edit, where the repository already passes
+
+`--edit-hook` reads the edited file's path from the hook input and runs lint and
+type-check for its language; a failure exits 2 and is shown to the agent. The
+edit has already happened: this cannot undo it. It does nothing unless
+`.github/quality.json` sets `"edit_hook": true`. Set it only once lint and
+type-check pass on the whole repository, or every edit reports old findings.
+
+```json
+{
+  "hooks": {
+    "PostToolUse": [
+      {
+        "matcher": "Edit|Write",
+        "hooks": [
+          { "type": "command", "command": "cd \"${CLAUDE_PROJECT_DIR:-.}\" && if [ -f standards/check/check.mjs ]; then node standards/check/check.mjs --edit-hook; fi" }
+        ]
+      }
+    ]
+  }
+}
+```
+
+The hooks help an agent; they are not the gate. The gates stay where they are:
+lefthook (`--fast` on commit, `--full` on push) and the `quality` action in CI.
 
 ## Optional: run the real check before a commit
 
 If a repo also wants the agent itself, not just git, to run the fast check
-before it commits, use `PreToolUse` on Bash. This is the only hook here that
-can block, which is why it is optional and not part of the default:
+before it commits, use `PreToolUse` on Bash. It blocks the command, not just
+the end of a turn, which is why it is optional and not part of the default:
 
 ```json
 {
@@ -120,8 +147,8 @@ tool makes the commit.
   `check.mjs`, which only runs the repo's own uniform commands (see the file's
   header) with a short environment allow-list.
 - Other agents (Cowork, Codex and so on) have different hook mechanisms but the
-  same two commands: run `--preflight` when a session starts and `--size-alarm`
-  when a turn ends. Where an agent has no hooks, put those two lines in the
-  repo's `AGENTS.md`.
+  same commands: run `--preflight` when a session starts and `--fast` and
+  `--size-alarm` when a turn ends. Where an agent has no hooks, put those lines
+  in the repo's `AGENTS.md`.
 - The agent can also run `node standards/check/check.mjs --fast` at any point to see
   exactly what the commit hook will say.

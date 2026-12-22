@@ -64,6 +64,7 @@ export const QUALITY_KEYS = [
   "lint_scope",
   "lint_profile",
   "trunk",
+  "edit_hook",
 ];
 export const FLOOR_KEYS = ["coverage_lines", "mutation_score_min"];
 // fast = staged format and lint (pre-commit); full = the TypeScript `check` script's list plus the language-specific static
@@ -140,6 +141,8 @@ export function validateQuality(q) {
   if ("lint_profile" in q && (typeof q.lint_profile !== "string" || !q.lint_profile))
     errs.push('"lint_profile" must be a non-empty string');
   if ("trunk" in q && typeof q.trunk !== "boolean") errs.push('"trunk" must be true or false');
+  if ("edit_hook" in q && typeof q.edit_hook !== "boolean")
+    errs.push('"edit_hook" must be true or false');
   return errs;
 }
 
@@ -184,6 +187,7 @@ export function ratchet(base, head, strict = false) {
     violations.push("ratchet: strict_missing was turned off");
   if (b.lint_scope === "all" && h.lint_scope !== "all")
     violations.push('ratchet: lint_scope went from "all" back to "diff"');
+  if (base.edit_hook && !head.edit_hook) violations.push("ratchet: edit_hook was turned off");
   return { violations, effective: eff };
 }
 
@@ -2299,6 +2303,85 @@ function preflightReport(cwd, baseArg, env) {
   return out.join("\n");
 }
 
+// ------------------------------------------------------------------ agent hooks
+
+/** What Claude Code hands a hook on stdin; {} when there is nothing to read or it is not JSON. */
+function hookInput() {
+  if (process.stdin.isTTY) return {};
+  try {
+    const input = JSON.parse(readFileSync(0, "utf8"));
+    return input && typeof input === "object" ? input : {};
+  } catch {
+    return {};
+  }
+}
+
+/** Everything a session may have changed: since the merge base (committed, staged or not) and untracked files. */
+function sessionFiles(cwd, baseArg, env) {
+  const base = resolveBase(cwd, baseArg, env);
+  const changed = changedSince(cwd, (base && mergeBase(cwd, base)) || "HEAD");
+  const untracked = names(git(cwd, "ls-files", "--others", "--exclude-standard", "-z", "--"));
+  return changed && untracked ? [...new Set([...changed, ...untracked])] : null;
+}
+
+/**
+ * The Stop hook: the fast check over what the session changed. Exit 2 keeps the agent working; it does so once: when
+ * Claude Code says it is already continuing because of a stop hook, this reports and lets it stop.
+ */
+function stopHook(o, cwd, env, cleanups) {
+  const again = hookInput().stop_hook_active === true;
+  const files = isRepo(cwd) ? sessionFiles(cwd, o.base, env) : [];
+  const size = sizeAlarm(cwd, o.base, env);
+  const code =
+    files && !files.length
+      ? 0
+      : mainRun({ ...o, mode: "fast", hook: { scope: files } }, cwd, env, cleanups);
+  if (code === 0) console.log(size);
+  else if (again) {
+    console.log(
+      JSON.stringify({
+        systemMessage: `The fast check still fails after one retry, so the agent was let stop. Run: node standards/check/check.mjs --fast. ${size}`,
+      }),
+    );
+    return 0;
+  } else
+    console.error(
+      `${size}\nThe fast check failed on the files changed here. Fix what it reports before you finish.`,
+    );
+  return code === 0 ? 0 : 2;
+}
+
+/**
+ * The hook after an edit: lint and type-check for the language of the edited file. It runs only where quality.json sets
+ * "edit_hook": true, which is for a repository that already passes: elsewhere every edit would report old debt.
+ */
+function editHook(o, cwd, env, cleanups) {
+  const path = hookInput().tool_input?.file_path;
+  const cfg = loadConfig(cwd);
+  if (cfg.raw.edit_hook !== true || typeof path !== "string") return 0;
+  let file;
+  try {
+    file = relative(realpathSync(cwd), realpathSync(isAbsolute(path) ? path : join(cwd, path)));
+  } catch {
+    return 0;
+  }
+  if (file === ".." || file.startsWith(`..${sep}`) || isAbsolute(file)) return 0;
+  const lang = detectLanguages(cwd).find((l) => EXT[l].test(file));
+  if (!lang) return 0;
+  const code = mainRun(
+    {
+      ...o,
+      mode: "fast",
+      only: ["lint", "typecheck"],
+      hook: { scope: [file.split(sep).join("/")], lang },
+    },
+    cwd,
+    env,
+    cleanups,
+  );
+  return code === 0 ? 0 : 2;
+}
+
 // ------------------------------------------------------------------------- main
 
 const HELP = `usage: node check.mjs [mode] [options]
@@ -2311,6 +2394,9 @@ modes (default: everything except mutation)
   --mutation    also run the diff-scoped mutation step (opt-in, advisory unless quality.json says otherwise)
   --preflight   branch fresh? tools present? quality.json and limits; always exits 0
   --size-alarm  one line: running diff against the PR size limit; always exits 0
+  --stop-hook   for an agent's Stop hook: --fast over what the session changed; exit 2 (once) while it fails
+  --edit-hook   for an agent's PostToolUse hook: lint and type-check the edited file's language, exit 2 on failure;
+                runs only where quality.json sets "edit_hook": true
 
 options
   --base REF       branch to judge against (default: GITHUB_BASE_REF, else origin/HEAD, main, master)
@@ -2334,6 +2420,8 @@ function parseArgs(argv) {
     summaryFile: "",
     preflight: false,
     sizeAlarm: false,
+    stopHook: false,
+    editHook: false,
     help: false,
     only: null,
   };
@@ -2349,6 +2437,8 @@ function parseArgs(argv) {
     else if (a === "--enforce") o.enforce = true;
     else if (a === "--preflight") o.preflight = true;
     else if (a === "--size-alarm") o.sizeAlarm = true;
+    else if (a === "--stop-hook") o.stopHook = true;
+    else if (a === "--edit-hook") o.editHook = true;
     else if (a === "--help" || a === "-h") o.help = true;
     else if (a === "--only") {
       if (!argv[i + 1]) bad.push("--only needs a value");
@@ -2375,7 +2465,14 @@ function parseArgs(argv) {
 export function main(argv, cwd = process.cwd(), env = process.env) {
   const cleanups = [];
   try {
-    return mainRun(argv, cwd, env, cleanups);
+    const { o, bad } = parseArgs(argv);
+    if (bad.length) {
+      console.error(`check: ${bad.join("; ")}\n\n${HELP}`);
+      return 2;
+    }
+    if (o.stopHook) return stopHook(o, cwd, env, cleanups);
+    if (o.editHook) return editHook(o, cwd, env, cleanups);
+    return mainRun(o, cwd, env, cleanups);
   } finally {
     for (const d of cleanups) {
       try {
@@ -2387,12 +2484,7 @@ export function main(argv, cwd = process.cwd(), env = process.env) {
   }
 }
 
-function mainRun(argv, cwd, env, cleanups) {
-  const { o, bad } = parseArgs(argv);
-  if (bad.length) {
-    console.error(`check: ${bad.join("; ")}\n\n${HELP}`);
-    return 2;
-  }
+function mainRun(o, cwd, env, cleanups) {
   if (o.help) {
     console.log(HELP);
     return 0;
@@ -2472,14 +2564,18 @@ function mainRun(argv, cwd, env, cleanups) {
     stepsWanted.splice(coverageAt, 1);
     stepsWanted.splice(stepsWanted.indexOf("test") + 1, 0, "coverage");
   }
-  const langs = detectLanguages(cwd);
+  const langs = o.hook?.lang ? [o.hook.lang] : detectLanguages(cwd);
   const rows = [];
-  const toStderr = o.json;
+  // A hook's caller reads stderr: everything a hooked run prints goes there.
+  const toStderr = o.json || Boolean(o.hook);
   const say = (s) => (toStderr ? console.error(s) : console.log(s));
 
   let scope = null,
     scopeName = "";
-  if (mode === "fast" && repo) {
+  if (o.hook) {
+    scope = o.hook.scope;
+    scopeName = "session's";
+  } else if (mode === "fast" && repo) {
     scope = stagedFiles(cwd);
     scopeName = "staged";
   } else if (cfg.lint_scope === "diff" && repo && mb) {
