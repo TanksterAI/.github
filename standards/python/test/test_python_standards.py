@@ -2352,6 +2352,69 @@ class CommandsContract(unittest.TestCase):
             self.assertNotEqual(r.returncode, 0, r.stdout + r.stderr)
             self.assertIn(".venv/a.py", r.stdout)
 
+    def shipped_ast(self, tmp: str, files: dict[str, str], links: dict[str, str], ignore: str = "") -> subprocess.CompletedProcess[str]:
+        """The ast command in a repository that tracks files and links; names starting with + stay untracked."""
+        d = Path(tmp, "repo")
+        shutil.copytree(STD.parent / "lint" / "ast-grep" / "python", d / ".ast-grep" / "python")
+        (d / ".gitignore").write_text(ignore, encoding="utf-8")
+        for name, text in files.items():
+            if not name.startswith("+"):
+                (d / name).parent.mkdir(parents=True, exist_ok=True)
+                (d / name).write_text(text, encoding="utf-8")
+        for link, target in links.items():
+            (d / link).parent.mkdir(parents=True, exist_ok=True)
+            (d / link).symlink_to(target)
+        for argv in (["git", "init", "-q"], ["git", "add", "-A", "-f", "--", "."]):
+            r = run(argv, d)
+            self.assertEqual(r.returncode, 0, r.stderr)
+        for name, text in files.items():
+            if name.startswith("+"):
+                (d / name[1:]).parent.mkdir(parents=True, exist_ok=True)
+                (d / name[1:]).write_text(text, encoding="utf-8")
+        cmd = self.commands()["ast"].replace("{bin}", "")
+        env = {"PATH": f"{FIX.root / '.venv' / 'bin'}{os.pathsep}{os.environ['PATH']}"}
+        return run(["bash", "-c", cmd], d, env)
+
+    def test_ast_command_refuses_a_link_into_a_skipped_virtual_environment(self) -> None:
+        need_uv(self)
+        silenced = "# ast-grep-" + "ignore\n\nv = 1 if True else (2 if True else 3)\n"
+        links = {
+            "a file": ("linked.py", ".venv/a.py"),
+            "a directory": ("linked", ".venv/pkg"),
+            "the environment itself": ("linked", ".venv"),
+            "a nested one": ("linked.py", "sub/.venv/a.py"),
+        }
+        for how, (link, target) in links.items():
+            code = f"+{target}" if target.endswith(".py") else f"+{target}/a.py"
+            with self.subTest(how), tempfile.TemporaryDirectory() as tmp:
+                r = self.shipped_ast(tmp, {code: silenced}, {link: target})
+                self.assertNotEqual(r.returncode, 0, r.stdout + r.stderr)
+                self.assertIn(f"./{link}: a link to code the scan does not read", r.stderr)
+
+    def test_ast_command_allows_links_a_virtual_environment_makes_itself(self) -> None:
+        need_uv(self)
+        with tempfile.TemporaryDirectory() as tmp:
+            files = {"+.venv/lib/a.py": "v = 1\n"}
+            r = self.shipped_ast(tmp, files, {})
+            (Path(tmp, "repo", ".venv", "lib64")).symlink_to("lib")
+            r = run(["bash", "-c", self.commands()["ast"].replace("{bin}", "")], Path(tmp, "repo"),
+                    {"PATH": f"{FIX.root / '.venv' / 'bin'}{os.pathsep}{os.environ['PATH']}"})
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        # Committed, so the environment is read, and a link into it is too.
+        with tempfile.TemporaryDirectory() as tmp:
+            r = self.shipped_ast(tmp, {".venv/a.py": "v = 1\n"}, {"linked.py": ".venv/a.py"})
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+
+    def test_ast_command_reads_an_ignored_path_holding_a_newline(self) -> None:
+        need_uv(self)
+        line = "v = 1 if True else (2 if True else 3)\n"
+        with tempfile.TemporaryDirectory() as tmp:
+            files = {"n\x01l/a.py": line, "+n\nl/made.py": line}
+            r = self.shipped_ast(tmp, files, {}, ignore="n*/\n")
+            self.assertNotEqual(r.returncode, 0, r.stdout + r.stderr)
+            for path in ("n\x01l/a.py", "n\nl/made.py"):
+                self.assertIn(path, r.stdout)
+
     def test_ratchet_command_passes_at_the_baseline_and_fails_above_it(self) -> None:
         need_uv(self)
         shutil.copy(STD.parent / "lint" / "ratchet.py", FIX.root / "scripts" / "ratchet.py")

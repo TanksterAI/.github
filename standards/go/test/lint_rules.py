@@ -581,6 +581,18 @@ class AstCommand(unittest.TestCase):
         (d / "src" / "a_test.go").write_text(bad, encoding="utf-8")
         self.assertEqual(self.ast(d).returncode, 1)
 
+    def test_an_ignored_path_holding_a_newline_hides_nothing(self) -> None:
+        bad = (CASES / "ast-grep" / "bad_test-sleep_test.go").read_text(encoding="utf-8")
+        d = self.plant("newline", "n\x01l/a_test.go", bad)
+        (d / ".gitignore").write_text("n*/\n", encoding="utf-8")
+        self.commit_all(d)
+        (d / "n\nl").mkdir()
+        (d / "n\nl" / "made_test.go").write_text(bad, encoding="utf-8")
+        result = self.ast(d)
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        for path in ("n\x01l/a_test.go", "n\nl/made_test.go"):
+            self.assertIn(path, result.stdout)
+
 
 FIXTURE_MOD = 'module example.com/fixture\n\ngo 1.24\n\nrequire pgregory.net/rapid v{rapid}\n'
 

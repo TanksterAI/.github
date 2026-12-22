@@ -689,6 +689,19 @@ class ShippedCommands(unittest.TestCase):
         result = self.shipped("unsafe-allowlist", d)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
+    def test_an_ignored_path_holding_a_newline_hides_nothing(self) -> None:
+        # No pattern is made for it, so it is read, and so is the tracked file
+        # whose name differs from it only where the newline is.
+        d = self.plant("newline", "n\x01l/a.rs", self.UNSAFE)
+        (d / ".gitignore").write_text("n*/\n", encoding="utf-8")
+        self.commit_all(d)
+        (d / "n\nl").mkdir()
+        (d / "n\nl" / "made.rs").write_text(self.UNSAFE, encoding="utf-8")
+        result = self.shipped("unsafe-allowlist", d)
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        for path in ("n\x01l/a.rs", "n\nl/made.rs"):
+            self.assertIn(f"{path}: unsafe code, but not in the allow-list", result.stderr)
+
 
 class ImportBoundaries(unittest.TestCase):
     """Workspace crates plus cargo-deny bans: a crate that must not be used is refused."""
