@@ -14,8 +14,8 @@ document: link to the file instead.
 | `mutation-diff` | cargo-mutants on the lines the diff touches | locally before a risky change; nightly; never every PR |
 | `mutation-shard` | one shard of a full mutation run | nightly only |
 | `deps` | licences, bans and sources through cargo-deny; the bans list is where a repo declares which crates may use which | pre-push, every PR |
-| `ast` | the ast-grep rules clippy cannot express: comments, test hygiene, dropped errors | pre-commit on changed files, pre-push, every PR, blocking |
-| `unsafe-allowlist` | unsafe code only in the files `unsafe-allowlist.txt` names, each with a reason | pre-push, every PR, blocking |
+| `ast` | the ast-grep rules clippy cannot express: comments, test hygiene, dropped errors; refuses any `ast-grep-ignore` text in a `.rs` file | pre-commit on changed files, pre-push, every PR, blocking |
+| `unsafe-allowlist` | unsafe code only in the files `unsafe-allowlist.txt` names, each with a reason; refuses any `ast-grep-ignore` text in a `.rs` file | pre-push, every PR, blocking |
 | `ratchet` | WARN-level lints counted per lint against `ratchet-baseline.json`; a count may fall, never rise | every PR, blocking on a rise |
 
 ## Reading the results

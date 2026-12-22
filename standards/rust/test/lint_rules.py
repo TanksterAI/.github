@@ -27,6 +27,7 @@ import tempfile
 import tomllib
 import unittest
 from pathlib import Path
+from typing import ClassVar
 
 HERE = Path(__file__).resolve().parent
 NEW_STD = HERE.parent
@@ -488,6 +489,91 @@ class ShippedCommands(unittest.TestCase):
         d = self.adopt("unsafe-noscan", "bad_unsafe-code.rs")
         result = self.shipped("unsafe-allowlist", d, config="missing.yml")
         self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    # Every spelling the pinned ast-grep honours: the marker is the first
+    # alphabetic text of any comment. Each one silences the unsafe rule on UNSAFE.
+    UNSAFE = "pub fn read(p: *const u8) -> u8 {\n    unsafe { *p }\n}\n"
+    SUPPRESSIONS: ClassVar[dict[str, str]] = {
+        "bare, line above": "{head}    // ast-grep-ignore\n{tail}",
+        "whole file": "// ast-grep-ignore\n\n{head}{tail}",
+        "with a rule id": "{head}    // ast-grep-ignore: unsafe-code\n{tail}",
+        "id without a colon": "{head}    // ast-grep-ignore unsafe-code\n{tail}",
+        "no space": "{head}    //ast-grep-ignore\n{tail}",
+        "tabs and spaces": "{head}    //\t   ast-grep-ignore   :   unsafe-code\n{tail}",
+        "punctuation and digits first": "{head}    // -- 1) _ ast-grep-ignore\n{tail}",
+        "trailing": "{head}    unsafe { *p } // ast-grep-ignore\n}\n",
+        "block": "{head}    /* ast-grep-ignore */\n{tail}",
+        "block, trailing": "{head}    unsafe { *p } /* ast-grep-ignore: unsafe-code */\n}\n",
+        "block over lines": "{head}    /*\n     * ast-grep-ignore */ unsafe { *p }\n}\n",
+        "block over lines, whole file": "/*\n * ast-grep-ignore\n */\n\n{head}{tail}",
+        "outer doc": "{head}    /// ast-grep-ignore\n{tail}",
+        "inner doc, whole file": "//! ast-grep-ignore\n\n{head}{tail}",
+        "block doc": "{head}    /** ast-grep-ignore */\n{tail}",
+        "CRLF, whole file": "// ast-grep-ignore\r\n\r\n{head}{tail}",
+    }
+    GATES = ("ast", "unsafe-allowlist")
+
+    def suppressed(self, spelling: str) -> str:
+        head = "pub fn read(p: *const u8) -> u8 {\n"
+        return self.SUPPRESSIONS[spelling].replace("{head}", head).replace("{tail}", "    unsafe { *p }\n}\n")
+
+    def refused(self, d: Path, where: str) -> None:
+        for name in self.GATES:
+            with self.subTest(command=name):
+                result = self.shipped(name, d)
+                self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                self.assertIn(where, result.stdout)
+                self.assertIn("ast-grep-ignore is banned", result.stderr)
+
+    def plant(self, name: str, path: str, text: str) -> Path:
+        d = self.adopt(name, "good_unsafe-code.rs")
+        (d / path).parent.mkdir(parents=True, exist_ok=True)
+        (d / path).write_bytes(text.encode())
+        return d
+
+    def test_every_suppression_spelling_silences_ast_grep(self) -> None:
+        # The premise of the refusals below: without it they could pass for another reason.
+        assert AST_GREP is not None
+        for number, spelling in enumerate(["none", *self.SUPPRESSIONS]):
+            with self.subTest(spelling):
+                text = self.UNSAFE if spelling == "none" else self.suppressed(spelling)
+                d = self.plant(f"premise-{number}", "src/a.rs", text)
+                argv = [AST_GREP, "scan", "--config", ".ast-grep/rust/sgconfig.yml", "--filter", "^unsafe-code$", "--json=compact", "src"]
+                found = json.loads(run(argv, d).stdout)
+                self.assertEqual(len(found), 1 if spelling == "none" else 0)
+
+    def test_every_suppression_spelling_is_refused(self) -> None:
+        for number, spelling in enumerate(self.SUPPRESSIONS):
+            with self.subTest(spelling):
+                self.refused(self.plant(f"suppressed-{number}", "src/a.rs", self.suppressed(spelling)), "src/a.rs")
+
+    def test_a_suppressed_ignored_test_is_refused(self) -> None:
+        text = "// ast-grep-ignore\n\n#[test]\n#[ignore]\nfn skipped() {\n    assert!(true);\n}\n"
+        self.refused(self.plant("ignored-test", "src/a.rs", text), "src/a.rs")
+
+    def test_a_suppression_is_refused_wherever_the_file_is(self) -> None:
+        # ast-grep skips hidden paths, and rustc compiles them; a module may be named target.
+        for number, path in enumerate(["a.rs", ".hidden/a.rs", "src/.a.rs", "src/target/a.rs", "target/a.rs", "with space/a b.rs"]):
+            with self.subTest(path):
+                self.refused(self.plant(f"placed-{number}", path, self.suppressed("whole file")), path)
+
+    def test_a_suppression_behind_a_symlink_is_refused(self) -> None:
+        d = self.plant("linked", "outside.inc", self.suppressed("whole file"))
+        (d / "src" / "linked.rs").symlink_to("../outside.inc")
+        self.refused(d, "src/linked.rs")
+
+    def test_clean_code_passes_both_commands(self) -> None:
+        d = self.plant("clean", "src/b.rs", "//! An ordinary comment about ignoring.\npub fn f() {}\n")
+        (d / "README.md").write_text("ast-grep-ignore is for other files\n", encoding="utf-8")
+        for name in self.GATES:
+            with self.subTest(command=name):
+                result = self.shipped(name, d)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_an_allow_listed_file_may_not_suppress_either(self) -> None:
+        d = self.plant("listed", "src/a.rs", self.suppressed("trailing"))
+        (d / "unsafe-allowlist.txt").write_text("src/a.rs  # reads a pointer\n", encoding="utf-8")
+        self.refused(d, "src/a.rs")
 
 
 class ImportBoundaries(unittest.TestCase):

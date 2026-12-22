@@ -38,13 +38,16 @@ mutation-shard = "cargo mutants ${MUTANTS_SCOPE---workspace --all-features} --sh
 # Always the three named checks: advisories are osv-scanner's job.
 deps = "cargo deny check licenses bans sources"
 # Comment, test-hygiene and error-swallowing rules clippy cannot express
-# (ast-grep). AST_GREP_CONFIG is the sgconfig.yml of the Rust rules; the sync
+# (ast-grep). Any suppression marker switches those rules off, so first every .rs
+# file is searched for its text: there is no exemption, and a mention in a string
+# or in prose is refused too. The search covers hidden and ignored files, which
+# the scan skips; a failed search fails the command. AST_GREP_CONFIG is the sgconfig.yml of the Rust rules; the sync
 # puts it at the default below.
-ast = "ast-grep scan --config \"${AST_GREP_CONFIG:-.ast-grep/rust/sgconfig.yml}\" ."
+ast = "find . -name .git -prune -o -name '*.rs' ! -type d -exec sh -c 'LC_ALL=C grep -HnaF ast-grep-ignore \"$@\"; test $? -eq 1 || { echo \"ast-grep-ignore is banned in Rust files\" >&2; exit 1; }' sh {} + && ast-grep scan --config \"${AST_GREP_CONFIG:-.ast-grep/rust/sgconfig.yml}\" ."
 # Unsafe is allowed only in the files unsafe-allowlist.txt names, each with a
 # reason. Reads only the ast-grep findings of the unsafe rule, and fails when
-# the scan itself does.
-unsafe-allowlist = "found=\"$(ast-grep scan --config \"${AST_GREP_CONFIG:-.ast-grep/rust/sgconfig.yml}\" --filter '^unsafe-code$' --json=compact .)\" && printf '%s' \"$found\" | python3 scripts/unsafe-allowlist.py unsafe-allowlist.txt"
+# the scan itself does. Refuses the suppression marker as the ast command does.
+unsafe-allowlist = "find . -name .git -prune -o -name '*.rs' ! -type d -exec sh -c 'LC_ALL=C grep -HnaF ast-grep-ignore \"$@\"; test $? -eq 1 || { echo \"ast-grep-ignore is banned in Rust files\" >&2; exit 1; }' sh {} + && found=\"$(ast-grep scan --config \"${AST_GREP_CONFIG:-.ast-grep/rust/sgconfig.yml}\" --filter '^unsafe-code$' --json=compact .)\" && printf '%s' \"$found\" | python3 scripts/unsafe-allowlist.py unsafe-allowlist.txt"
 # WARN-level lints, counted per lint and never allowed to rise (see
 # ../lint/ratchet.py). Warnings are not denied here: the report is the point.
 ratchet = "d=\"$(mktemp -d)\" && trap 'rm -rf \"$d\"' EXIT && cargo clippy ${CARGO_SCOPE---workspace --all-features} --all-targets --message-format json -- -W clippy::cognitive_complexity -W clippy::excessive_nesting -W clippy::too_many_lines > \"$d/report.json\" && python3 scripts/ratchet.py --format clippy --level warning --baseline ratchet-baseline.json < \"$d/report.json\""

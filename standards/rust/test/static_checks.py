@@ -112,6 +112,8 @@ check("commands.toml mutation-diff covers uncommitted work (diffs the working tr
 check("commands.toml defines ast, unsafe-allowlist and ratchet", all(k in COMMANDS for k in ("ast", "unsafe-allowlist", "ratchet")))
 check("commands.toml ratchet counts warnings only (denied lints already fail the lint command)", "--level warning" in COMMANDS["ratchet"])
 check("commands.toml unsafe-allowlist reads the unsafe-code rule only", "unsafe-code" in COMMANDS["unsafe-allowlist"])
+for name in ("ast", "unsafe-allowlist"):
+    check(f"commands.toml {name} refuses ast-grep suppressions in Rust files", "-name '*.rs'" in COMMANDS[name] and "grep -HnaF ast-grep-ignore" in COMMANDS[name])
 check("deny.toml has a bans.deny list for repo boundaries", isinstance(deny["bans"].get("deny"), list))
 check("versions.toml pins ast-grep exactly", re.fullmatch(r"\d+\.\d+\.\d+", VERSIONS["cross-language"]["ast-grep"]) is not None)
 check("toolchain channel is an exact version", re.fullmatch(r"\d+\.\d+\.\d+", TOOLCHAIN["channel"]) is not None)
