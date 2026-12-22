@@ -1,8 +1,10 @@
 // Ownership and containment rules of the sync that each need a repository in an awkward state to show.
 import test from "node:test";
 import assert from "node:assert/strict";
+import fs from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import { spawnSync } from "node:child_process";
-import { cpSync, mkdirSync, rmSync, symlinkSync } from "node:fs";
+import { cpSync, mkdirSync, readdirSync, rmSync, symlinkSync } from "node:fs";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { apply, blockedOf, plan } from "../sync.mjs";
@@ -112,6 +114,37 @@ test("a seed or a managed file that appears after the plan is left alone", () =>
   assert.deepEqual(blockedOf(p, changed), [".editorconfig"], "a seed that exists is simply the repository's");
   assert.ok(!(".editorconfig" in JSON.parse(read(t, LOCK)).files));
 });
+
+/** Runs apply with `dest` created by someone else after it was read again and before it is put in place. */
+function applyRacing(context, p, dest, content) {
+  const chmod = fs.chmodSync;
+  context.mock.method(fs, "chmodSync", (path, mode) => {
+    chmod(path, mode);
+    if (String(path).startsWith(`${dest}.tmp-`)) fs.writeFileSync(dest, content);
+  });
+  syncBuiltinESMExports();
+  try {
+    return apply(p);
+  } finally {
+    context.mock.restoreAll();
+    syncBuiltinESMExports();
+  }
+}
+
+for (const [kind, path] of [["managed file", ".editorconfig"], ["seed", "biome.json"], ["lock", LOCK]]) {
+  test(`a ${kind} created in the instant before the write is not replaced, and is reported`, (context) => {
+    const std = makeStandards();
+    const t = makeTarget("node");
+    const p = planFor(std, t);
+    mkdirSync(join(t, ".github"), { recursive: true });
+    const changed = applyRacing(context, p, join(p.targetRoot, path), "{ \"theirs\": true }\n");
+    assert.equal(read(t, path), "{ \"theirs\": true }\n");
+    assert.ok(!changed.includes(path));
+    assert.deepEqual(blockedOf(p, changed), [path]);
+    if (path !== LOCK) assert.ok(!(path in JSON.parse(read(t, LOCK)).files), "the planned hash is not recorded");
+    assert.deepEqual(readdirSync(join(p.targetRoot, path, "..")).filter((n) => n.includes(".tmp-")), []);
+  });
+}
 
 test("a lock another run wrote after the plan is not replaced by the older view", () => {
   const std = makeStandards();

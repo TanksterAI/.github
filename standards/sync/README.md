@@ -172,7 +172,10 @@ To accept the standard for a file of the repo's own, delete the file and run the
   by `--keep-local`, `.claude/settings.json` is `blocked` too and is written after the script on every other run. Hooks
   that are already there are reported the same way; the sync never removes them.
 - **What a write was decided on is read again before it.** A managed file or seed that changed or appeared since the
-  plan is left as it is, a lock another run wrote is not replaced, and a refused file is listed as blocked (exit 3).
+  plan is left as it is, a lock another run wrote is not replaced, and a refused file is listed as blocked (exit 3); a
+  seed that has appeared is simply the repository's and is passed over. A file that was absent is created by a hard
+  link, which never replaces one. For a file that exists this only narrows the window: a change made between that
+  read and the rename is still overwritten.
 - The lock is written last, so it always describes the last run that finished. The next run from the same standards
   finishes an interrupted one. If the standards moved on in between, a file that a first adoption wrote before stopping
   is not in the lock and no longer matches, so it is `blocked` like any file of the repo's own: delete it and run again.

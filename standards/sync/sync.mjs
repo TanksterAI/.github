@@ -26,6 +26,7 @@
 //     composed file would repeat a table or key, or when the block was edited or emptied.
 import { createHash } from "node:crypto";
 import {
+  linkSync,
   chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, writeFileSync, unlinkSync,
 } from "node:fs";
 import { basename, dirname, join, posix, resolve, sep } from "node:path";
@@ -1221,7 +1222,9 @@ export function plan({ standardsDir, targetDir, langs, keepLocal = false, profil
 
 // A new file is 0644. A file that exists keeps the permission bits it has (the exec bit of a script, a
 // stricter mode), because the sync replaces content, not ownership of how the repo set the file up.
-function atomicWrite(abs, data) {
+// With `create` the file was absent when it was last read, so it is put there by a hard link, which fails
+// rather than replace whatever has appeared since. Returns false for that, with nothing changed.
+function atomicWrite(abs, data, create) {
   mkdirSync(dirname(abs), { recursive: true });
   const tmp = `${abs}.tmp-${process.pid}`;
   const st = lstatSync(abs, { throwIfNoEntry: false });
@@ -1229,11 +1232,17 @@ function atomicWrite(abs, data) {
   try {
     writeFileSync(tmp, data, { mode, flag: "wx" });
     chmodSync(tmp, mode);
-    renameSync(tmp, abs);
+    if (!create) renameSync(tmp, abs);
+    else {
+      linkSync(tmp, abs);
+      unlinkSync(tmp);
+    }
   } catch (e) {
     try { unlinkSync(tmp); } catch { /* nothing to clean */ }
+    if (create && e.code === "EEXIST" && e.syscall === "link") return false;
     throw e;
   }
+  return true;
 }
 
 const bytesNow = (root, rel) => {
@@ -1274,24 +1283,30 @@ export function apply(p) {
   const script = p.files.find((f) => f.path === CHECK_PATH);
   for (const f of [...p.files].sort((a, b) => order(a) - order(b))) {
     let data = null;
+    let absent = false;
     if (f.path === LOCK_PATH) {
       const text = bytesNow(p.targetRoot, f.path)?.toString("utf8") ?? null;
       const next = lockAfter(p, f.lockText);
       // Another run has written the lock since: this run's older view must not replace it.
       if (text !== p.lock.text && text !== next) refuse(f);
       else if (text !== next) data = next;
+      absent = text === null;
     } else if (f.mode === "seed") {
       // A seed is written once: whatever has appeared there, or does the same job, is the repository's.
       if (f.state === "seed-missing" && hashNow(p.targetRoot, f.path) === null && !equivalentsOf(f.entry, p.targetRoot).length) data = f.content;
+      absent = true;
     } else if (f.mode === "append-if-absent") {
       // Decided again on the bytes now on disk: only an untouched, unblocked file is appended to.
       if (f.state === "append-pending" || f.state === "append-outdated") {
-        const now = appendState(f.entry, f.content, bytesNow(p.targetRoot, f.path), p.targetRoot);
+        const cur = bytesNow(p.targetRoot, f.path);
+        absent = cur === null;
+        const now = appendState(f.entry, f.content, cur, p.targetRoot);
         if (now.state === f.state) data = now.data;
         else if (now.state !== "ok") refuse(f);
       }
     } else if (["missing", "outdated", "locally-edited", "diverged"].includes(f.state) && !p.skipped(f)) {
       const cur = hashNow(p.targetRoot, f.path);
+      absent = cur === null;
       if (cur === f.hash) continue;
       const shadowed = cur === null && equivalentsOf(f.entry, p.targetRoot).length > 0;
       const otherScript = f.path === SETTINGS_PATH && script && hashNow(p.targetRoot, CHECK_PATH) !== script.hash;
@@ -1301,8 +1316,8 @@ export function apply(p) {
     if (data === null) continue;
     assertAllowedPath(f.path);
     assertNoSymlinks(p.targetRoot, f.path);
-    atomicWrite(join(p.targetRoot, f.path), data);
-    changed.push(f.path);
+    if (atomicWrite(join(p.targetRoot, f.path), data, absent)) changed.push(f.path);
+    else refuse(f);
   }
   return changed;
 }
