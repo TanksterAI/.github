@@ -810,7 +810,11 @@ test("on the heads: the Biome schema URL is unique and matches versions.json, an
 
 test("on the heads: the check script's python wrapper path and the rust command files are where the manifest puts them", () => {
   const check = readFileSync(join(HEADS.dir, "check/check.mjs"), "utf8");
-  if (HEADS.from === "heads") assert.match(check, /scripts\/mutmut-diff\.py/);
+  // The script may build the path from the name, so ask for the name and that it looks in the repository's scripts/.
+  if (HEADS.from === "heads") {
+    assert.match(check, /mutmut-diff\.py/);
+    assert.match(check, /\.\/scripts\/(\$\{name\}|mutmut-diff\.py)/);
+  }
   assert.match(check, /standards\/rust\/commands\.toml/, "the check script reads the Rust command files next to itself");
   for (const rel of ["rust/commands.toml", "rust/versions.toml"]) {
     const t2 = makeTarget("rust");

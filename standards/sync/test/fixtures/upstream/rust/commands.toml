@@ -25,10 +25,13 @@ coverage = "cargo llvm-cov nextest ${CARGO_SCOPE---workspace --all-features} --l
 # the workspace root with the standard prefixes, whatever the developer's git
 # config says, because the mutation tool matches them as written. When
 # production Rust files changed and no mutant matches them, it warns on stderr:
-# a comment-only edit does that, and so would a path that did not match. It
-# moves to the workspace root first: the relative diff would otherwise stop at
+# a comment-only edit does that, and so would a path that did not match. Its
+# holds Rust files only, read as text with no diff filter applied, so that
+# .gitattributes cannot hide an edit from it and a changed binary file cannot
+# break it. The command
+# also moves to the workspace root first: the relative diff would otherwise stop at
 # the directory it was run from, and report an empty diff.
-mutation-diff = "d=\"$(mktemp -d)\" && trap 'rm -rf \"$d\"' EXIT && root=\"$(cargo locate-project --workspace --message-format plain)\" && cd \"$(dirname \"$root\")\" && ref=\"$(git rev-parse --verify --end-of-options \"${BASE_REF:-origin/main}^{commit}\")\" && base=\"$(git merge-base \"$ref\" HEAD)\" && git diff --no-ext-diff --no-color --relative --default-prefix \"$base\" -- > \"$d/mutants.diff\" && found=\"$(cargo mutants ${MUTANTS_SCOPE---workspace --all-features} --in-diff \"$d/mutants.diff\" --list)\" && changed=\"$(git diff --no-ext-diff --relative --name-only \"$base\" -- ':(glob)**/*.rs' ':(exclude,glob)**/tests/**' ':(exclude,glob)**/benches/**' ':(exclude,glob)**/examples/**' ':(exclude,glob)**/generated/**' ':(exclude,glob)**/build.rs')\" && { [ -n \"$found\" ] || [ -z \"$changed\" ] || printf 'WARNING: mutation-diff tested NOTHING in these changed production files:\\n%s\\n' \"$changed\" >&2; } && cargo mutants ${MUTANTS_SCOPE---workspace --all-features} --in-diff \"$d/mutants.diff\" --no-shuffle -j 2"
+mutation-diff = "d=\"$(mktemp -d)\" && trap 'rm -rf \"$d\"' EXIT && root=\"$(cargo locate-project --workspace --message-format plain)\" && cd \"$(dirname \"$root\")\" && ref=\"$(git rev-parse --verify --end-of-options \"${BASE_REF:-origin/main}^{commit}\")\" && base=\"$(git merge-base \"$ref\" HEAD)\" && git diff --no-ext-diff --no-textconv --text --no-color --relative --default-prefix \"$base\" -- ':(glob)**/*.rs' > \"$d/mutants.diff\" && found=\"$(cargo mutants ${MUTANTS_SCOPE---workspace --all-features} --in-diff \"$d/mutants.diff\" --list)\" && changed=\"$(git diff --no-ext-diff --relative --name-only \"$base\" -- ':(glob)**/*.rs' ':(exclude,glob)**/tests/**' ':(exclude,glob)**/benches/**' ':(exclude,glob)**/examples/**' ':(exclude,glob)**/generated/**')\" && { [ -n \"$found\" ] || [ -z \"$changed\" ] || printf 'WARNING: mutation-diff tested NOTHING in these changed production files:\\n%s\\n' \"$changed\" >&2; } && cargo mutants ${MUTANTS_SCOPE---workspace --all-features} --in-diff \"$d/mutants.diff\" --no-shuffle -j 2"
 # Nightly only. Same denominator and arguments in every shard; SHARD is K/N.
 mutation-shard = "cargo mutants ${MUTANTS_SCOPE---workspace --all-features} --shard \"${SHARD:?set SHARD to K/N}\" --no-shuffle -j 2"
 # Always the three named checks: advisories are osv-scanner's job.

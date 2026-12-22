@@ -1,4 +1,4 @@
-"""Property-based test example (Hypothesis 6.177.1) for the Tankster AI baseline.
+"""Property-based test example for the Tankster AI baseline.
 
 Copy this file to `tests/test_properties.py`, copy `hypothesis_conftest.py` to
 `tests/conftest.py` (it registers the profiles, before any test is collected),

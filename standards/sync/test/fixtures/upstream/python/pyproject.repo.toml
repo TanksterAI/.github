@@ -4,7 +4,8 @@
 # with this file afterwards. The standard tables are in pyproject.fragment.toml.
 # Every table is in exactly one of the two files. README.md has the adoption steps.
 
-# --- Ruff ---------------------------------------------------------------------
+# --- Ruff: lint and format (replaces black, flake8, isort, pyupgrade) --------
+# Its keys match ruff.toml in this directory (a test checks the Ruff tables).
 [tool.ruff]
 target-version = "py311"
 line-length = 100
@@ -14,19 +15,66 @@ src = ["src", "tests"]
 known-first-party = []
 
 # --- mypy: the one typecheck gate (strict by default) -------------------------
-# ty 1.5.0 may run next to it as advisory only. Never gate on two checkers.
+# ty (versions.toml) may run next to it as advisory only. Never gate on two checkers.
 [tool.mypy]
 python_version = "3.11"
 files = ["src", "tests"]
-strict = true
+strict = true                             # includes warn_unused_ignores: a stale ignore is an error
 warn_unreachable = true
 show_error_codes = true
 enable_error_code = [
   "ignore-without-code",                  # a bare "type: ignore" must name the error
   "redundant-expr",
   "truthy-bool",
+  "truthy-iterable",
   "possibly-undefined",
+  "explicit-override",                    # an override says so with @override
+  "unused-awaitable",
+  "deprecated",
 ]
+# Any is banned in signatures by Ruff (ANN401); a "type: ignore[code]" also needs
+# a written reason, enforced by lint/ast-grep/python (ignore-needs-reason).
+
+# --- import-linter: architecture contracts ------------------------------------
+# Replace your_package, the layer names and the forbidden packages .
+# List the tests package in root_packages too when tests/ is a package, so test
+# modules obey the same contracts.
+[tool.importlinter]
+root_packages = ["your_package"]
+include_external_packages = true          # lets a contract name a third-party package
+
+[[tool.importlinter.contracts]]
+name = "Layers: a layer imports the ones below it, never above"
+type = "layers"
+layers = [
+  "your_package.api",
+  "your_package.service",
+  "your_package.domain",
+]
+
+[[tool.importlinter.contracts]]
+name = "The domain core imports no framework, client or database package"
+type = "forbidden"
+source_modules = ["your_package.domain"]
+forbidden_modules = ["requests", "httpx", "sqlalchemy"]
+
+[[tool.importlinter.contracts]]
+name = "No deep imports: a _private module is imported only from inside its own package"
+type = "private_modules"
+packages_with_private_modules = ["your_package"]
+
+[[tool.importlinter.contracts]]
+name = "Sibling packages do not import each other in a cycle"
+type = "acyclic_siblings"
+ancestors = ["your_package"]
+
+# --- vulture: code nothing uses (Ruff covers unused imports, variables, arguments)
+[tool.vulture]
+paths = ["src", "tests"]
+min_confidence = 60                       # 60 reaches unused functions and classes
+ignore_decorators = ["@pytest.fixture", "@overload", "@override"]
+# Public API that only callers outside the repo use goes in a whitelist file
+# (vulture --make-whitelist) added to `paths`, so each entry is a reviewed line.
 
 # --- pytest 9 (native [tool.pytest] table) ------------------------------------
 [tool.pytest]
@@ -38,7 +86,7 @@ addopts = ["-ra"]
 # an unknown option or unregistered marker is an error, an unexpected xpass fails.
 strict = true
 
-# --- coverage.py: where it measures -------------------------------------------
+# --- coverage.py (driven by pytest-cov: `pytest --cov`) -----------------------
 [tool.coverage.run]
 source = ["src"]
 branch = true
