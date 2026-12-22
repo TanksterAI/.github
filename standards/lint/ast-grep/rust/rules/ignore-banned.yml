@@ -1,0 +1,15 @@
+id: ignore-banned
+language: rust
+severity: error
+message: "A test marked #[ignore] does not run. Fix it or delete it in its own change: no ignore in any form, with or without a reason."
+rule:
+  any:
+    - kind: attribute_item
+      regex: '^#\s*\[\s*ignore\b'
+    # Conditional: #[cfg_attr(predicate, ignore)], however deeply nested.
+    - kind: identifier
+      regex: '^ignore$'
+      inside:
+        stopBy: end
+        kind: attribute_item
+        regex: '^#\s*\[\s*cfg_attr\b'

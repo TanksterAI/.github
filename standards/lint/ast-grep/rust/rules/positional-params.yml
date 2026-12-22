@@ -1,0 +1,36 @@
+id: positional-params
+language: rust
+severity: error
+message: More than two parameters. Pass a struct.
+note: >-
+  self does not count, which is why clippy's own limit is one higher. A method of a trait
+  implementation and an extern function take the signature they are given, so are skipped.
+rule:
+  kind: parameters
+  has:
+    kind: parameter
+    nthChild:
+      position: 3
+      ofRule:
+        kind: parameter
+  inside:
+    any:
+      - kind: function_item
+      - kind: function_signature_item
+    not:
+      any:
+        - has:
+            kind: function_modifiers
+            has:
+              kind: extern_modifier
+        - inside:
+            stopBy:
+              kind: declaration_list
+            kind: foreign_mod_item
+        - inside:
+            kind: declaration_list
+            inside:
+              kind: impl_item
+              has:
+                field: trait
+                pattern: $T

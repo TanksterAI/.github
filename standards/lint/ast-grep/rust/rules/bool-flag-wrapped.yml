@@ -1,0 +1,12 @@
+id: bool-flag-wrapped
+language: rust
+severity: error
+message: A boolean flag behind a reference or an Option. Use an enum that names the cases.
+note: Clippy's flag lint sees a plain bool parameter only; this covers the wrapped forms.
+rule:
+  kind: parameter
+  has:
+    field: type
+    regex: '^(?:&\s*(?:''\w+\s+)?bool|Option\s*<\s*(?:&\s*)?bool\s*>)$'
+  inside:
+    kind: parameters

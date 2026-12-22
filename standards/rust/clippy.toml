@@ -9,8 +9,15 @@ allow-expect-in-tests = true
 allow-panic-in-tests = true
 allow-dbg-in-tests = true
 
-# Stated so a reader sees the bar without looking it up. The complexity lint is
-# not part of the lint table, so that threshold applies only where a repo turns
-# the lint on.
-cognitive-complexity-threshold = 25
-too-many-arguments-threshold = 7
+# Clippy counts self, so this lets a method take self and two more. Free
+# functions are held to the same two by an ast-grep rule, which does not count
+# self: the rest go in a struct.
+too-many-arguments-threshold = 3
+# No boolean flag arguments: a function with any bool parameter is flagged, so
+# a two-case choice is an enum.
+max-fn-params-bools = 0
+
+# WARN-level, counted by the ratchet command and never allowed to rise.
+cognitive-complexity-threshold = 10
+excessive-nesting-threshold = 3
+too-many-lines-threshold = 60
