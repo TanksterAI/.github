@@ -49,6 +49,10 @@ const OWNED = {
   "standards/rust/commands.toml": { mode: "managed", source: "rust/commands.toml", languages: ["rust"] },
   "Cargo.toml": { mode: "append-if-absent", source: "rust/lints.fragment.toml", languages: ["rust"], create: false },
   // Python
+  "standards/python/commands.toml": { mode: "managed", source: "python/commands.toml", languages: ["python"] },
+  "standards/python/versions.toml": { mode: "managed", source: "python/versions.toml", languages: ["python"] },
+  "ruff-ratchet.toml": { mode: "managed", source: "python/ruff-ratchet.pyproject.toml", languages: ["python"] },
+  "scripts/unsafe-allowlist.py": { mode: "managed", source: "rust/unsafe-allowlist.py", languages: ["rust"] },
   "scripts/mutmut-diff.py": { mode: "managed", source: "python/mutmut-diff.py", languages: ["python"] },
   "pyproject.toml": { mode: "append-if-absent", source: "python/pyproject.fragment.toml", languages: ["python"], create: true },
 };
