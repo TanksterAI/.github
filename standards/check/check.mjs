@@ -434,6 +434,11 @@ function narrowedBiome(scripts, name, files) {
   if (!flags.includes(UNMATCHED_OK)) flags.push(UNMATCHED_OK);
   return ["npm", "exec", "--no", "--offline", "--", tool, sub, ...flags, ...safeNames(files)];
 }
+/**
+ * Whether a script runs other npm scripts, as the lint script of the TypeScript lint slice does. File names added to it
+ * would reach only its last step, which may not take any, so it is run as written.
+ */
+const chainsScripts = (script) => /\bnpm run\b/.test(script);
 /** A file name that starts with "-" must never be read as an option by the tool it is handed to. */
 const safeNames = (files) => files.map((f) => (f.startsWith("-") ? `./${f}` : f));
 const missing = (tool, why) => ({
@@ -811,6 +816,11 @@ function plan(lang, step, ctx) {
       return { status: "missing", detail: `no "${name}" script in package.json` };
     // The repository's own mutation script is diff-scoped; the base goes in through its --base option.
     if (step === "mutation") return { cmd: ["npm", "run", "--silent", name, "--", "--base", base] };
+    if (scoped && files && chainsScripts(scripts[name]))
+      return {
+        cmd: ["npm", "run", "--silent", name],
+        note: `the "${name}" script chains other scripts: the whole repository was checked`,
+      };
     const narrow = scoped && files;
     const direct = narrow ? narrowedBiome(scripts, name, files) : null;
     if (direct) return { cmd: direct };

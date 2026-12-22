@@ -21,7 +21,7 @@
       "!**/worker-configuration.d.ts",
       "!**/package-lock.json",
       "!eslint-suppressions.json",
-      "!**/standards",
+      "!**/standards/**/*.yml",
       "!**/*.shared.mjs"
     ]
   },
@@ -181,6 +181,34 @@
           },
           "style": {
             "useImportType": "off"
+          }
+        }
+      }
+    },
+    {
+      "includes": ["**/standards/check/**"],
+      "javascript": {
+        "formatter": {
+          "quoteStyle": "double"
+        }
+      },
+      "linter": {
+        "rules": {
+          "style": {
+            "noExcessiveLinesPerFile": "off",
+            "noMagicNumbers": "off",
+            "noNestedTernary": "off"
+          },
+          "suspicious": {
+            "noConsole": "off"
+          },
+          "nursery": {
+            "noExcessiveNestedBlocks": "off"
+          },
+          "complexity": {
+            "noExcessiveCognitiveComplexity": "off",
+            "noExcessiveLinesPerFunction": "off",
+            "useMaxParams": "off"
           }
         }
       }

@@ -68,9 +68,11 @@ where that is the base's latest.
 
 `--fast` and `lint_scope` `diff` format and lint the selected files. For
 TypeScript, a script of the form `biome <command> [--flags] .` is run as that
-Biome command on those files. Any other script is run as written with the file
-names added, and when it names `.` the row says the whole repository was
-checked. Go and Rust stay repository-wide.
+Biome command on those files. A script that chains other scripts with
+`npm run` is run as written, without file names. Any other script is run as
+written with the file names added. In the first of these two cases, and when
+the script names `.`, the row says the whole repository was checked. Go and Rust
+stay repository-wide.
 
 A tool that itself fails (a crash, a bad config, a time limit, a signal) is a
 failure, not that warning: nothing about the code was checked, and the baseline

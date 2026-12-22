@@ -192,6 +192,12 @@ function staged(scripts) {
   return { r, calls: t.calls().filter((c) => c.startsWith('npm')) };
 }
 
+test('a script that chains other npm scripts gets no file names: they would reach only its last step', () => {
+  const { r, calls } = staged({ lint: 'npm run lint:a && npm run knip', 'lint:a': 'biome lint .', knip: 'knip' });
+  assert.ok(calls.includes('npm run --silent lint'), calls.join('\n'));
+  assert.match(r.out, /PASS\s+typescript\s+lint\s+the "lint" script chains other scripts: the whole repository was checked/, r.all);
+});
+
 test('a Biome script that targets "." is run on the files instead, keeping its flags', () => {
   const { r, calls } = staged({ 'format:check': 'biome check --linter-enabled=false .', 'lint:fast': 'biome lint --error-on-warnings ./' });
   assert.deepEqual(calls, [
