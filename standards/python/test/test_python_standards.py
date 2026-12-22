@@ -1074,6 +1074,22 @@ class MutmutDiffUnit(unittest.TestCase):
                         time.sleep(0.05)
                     self.assertEqual([p for p in pids if self._alive(p)], [])
 
+    def test_a_restore_that_fails_during_a_signal_keeps_the_signals_exit_code(self) -> None:
+        for sig in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT):
+            with self.subTest(sig=sig.name), self._project(files=STUB_MUTMUT):
+                helper = self._start("run")
+                config = Path("pyproject.toml")
+                # Bytes that are not UTF-8, left during the run: the restore cannot read the file.
+                config.write_bytes(config.read_bytes() + b"\xff\n")
+                helper.send_signal(sig)
+                out = helper.communicate(timeout=30)[0]
+                Path("pids").unlink()
+                self.assertEqual(helper.returncode, 128 + sig, out)
+                self.assertIn("could not put the managed block back", out)
+                self.assertNotIn("Traceback", out)
+                self.assertTrue(Path("pyproject.toml.mutmut-diff.saved").exists(), out)
+                self.assertFalse(Path("pyproject.toml.mutmut-diff.lock").exists(), out)
+
     def test_mutmut_cannot_read_the_terminal(self) -> None:
         """In a process group of its own it would be stopped for trying, and the run would hang."""
         reads = "import sys\nopen('typed', 'a').write(sys.stdin.read())\n"
@@ -1089,8 +1105,8 @@ class MutmutDiffUnit(unittest.TestCase):
         ready = "from pathlib import Path; import os; Path('worker').write_text(str(os.getpid()))"
         leader = (
             "import signal, subprocess, sys\n"
-            "worker = subprocess.Popen([sys.executable, '-c', sys.argv[1]])\n"
             "signal.signal(signal.SIGTERM, lambda *_: None)\n"
+            "worker = subprocess.Popen([sys.executable, '-c', sys.argv[1]])\n"
             "worker.wait(float(sys.argv[2]))\n"
         )
         # The one that ignores SIGTERM must outlive its leader; the other is waited for.
