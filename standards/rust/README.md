@@ -78,9 +78,16 @@ check: osv-scanner covers those). All are free and open source.
 A new Rust service that calls the Claude API uses the official
 [Rust SDK](https://claude.com/changelog/rust-sdk-for-claude-api), the
 `anthropic` crate, rather than a hand-written HTTP client or a community crate.
+Use 0.1.0 or later: earlier releases under that name are an older community SDK.
 Pin it exactly (`=` before the version in `Cargo.toml`) and commit
 `Cargo.lock`: it is in public beta, and before its first stable release a minor
-release may break the build. Upgrade it in its own pull request.
+release may break the build. Upgrade it in its own pull request; the Renovate
+presets give it one and never automerge it.
+
+Adopting it also needs the `CDLA-Permissive-2.0` licence allowed, for
+`webpki-root-certs`, which the SDK's HTTP stack brings in. The baseline
+`deny.toml` does not allow it, so the `deps` command fails until it does.
+Adding a licence is the owner's decision: get it before adopting the SDK.
 
 ## Deliberate omissions
 
