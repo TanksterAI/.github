@@ -15,7 +15,7 @@ Python, Rust and Go steps run the command strings in
 (never from the repository being checked, whose copy can be a pull request's
 own), by the names that file gives them. A language whose file is missing gets
 MISSING for each of its steps (Python keeps its built-in commands and skips the
-steps only the file defines). `sh -c` is used only for those strings, never with
+steps only the file defines; under `--enforce` those are MISSING too). `sh -c` is used only for those strings, never with
 text from a pull request or an agent interpolated into them: the base ref
 reaches them as `BASE_REF`, after a safe-name check. The Rust toolchain channel
 and the pinned ast-grep version come from `versions.toml` there. ast-grep is
