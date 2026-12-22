@@ -47,8 +47,10 @@ on:
         default: true
       harness-ref:
         description: >-
-          Ref of TanksterAI/eval-harness to run. Defaults to main until
-          the repo has a v1 tag; pin to a tag once one exists.
+          Ref of TanksterAI/eval-harness to run: main (the default), a full
+          commit SHA, or a full ref name such as refs/tags/v1. A short name
+          works only while exactly one tag or branch there has it, because
+          checkout takes a branch over a tag of the same name.
         type: string
         default: main
       fail-on-gate:
@@ -79,13 +81,52 @@ jobs:
     permissions:
       contents: read
     steps:
+      - name: Check the harness ref names one thing
+        id: ref
+        run: |
+          set -euo pipefail
+          refuse() { echo "::error title=eval-harness::$1"; exit 1; }
+          forms="Give main, a full commit SHA, refs/heads/<branch> or refs/tags/<tag>."
+          ref=""
+          if [ "${HARNESS_REF}" = "main" ]; then
+            ref=refs/heads/main
+          elif [[ "${HARNESS_REF}" =~ ^[0-9a-f]{40}$ ]]; then
+            ref="${HARNESS_REF}"
+          elif [[ "${HARNESS_REF}" =~ ^refs/(heads|tags)/ ]] && git check-ref-format "${HARNESS_REF}"; then
+            ref="${HARNESS_REF}"
+          elif [[ "${HARNESS_REF}" != refs/* ]] && git check-ref-format "refs/tags/${HARNESS_REF}"; then
+            # A short name: ask the harness repo what has it. The token goes in
+            # through the environment, never on the command line.
+            if [ -n "${TOKEN}" ]; then
+              export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.https://github.com/.extraheader
+              GIT_CONFIG_VALUE_0="AUTHORIZATION: basic $(printf 'x-access-token:%s' "${TOKEN}" | base64 | tr -d '\n')"
+              export GIT_CONFIG_VALUE_0
+            fi
+            tag="refs/tags/${HARNESS_REF}" branch="refs/heads/${HARNESS_REF}"
+            if found=$(GIT_TERMINAL_PROMPT=0 git ls-remote https://github.com/TanksterAI/eval-harness "${tag}" "${branch}"); then
+              # ls-remote also matches the end of longer names: keep exact ones.
+              mapfile -t names < <(awk -v t="${tag}" -v b="${branch}" '$2 == t || $2 == b { print $2 }' <<< "${found}")
+              [ "${#names[@]}" -le 1 ] || refuse "'${HARNESS_REF}' is both a tag and a branch. ${forms}"
+              [ "${#names[@]}" -eq 1 ] || refuse "No tag or branch is called '${HARNESS_REF}'. ${forms}"
+              ref="${names[0]}"
+            fi
+            # Unreadable: no ref, so no checkout, and the run is reported as skipped.
+          else
+            refuse "harness-ref is not a ref name. ${forms}"
+          fi
+          echo "ref=${ref}" >> "${GITHUB_OUTPUT}"
+        env:
+          HARNESS_REF: ${{ inputs.harness-ref }}
+          TOKEN: ${{ secrets.ci-token }}
+
       - name: Check out the harness
         id: harness
+        if: steps.ref.outputs.ref != ''
         continue-on-error: true
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: TanksterAI/eval-harness
-          ref: ${{ inputs.harness-ref }}
+          ref: ${{ steps.ref.outputs.ref }}
           token: ${{ secrets.ci-token }}
           path: _eval-harness
           persist-credentials: false
@@ -142,7 +183,7 @@ jobs:
           python3 -c "import json, sys; sys.exit(0 if json.load(open('runs/latest.json'))['combined']['gate_pass'] else 1)"
 
       - name: Report a skipped run
-        if: always() && steps.harness.outcome != 'success'
+        if: always() && steps.ref.outcome == 'success' && steps.harness.outcome != 'success'
         run: |
           echo "::warning title=Harness run skipped::TanksterAI/eval-harness could not be checked out. Check that the repo exists and the ci-token secret has read access to it."
           echo "Harness run skipped: TanksterAI/eval-harness could not be checked out. Check that the repo exists and the ci-token secret has read access to it." >> "$GITHUB_STEP_SUMMARY"
