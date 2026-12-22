@@ -1,0 +1,50 @@
+# Proves the Rust tooling baseline in standards/rust on a fixture crate
+# (standards/rust/test/run.sh). REQUIRE_ALL=1 makes a tool that fails to
+# install a failure, so a green run means every pinned tool actually ran.
+name: standards-rust
+
+on:
+  pull_request:
+    paths:
+      - "standards/rust/**"
+      - "standards/lint/**"
+      - ".github/workflows/standards-rust.yml"
+  workflow_dispatch:
+
+concurrency:
+  group: standards-rust-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  baseline:
+    name: Rust baseline proves itself
+    runs-on: ${{ vars.CI_RUNNER || 'ubuntu-latest' }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: "3.12"
+
+      - name: Install the pinned toolchain and cargo tools
+        run: |
+          set -euo pipefail
+          pins() { python3 -I -c "import tomllib; v = tomllib.load(open('standards/rust/versions.toml', 'rb')); $1"; }
+          toolchain=$(pins "print(v['toolchain']['channel'])")
+          components=$(pins "print(','.join(v['toolchain']['components']))")
+          rustup toolchain install "$toolchain" --profile minimal --component "$components"
+          tools=$(pins "print(' '.join(f'{n}@{x}' for n, x in v['tools'].items()))")
+          for tool in $tools; do
+            cargo "+$toolchain" install --locked "$tool"
+          done
+
+      - name: Run the baseline proofs
+        env:
+          REQUIRE_ALL: "1"
+        run: standards/rust/test/run.sh
