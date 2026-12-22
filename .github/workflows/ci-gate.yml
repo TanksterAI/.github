@@ -9,9 +9,8 @@ on:
   pull_request:
     types: [opened, synchronize, reopened, edited]
 
-concurrency:
-  group: ci-gate-${{ github.ref }}
-  cancel-in-progress: true
+# No concurrency group: a cancelled run leaves a failed ci-gate on the commit,
+# and these jobs take seconds.
 
 permissions:
   contents: read
