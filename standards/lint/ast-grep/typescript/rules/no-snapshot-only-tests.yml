@@ -16,9 +16,19 @@ rule:
         kind: property_identifier
         regex: '^to(?:Match|ThrowErrorMatching)(?:Inline|File)?Snapshot$'
   not:
-    has:
-      stopBy: end
-      kind: member_expression
-      regex: '^expect(?:\.\w+)?\([\s\S]*\.to[A-Z]\w*$'
-      not:
-        regex: '\.to(?:Match|ThrowErrorMatching)(?:Inline|File)?Snapshot$'
+    any:
+      # node:assert, plain or from the test's context. Its own snapshot methods do not count.
+      - has:
+          stopBy: end
+          kind: call_expression
+          has:
+            field: function
+            regex: '^(?:\w+\.)?assert(?:\.strict)?(?:\.\w+)?$'
+            not:
+              regex: '[sS]napshot$'
+      - has:
+          stopBy: end
+          kind: member_expression
+          regex: '^expect(?:\.\w+)?\([\s\S]*\.to[A-Z]\w*$'
+          not:
+            regex: '\.to(?:Match|ThrowErrorMatching)(?:Inline|File)?Snapshot$'

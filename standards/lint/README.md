@@ -67,6 +67,9 @@ refused as a file that cannot be read. No comment and no baseline can get past t
 - The import boundaries cover one source root, `src` unless the `.dependency-cruiser.mjs` stub passes
   another. In a monorepo the other packages are checked for cycles only, because the package scripts
   read just that one stub.
+- ast-grep reads every TypeScript and JavaScript file as TSX, so that one rule set covers them all.
+  After a `<Type>value` cast in a `.ts` file it can miss later findings. ESLint refuses that cast;
+  one recorded in the baseline keeps the gap until it is rewritten with `as`.
 - A bare number sign with digits is not reported as an issue reference: it can as well be a colour.
 - A snapshot, sleep or clock hidden behind a helper with another name is not seen.
 - An issue reference in brackets is seen only where it ends a line.

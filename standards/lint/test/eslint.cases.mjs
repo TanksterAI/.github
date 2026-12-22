@@ -12,6 +12,12 @@ export const hollow = [
   ...['expect(true!).toBe(true);', 'expect(true satisfies boolean).toBe(true);'],
   ...['expect(NaN).toBeNaN();', 'expect(Infinity).toBeGreaterThan(1);'],
   ...['assert(true);', 'assert.ok(true);', "assert(1, 'reached');", 'assert(!0);', 'assert({});'],
+  ...['assert.equal(1, 1);', 'assert.strictEqual(true, true);', "assert.equal(1, 1, 'same');"],
+  ...['assert.deepEqual([1], [1]);', 'assert.deepStrictEqual({ a: 1 }, { a: 1 });'],
+  ...['assert.notEqual(1, 2);', 'assert.notStrictEqual(1, 2);', 'assert.notDeepEqual([1], [2]);'],
+  ...['assert.notDeepStrictEqual([1], [2]);', 'assert.partialDeepStrictEqual([1], [1]);'],
+  ...['assert.strict.equal(1, 1);', 'assert.strict.ok(true);', 'assert.equal(out, out);'],
+  'assert.deepStrictEqual(out.a, out.a);',
 ].map((body) => ({
   rule: 'house/real-assertion',
   file: 'case.test.ts',
@@ -32,6 +38,12 @@ export const hollow = [
     ...['expect(store.instance).toBe(store.instance);', 'expect(run())!.toBe(1);'],
     ...['(expect(run()) satisfies Assertion).toBe(1);', 'assert(run());', 'assert.ok(run());'],
     ...["assert(false, 'unreachable');", 'assert(0);', 'assert.equal(run(), 1);'],
+    ...['assert.strictEqual(1, run());', 'assert.deepEqual(run(), run());'],
+    ...[
+      'assert.strictEqual(store.instance, store.instance);',
+      'assert.equal(store.instance, store.instance);',
+      'assert.throws(() => run(1));',
+    ],
   ]
     .map(inTest)
     .join(''),
@@ -81,6 +93,46 @@ export const unrun = [
     "it.prop([fc.nat()])('a', (value, ctx) => {\n  ctx.skip();\n});\n",
     "it.prop({ value: fc.nat() })('a', (values, ctx) => {\n  ctx.skip();\n});\n",
     "it.prop([fc.nat()])('a', () => {}, { skip: true });\n",
+    // A table hides skip and only from Biome, as do the other modifiers in most orders.
+    ...[
+      'it.skip.each([1])',
+      'describe.skip.each([1])',
+      'test.skip.for([1])',
+      'it.only.for([1])',
+      'it.concurrent.skip.each([1])',
+      'it.skip.concurrent.for([1])',
+      'it.sequential.only',
+      'it.skip.concurrent',
+      'it.skip.sequential',
+      'it.only.sequential',
+      'bench.skip',
+      'suite.only',
+      'suite.concurrent.only',
+      'test.skip.concurrent',
+      'it.concurrent.todo',
+      'it.sequential.todo',
+      'it.todo.each([1])',
+      'test.extend(fixtures).skip',
+    ].map((call) => `${call}('a', () => { run(); });\n`),
+    // biome-ignore lint/suspicious/noTemplateCurlyInString: the snippet itself holds the template
+    "it.skip.each`\n  a\n  ${1}\n`('a', () => {});\n",
+    // The context is the second argument of a test made with for.
+    "it.for([1])('a', (n, ctx) => {\n  ctx.skip();\n});\n",
+    "it.for([1])('a', (n, { skip }) => {\n  skip();\n});\n",
+    "test.concurrent.for([1])('a', (n, ctx) => {\n  ctx.skip();\n});\n",
+    // biome-ignore lint/suspicious/noTemplateCurlyInString: the snippet itself holds the template
+    "it.for`\n  a\n  ${1}\n`('a', (n, ctx) => {\n  ctx.skip();\n});\n",
+    // Chosen by a condition, or kept under another name.
+    "(slow ? describe : describe.skip)('a', () => {});\n",
+    "(slow ? it.skip : it)('a', () => {});\n",
+    'const maybe = slow ? describe.only : describe;\n',
+    'const later = it.skip;\n',
+    'const later = it.todo;\n',
+    'const later = slow && test.fails;\n',
+    'const later = it.skip.each;\n',
+    'const later = it.skip.bind(it);\n',
+    'const { skip } = it;\n',
+    'const { only: focus } = describe;\n',
   ])
   .map((bad) => ({
     rule: 'house/tests-run',
@@ -97,5 +149,10 @@ export const unrun = [
       "it['each']([1])('a', () => {});\nit('a', handler);\n",
       "pattern.test('abc');\ntest.use({ locale: 'en' });\ntest.setTimeout(5);\n",
       "test.extend(fixtures)('label');\n",
+      // A test made with for gets data first; an object that is only named test is not one.
+      "it.for([1])('a', (cursor, ctx) => {\n  cursor.skip(5);\n  run(ctx);\n});\n",
+      'rows.map((test) => test.skip);\nfor (const test of rows) run(test.only);\n',
+      'const { skip } = options;\nconst { each } = it;\nconst later = it.concurrent;\n',
+      'rows.map((test) => {\n  const { skip } = test;\n  return skip;\n});\n',
     ].join(''),
   }));

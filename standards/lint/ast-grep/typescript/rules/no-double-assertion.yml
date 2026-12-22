@@ -8,8 +8,12 @@ note: >-
 rule:
   kind: as_expression
   has:
+    # Brackets, ! and satisfies between the two casts change nothing.
     stopBy:
       not:
-        kind: parenthesized_expression
+        any:
+          - kind: parenthesized_expression
+          - kind: non_null_expression
+          - kind: satisfies_expression
     kind: as_expression
     regex: '\bas\s+(?:unknown|never|any)$'

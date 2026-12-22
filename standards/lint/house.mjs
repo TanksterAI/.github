@@ -97,15 +97,21 @@ const matcherOf = (node, name) => {
 /** A constant that is written as false, so asserting it fails every time and means to. */
 const isFalsyLiteral = (node) =>
   (node.type === 'Literal' && !node.value) || CONSTANT_NAMES.has(node.name);
-const isAssert = (names) => ['assert', 'assert.ok'].includes(names.join('.'));
+// node:assert's comparisons: the actual and the expected value, then perhaps a message.
+const EQUALS = new Set(['equal', 'deepEqual', 'partialDeepStrictEqual']);
+const STRICT_EQUALS = new Set(['strictEqual', 'deepStrictEqual']);
+const IDENTITY = new Set(['equal', 'strictEqual']);
+const UNEQUALS = new Set('notEqual notStrictEqual notDeepEqual notDeepStrictEqual'.split(' '));
 
 const TESTS = new Set(['it', 'test', 'describe', 'suite', 'bench']);
 const HOOKS = new Set(['beforeAll', 'beforeEach', 'afterAll', 'afterEach']);
 const NOT_RUN = new Set(['skipIf', 'runIf', 'todo', 'fails', 'failing']);
 const NOT_RUN_OPTIONS = new Set(['skip', 'only', 'todo', 'fails']);
 const NOT_RUN_CALLS = new Set(['skip', 'todo']);
-// Biome reports it.skip and it.only; it does not see them written as it['skip'].
-const NOT_RUN_COMPUTED = new Set(['skip', 'only']);
+const SWITCHES = new Set(['skip', 'only']);
+// The roots whose plain it.skip(...) and it.only(...) Biome reports. It misses other spellings,
+// among them tables, most modifier orders, it['skip'] and a test that is only referred to.
+const BIOME_ROOTS = new Set(['it', 'test', 'describe']);
 const DECLARING = new Set([...TESTS, 'concurrent', 'sequential', 'shuffle']);
 const TABLES = new Set(['each', 'for', 'prop']);
 
@@ -119,13 +125,41 @@ const isSwitchedOff = (property) =>
   NOT_RUN_OPTIONS.has(keyOf(property.key)) &&
   property.value.value !== false;
 
-/** Whether a chain holds it['skip'] or it['only']. */
-const isComputedOff = (node) =>
-  node.type === 'MemberExpression' &&
-  ((node.computed && NOT_RUN_COMPUTED.has(node.property.value)) || isComputedOff(node.object));
-const calleeOf = (node) => node.callee ?? node.tag ?? node.object;
-const hasComputedOff = (node) =>
-  Boolean(node) && (isComputedOff(node) || hasComputedOff(calleeOf(node)));
+/** A member's name: skip for it.skip and it['skip'], nothing for it[name]. */
+const memberName = ({ computed, property }) => (computed ? property.value : property.name);
+
+/** Whether an expression is what a call or a tagged template calls. */
+const isCalled = (node) =>
+  (node.parent.type === 'CallExpression' && node.parent.callee === node) ||
+  (node.parent.type === 'TaggedTemplateExpression' && node.parent.tag === node);
+
+/** it.skip.each for the it.skip in it: the chain of test modifiers a member belongs to. */
+const chainOf = (node) => {
+  const { parent } = node;
+  const name = parent.type === 'MemberExpression' ? memberName(parent) : undefined;
+  const goesOn = [DECLARING, TABLES, NOT_RUN, SWITCHES].some((set) => set.has(name));
+  return goesOn && parent.object === node ? chainOf(parent) : node;
+};
+
+/** A parameter or a loop's item named test is data, not the test function. */
+const isData = (name, scope) => {
+  const variable = scope.set.get(name);
+  if (!variable) return Boolean(scope.upper) && isData(name, scope.upper);
+  return variable.defs.some(
+    ({ type, parent }) => type === 'Parameter' || /^For(?:In|Of)/.test(parent?.parent?.type),
+  );
+};
+
+/** Whether a member switches a test off where no other check sees it. */
+const isHiddenSwitch = (node) => {
+  const name = memberName(node);
+  if (SWITCHES.has(name)) {
+    const isBiomes = !node.computed && BIOME_ROOTS.has(node.object.name) && isCalled(node);
+    return !isBiomes;
+  }
+  // Calls of these are judged with the call; this is one kept or chosen to be called later.
+  return NOT_RUN.has(name) && !isCalled(chainOf(node));
+};
 
 /** it.prop(arbitraries): its first argument names generated values, not test options. */
 const isProperty = (node) =>
@@ -145,6 +179,9 @@ const isWithoutBody = ({ callee, arguments: [title, ...rest] }) => {
 
 /** Where a function given to a test or a hook receives the context. */
 const contextAt = (call) => {
+  // it.for(table)('a', (row, context) => ...), the table given by a call or a tagged template.
+  const table = call.callee.callee ?? call.callee.tag;
+  if (table && namesOf(table).at(-1) === 'for') return 1;
   if (!isProperty(call.callee)) return 0;
   const [arbitraries] = call.callee.arguments;
   return arbitraries?.type === 'ArrayExpression' ? arbitraries.elements.length : 1;
@@ -163,6 +200,47 @@ const isFromContext = (node, name) => {
       : [context?.name];
   if ((TESTS.has(root) || HOOKS.has(root)) && names.includes(name)) return true;
   return isFromContext(parent, name);
+};
+
+/** Whether two parts of a test are the same text, with no call that could answer twice. */
+const isSameText = (context, [one, other]) => {
+  const text = context.sourceCode.getText(one);
+  return text === context.sourceCode.getText(other) && !text.includes('(');
+};
+
+// A getter read twice may give two objects, so the identity of a property is a real check.
+const isMember = (node) => node?.type === 'MemberExpression';
+
+/** assert(true) and assert.ok(1): they can never fail. A written false is meant to. */
+const isHollowAssert = (names, [subject]) =>
+  ['assert', 'assert.ok'].includes(names.join('.')) &&
+  Boolean(subject) &&
+  isConstant(subject) &&
+  !isFalsyLiteral(bare(subject));
+
+/** assert.equal(1, 1) and the like: the answer is written in the test itself. */
+const isHollowComparison = (context, { names, args }) => {
+  const [root, method, ...rest] = names;
+  const [actual, expected] = args;
+  const isEquals = EQUALS.has(method) || STRICT_EQUALS.has(method);
+  const isCompare = root === 'assert' && rest.length === 0 && (isEquals || UNEQUALS.has(method));
+  if (!isCompare || !expected) return false;
+  // assert.equal is strictEqual in node:assert/strict, so it too compares identity.
+  const isIdentity = IDENTITY.has(method) && isMember(actual);
+  const isItself = isEquals && !isIdentity && isSameText(context, [actual, expected]);
+  return isItself || [actual, expected].every(isConstant);
+};
+
+/** An expect() that calls no matcher, or whose answer no code under test can change. */
+const isHollowExpect = (context, node) => {
+  const [subject] = node.arguments;
+  const { name, args } = matcherOf(node);
+  if (!args) return true;
+  const isItself =
+    args.length === 1 &&
+    isSameText(context, [args[0], subject]) &&
+    !(name === 'toBe' && isMember(subject));
+  return isItself || [subject, ...args].filter(Boolean).every(isConstant);
 };
 
 /** An ESLint comment that reconfigures rules, or switches off a check on switching checks off. */
@@ -223,28 +301,34 @@ export const house = {
       (report, context) => ({
         CallExpression: (node) => {
           const names = namesOf(node.callee);
-          const [subject] = node.arguments;
-          if (isAssert(names) && subject && isConstant(subject) && !isFalsyLiteral(bare(subject))) {
+          // node:assert/strict may also be reached as assert.strict.
+          const plain = names.filter((name) => name !== 'strict');
+          if (
+            isHollowAssert(plain, node.arguments) ||
+            isHollowComparison(context, { names: plain, args: node.arguments }) ||
+            (isExpect(names) && isHollowExpect(context, node))
+          ) {
             report(node);
           }
-          if (!isExpect(names)) return;
-          const { name, args } = matcherOf(node);
-          const text = (part) => context.sourceCode.getText(part);
-          // A getter read twice may give two objects, so the identity of a property is a real check.
-          const isIdentityOfProperty = name === 'toBe' && subject?.type === 'MemberExpression';
-          const isItself =
-            args?.length === 1 &&
-            text(args[0]) === text(subject) &&
-            !text(subject).includes('(') &&
-            !isIdentityOfProperty;
-          if (!args || isItself || [subject, ...args].filter(Boolean).every(isConstant))
-            report(node);
         },
       }),
     ),
     'tests-run': rule(
       'A test that is skipped, focused or expected to fail proves nothing. If it depends on where it runs, suppress this line and say what is missing there.',
-      (report) => ({
+      (report, context) => ({
+        // it.skip.each, x ? it : it.skip and const later = it.todo alike.
+        MemberExpression: (node) => {
+          const root = rootOf(node);
+          if (!TESTS.has(root) || !isHiddenSwitch(node)) return;
+          if (!isData(root, context.sourceCode.getScope(node))) report(node);
+        },
+        // const { skip } = it;
+        VariableDeclarator: ({ id, init }) => {
+          if (id.type !== 'ObjectPattern' || !TESTS.has(init?.name)) return;
+          const isOff = ({ key }) => SWITCHES.has(key?.name) || NOT_RUN.has(key?.name);
+          if (!id.properties.some(isOff)) return;
+          if (!isData(init.name, context.sourceCode.getScope(id))) report(id);
+        },
         // A tagged table, it.fails.each`...`, holds no call of its own to judge.
         TaggedTemplateExpression: (node) => {
           if (TESTS.has(rootOf(node)) && namesOf(node.tag).some((name) => NOT_RUN.has(name))) {
@@ -258,7 +342,6 @@ export const house = {
           const options = isProperty(node) ? node.arguments.slice(1) : node.arguments;
           if (
             (isTest && names.some((name) => NOT_RUN.has(name))) ||
-            (isTest && hasComputedOff(node.callee) && !hasComputedOff(node.callee.callee)) ||
             (isTest && options.some((arg) => arg.properties?.some(isSwitchedOff))) ||
             (isTest && isWithoutBody(node)) ||
             (NOT_RUN_CALLS.has(last) && !isTest && isFromContext(node, names[0]))

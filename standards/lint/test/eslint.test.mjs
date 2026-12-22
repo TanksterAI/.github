@@ -28,6 +28,11 @@ const untyped = [
     bad: '/* eslint-disable -- the whole file came from a vendor */\nexport let a = 1;\na = 2;\n',
     good: '/* eslint-disable functional/no-let -- the whole file came from a vendor */\nexport let a = 1;\na = 2;\n',
   },
+  {
+    rule: '@typescript-eslint/consistent-type-assertions',
+    bad: 'export const element = <HTMLElement>node;\n',
+    good: 'export const element = node as HTMLElement;\n',
+  },
   ...[
     'for (let at = 0; at < 9; at += 1) run(at);',
     'for (const key in table) run(key);',

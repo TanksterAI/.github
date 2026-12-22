@@ -6,15 +6,23 @@ note: >-
   Split the function in two, or take an options object with a named property. Properties of an options
   object are fine; positional boolean parameters are not.
 rule:
+  # A function type only describes a callback's shape; the function that takes a flag is judged.
+  not:
+    inside:
+      kind: formal_parameters
+      inside:
+        any:
+          - kind: function_type
+          - kind: constructor_type
   any:
     - kind: required_parameter
       has:
         kind: type_annotation
-        regex: '^:\s*boolean$'
+        regex: '^:\s*(?:(?:undefined|null)\s*\|\s*)*boolean(?:\s*\|\s*(?:undefined|null))*$'
     - kind: optional_parameter
       has:
         kind: type_annotation
-        regex: '^:\s*boolean$'
+        regex: '^:\s*boolean(?:\s*\|\s*undefined)?$'
     - kind: required_parameter
       has:
         field: value

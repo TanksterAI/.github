@@ -46,6 +46,9 @@ const untypedRules = {
   ],
   'eslint-comments/require-description': 'error',
   'eslint-comments/no-unlimited-disable': 'error',
+  // One cast syntax. The <Type>value one also reads as JSX to the parser ast-grep uses, which then
+  // misses findings later in the file.
+  '@typescript-eslint/consistent-type-assertions': ['error', { assertionStyle: 'as' }],
   // Code that is commented out is deleted instead.
   'sonarjs/no-commented-code': 'error',
   // A string repeated this often is a constant that has not been named yet.

@@ -94,12 +94,23 @@ export const cases = {
     ],
   },
   'no-boolean-flag-params': {
-    bad: ['upper: boolean', 'upper?: boolean', 'upper = false', 'upper = true'].map(
-      (parameter) => `export const render = (text: string, ${parameter}): string => text;\n`,
-    ),
+    bad: [
+      'upper: boolean',
+      'upper?: boolean',
+      'upper = false',
+      'upper = true',
+      'upper?: boolean | undefined',
+      'upper: undefined | boolean',
+      'upper: boolean | undefined',
+      'upper: boolean | null',
+      'upper: null | boolean',
+    ].map((parameter) => `export const render = (text: string, ${parameter}): string => text;\n`),
     good: [
       'type Options = { upper: boolean };\nexport const render = (options: Options): string => run(options);\n',
       'export const flagged: { on: boolean } = { on: true };\n',
+      'export type Store = { set: (value: boolean) => void };\n',
+      'export type Make = new (value?: boolean) => Store;\n',
+      'export const watch = (listener: (value: boolean) => void): void => listen(listener);\n',
     ],
   },
   'no-compat-shims': {
@@ -129,7 +140,11 @@ export const cases = {
         "export { type Env } from './env.ts';",
         "export * from './rooms.ts';",
         'export interface Env {}',
+        'export type Env = { name: string };',
       ].map((sibling) => `${sibling}\nexport default worker;\n`),
+      'export const helper = 2;\nexport default { fetch };\n',
+      'export const helper = 2;\nexport default { fetch } satisfies ExportedHandler<Env>;\n',
+      'export interface Env {}\nexport default make({ fetch });\n',
       ['button.test.ts', 'export const Primary = {};\nexport default meta;\n'],
     ],
     good: [
@@ -146,6 +161,11 @@ export const cases = {
         'export const RelayStore = instrument(options, RelayStoreBase);',
         'export const Room = class extends DurableObject {};',
       ].map((sibling) => `${sibling}\nexport default worker;\n`),
+      // A Worker entry declares the types of its bindings beside the handler object.
+      ...['export interface Env {}', 'export type Env = { name: string };'].flatMap((sibling) => [
+        `${sibling}\nexport default { fetch };\n`,
+        `${sibling}\nexport default { fetch } satisfies ExportedHandler<Env>;\n`,
+      ]),
       // A story file is a default export of metadata and one named export per story.
       ...['ts', 'tsx', 'mts', 'js', 'jsx', 'mjs'].map((ending) => [
         `button.stories.${ending}`,
@@ -158,9 +178,12 @@ export const cases = {
       ...['unknown', 'never', 'any'].map((type) => `value as ${type} as string`),
       '(value as unknown) as string',
       '((value as never)) as string',
+      '(value as any)! as string',
+      '(value as unknown) satisfies object as string',
     ].map((cast) => `export const force = ${cast};\n`),
     good: [
       'export const widen = value as number | string;\nexport const list = [1] as const;\n',
+      'export const sure = (value as string | null)! as string;\n',
       '// ast-grep-ignore: no-double-assertion -- the vendor type is wrong upstream\nexport const forced = value as unknown as string;\n',
     ],
   },
@@ -288,6 +311,12 @@ export const cases = {
         inTest("test('a', () => expect(render().toString()).toMatchSnapshot(), 500);"),
         inTest("it.each([1])('a', (n) => {\n  expect(render(n)).toMatchSnapshot();\n});"),
         inTest("test.concurrent('a', () => {\n  expect(render()).toMatchSnapshot();\n});"),
+        inTest(
+          "it('a', (t) => {\n  expect(render()).toMatchSnapshot();\n  t.assert.snapshot(a);\n});",
+        ),
+        inTest(
+          "it('a', () => {\n  expect(render()).toMatchSnapshot();\n  assert.fileSnapshot(a, b);\n});",
+        ),
       ]),
     good: [
       inTest(
@@ -295,6 +324,16 @@ export const cases = {
       ),
       inTest("it('a', () => {\n  expect.soft(render()).toBe(1);\n});"),
       inTest("it('a', () => {\n  assert.equal(render(), 1);\n});"),
+      // No snapshot: whether it asserts anything is another rule's question.
+      inTest("it('a', () => {\n  render();\n});"),
+      ...[
+        'assert.equal(a, 1);',
+        'assert(a);',
+        'assert.strict.equal(a, 1);',
+        't.assert.strictEqual(a, 1);',
+      ].map((check) =>
+        inTest(`it('a', (t) => {\n  expect(render()).toMatchSnapshot();\n  ${check}\n});`),
+      ),
       inTest('export const check = (out) => {\n  expect(out).toMatchSnapshot();\n};'),
       inTest(
         "it('a', () => {\n  expect(out).toMatchSnapshot();\n  expect.soft(out.title).toBe('b');\n});",
