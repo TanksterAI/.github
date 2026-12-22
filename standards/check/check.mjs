@@ -106,6 +106,8 @@ const STEP_TIMEOUT_MS = 30 * 60 * 1000;
 // A probe may start a cold toolchain (rustup, uv), so a run waits; a session hook does not.
 const PROBE_TIMEOUT_MS = 60 * 1000;
 const PREFLIGHT_PROBE_TIMEOUT_MS = 4000;
+// The commit hook (--fast) has someone waiting on it.
+const HOOK_PROBE_TIMEOUT_MS = 15 * 1000;
 
 // ---------------------------------------------------------------- quality.json
 
@@ -266,6 +268,25 @@ function baseFile(cwd, ref, path) {
   const text = readFromRef(cwd, ref, `./${path}`);
   return text === null ? { error: true } : { text };
 }
+/**
+ * The directory, from the repository root, that held this one's quality.json at the base, when the run's directory was
+ * moved and the old path turned into a link to it; else null. git reports the new place as never having had a file.
+ */
+function movedFrom(cwd, ref) {
+  const ls = git(cwd, "ls-tree", "-r", "-z", "--full-tree", "--name-only", ref);
+  if (ls.status !== 0) return null;
+  const top = repoTop(cwd);
+  for (const f of ls.stdout.split("\0")) {
+    const m = /^(?:(.*)\/)?\.github\/quality\.json$/.exec(f);
+    if (!m) continue;
+    try {
+      if (realpathSync(join(top, m[1] || ".")) === realpathSync(cwd)) return m[1] || ".";
+    } catch {
+      /* gone: not reachable by the old path */
+    }
+  }
+  return null;
+}
 const repoTop = (cwd) => git(cwd, "rev-parse", "--show-toplevel").stdout.trim() || cwd;
 /** The path from the repository root of a file that lies inside the repository being checked (the pull request's own copy), else null. */
 function insideRepo(cwd, file) {
@@ -410,6 +431,8 @@ function probe(cwd, cmd, args = ["--version"]) {
         encoding: "utf8",
         env: childEnv(process.env),
         timeout: probeLimit,
+        // A tool that ignores SIGTERM must not outlast the limit.
+        killSignal: "SIGKILL",
       }),
     );
   const r = probed.get(key);
@@ -661,34 +684,58 @@ function tomlPlan(lang, step, ctx) {
       return { status: "skip", detail: "no changes against base" };
     env.BASE_REF = base;
   }
+  const shell = keys.map((k) => ({ key: k, ...withTrustedScripts(text(k), ctx) }));
+  const own = [...new Set(shell.flatMap((c) => c.own))];
   return {
-    shell: keys.map((k) => ({ key: k, text: text(k) })),
+    shell,
     env,
-    note: T.versionsNote,
+    note: own.length
+      ? [T.versionsNote, `ran the repository's own ${own.join(", ")}: no pinned or base copy`]
+          .filter(Boolean)
+          .join("; ")
+      : T.versionsNote,
     ratchet: step === "ratchet",
   };
 }
 
-/** The mutmut-diff.py wrapper from a place the pull request cannot edit: next to this script, else the base commit's copy. */
-function trustedWrapper(ctx) {
-  const sibling = join(dirname(fileURLToPath(import.meta.url)), "..", "python", "mutmut-diff.py");
+/**
+ * A helper script from a place the pull request cannot edit: the pinned checkout this script runs from, else the base
+ * commit's copy; null when there is neither. `spots` are where a repository keeps it.
+ */
+function trustedScript(
+  ctx,
+  lang,
+  name,
+  spots = [`./scripts/${name}`, `./standards/${lang}/${name}`],
+) {
+  const sibling = join(dirname(fileURLToPath(import.meta.url)), "..", lang, name);
   const own = existsSync(sibling) ? insideRepo(ctx.cwd, sibling) : null;
   if (existsSync(sibling) && own === null) return sibling;
   if (!ctx.base) return null;
-  for (const f of [
-    "./scripts/mutmut-diff.py",
-    "./standards/python/mutmut-diff.py",
-    ...(own ? [own] : []),
-  ]) {
+  for (const f of [...spots, ...(own ? [own] : [])]) {
     const text = readFromRef(ctx.cwd, ctx.base, f);
     if (text === null) continue;
     const dir = mkdtempSync(join(tmpdir(), "check-wrapper-"));
     ctx.cleanups.push(dir);
-    const out = join(dir, "mutmut-diff.py");
+    const out = join(dir, name);
     writeFileSync(out, text);
     return out;
   }
   return null;
+}
+// The scripts commands.toml runs from the repository's scripts/, and the standards/ directory each comes from.
+const HELPERS = { "ratchet.py": "lint", "unsafe-allowlist.py": "rust" };
+/** A command with each of those scripts replaced by a trusted copy; `own` lists the ones there is none of. */
+function withTrustedScripts(command, ctx) {
+  const own = [];
+  const text = command.replace(/(?<![\w./-])scripts\/([\w-]+\.py)(?![\w.-])/g, (all, name) => {
+    if (!Object.hasOwn(HELPERS, name)) return all;
+    const found = trustedScript(ctx, HELPERS[name], name);
+    if (found) return `'${found.replaceAll("'", "'\\''")}'`;
+    own.push(all);
+    return all;
+  });
+  return { text, own };
 }
 
 /** Plans one step for one language: a command to run, or a reason not to. */
@@ -697,7 +744,7 @@ function plan(lang, step, ctx) {
   const files = scope ? scope.filter((f) => EXT[lang].test(f)) : null;
   const scoped = step === "format" || step === "lint";
   if (scoped && files && files.length === 0)
-    return { status: "skip", detail: `no ${ctx.scopeName} ${lang} files` };
+    return { status: "skip", detail: `no ${ctx.scopeName} ${lang} files`, noFiles: true };
   if (lang === "go" && !COMMANDS.go[step])
     return { status: "na", detail: "not in the uniform command set" };
   if (lang === "rust" && step === "typecheck") return { status: "na", detail: "covered by clippy" };
@@ -784,7 +831,7 @@ function plan(lang, step, ctx) {
       // Diff-scoped through the mutmut-diff.py wrapper. It is never taken from the working tree (a pull request could
       // substitute it and run its own code in the enforce lane): the copy shipped next to check.mjs, else the one in the
       // BASE commit, else the run is not scoped.
-      const wrapper = trustedWrapper(ctx);
+      const wrapper = trustedScript(ctx, "python", "mutmut-diff.py");
       const uv = existsSync(join(cwd, "uv.lock")) ? [["uv", "run", "--frozen", "python"]] : [];
       const py = wrapper && [...uv, ["python3"], ["python"]].find((c) => probe(cwd, c));
       if (wrapper && py && base)
@@ -857,7 +904,7 @@ function absentCommand(text, cwd, env) {
  * working tree, so a pull request that raises a number or deletes the file would set its own bar.
  * { fail } the bar was loosened, { unknown } it cannot be compared, { note }, or {}.
  */
-function baselineCheck(cwd, ref, command) {
+function baselineCheck(cwd, ref, command, from = null) {
   const file = (/--baseline ([\w./-]+)/.exec(command || "") || [])[1] || "ratchet-baseline.json";
   const parse = (text) => {
     try {
@@ -873,7 +920,8 @@ function baselineCheck(cwd, ref, command) {
     }
   };
   const there = existsSync(join(cwd, file));
-  const was = ref ? baseFile(cwd, ref, file) : { error: true };
+  const at = from === null ? [cwd, file] : [repoTop(cwd), join(from, file)];
+  const was = ref ? baseFile(at[0], ref, at[1]) : { error: true };
   if (was.error) return { unknown: `${file} could not be read at the base commit` };
   if (was.absent)
     return there
@@ -2177,6 +2225,7 @@ function mainRun(argv, cwd, env, cleanups) {
   }
 
   const mode = o.mode || "all";
+  probeLimit = mode === "fast" ? HOOK_PROBE_TIMEOUT_MS : PROBE_TIMEOUT_MS;
   const cfgFile = loadConfig(cwd);
   if (cfgFile.errors.length) {
     console.error(`check: .github/quality.json is invalid: ${cfgFile.errors.join("; ")}`);
@@ -2191,15 +2240,20 @@ function mainRun(argv, cwd, env, cleanups) {
   // the built-in defaults: the change that adds the file may not loosen them.
   let baseRaw = null,
     adopting = false,
+    was = null,
     unverified = null;
   const wanted = o.base || env.GITHUB_BASE_REF || "";
   if (!repo) unverified = "not a git repository";
   else if (!base)
     unverified = `base ref ${wanted ? `"${wanted.slice(0, 60)}" ` : ""}cannot be resolved (CI needs a checkout with full history, fetch-depth 0)`;
   else {
-    const file = baseFile(cwd, base, ".github/quality.json");
+    let file = baseFile(cwd, base, ".github/quality.json");
+    was = file.absent ? movedFrom(cwd, base) : null;
+    if (was !== null) file = baseFile(repoTop(cwd), base, join(was, ".github/quality.json"));
     if (file.absent) {
-      baseRaw = {};
+      // lint_scope is the one choice the first file makes for itself: a repository with old findings adopts on its diffs.
+      const { lint_scope } = cfgFile.raw;
+      baseRaw = lint_scope ? { lint_scope } : {};
       adopting = true;
     } else if (file.error) unverified = `.github/quality.json at ${base} cannot be read`;
     else {
@@ -2287,6 +2341,7 @@ function mainRun(argv, cwd, env, cleanups) {
   const wantsCoverage = stepsWanted.includes("coverage") && !cfg.skip.includes("coverage");
   const delegated = new Map(); // languages whose test step is run by their coverage step
   let executed = 0; // steps whose command ran to an answer
+  const nothingToDo = new Set(); // rows with no changed file of their language
 
   for (const lang of langs) {
     let pkg = {};
@@ -2350,7 +2405,7 @@ function mainRun(argv, cwd, env, cleanups) {
       }
       let baseline = {};
       if (step === "ratchet") {
-        baseline = baselineCheck(cwd, mb || base, ctx.toml?.commands?.ratchet);
+        baseline = baselineCheck(cwd, mb || base, ctx.toml?.commands?.ratchet, was);
         if (baseline.fail) {
           row.status = "fail";
           row.detail = baseline.fail;
@@ -2363,6 +2418,7 @@ function mainRun(argv, cwd, env, cleanups) {
       if (!p.cmd && !p.shell) {
         row.status = p.status;
         row.detail = p.detail || "";
+        if (p.noFiles) nothingToDo.add(row);
         if (p.status === "na") floorNote(lang, step);
         // No answer is not "not installed": say what happened, and never let it pass where the check is enforced.
         if (p.status === "missing" && silent.length) {
@@ -2447,7 +2503,15 @@ function mainRun(argv, cwd, env, cleanups) {
     );
     if (cfg.strict_missing) problems.push("strict_missing: no language found");
   }
-  if (o.enforce && !executed)
+  // A change with no file for any step asked for (documents only, under lint_scope "diff") has nothing to run. The
+  // change itself must be there: an empty one can be a base that is wrong.
+  const outOfScope =
+    scopeName === "changed" &&
+    scope !== null &&
+    rows.length > 0 &&
+    rows.every((r) => nothingToDo.has(r)) &&
+    Boolean(git(cwd, "diff", "--name-only", mb, "--").stdout.trim());
+  if (o.enforce && !executed && !outOfScope)
     problems.push(
       `--enforce: no step ran, so nothing was checked${mode === "fast" && !o.only ? " (--fast looks at staged files, and a CI checkout has none: use the full or the default mode)" : ""}`,
     );
@@ -2466,6 +2530,8 @@ function mainRun(argv, cwd, env, cleanups) {
     say(
       "note: no .github/quality.json at the base commit: this one is held to the built-in defaults",
     );
+  if (was !== null && !adopting)
+    say(`note: this directory was ${was} at the base commit: held to what that one had`);
   const failed = failing.length > 0 || problems.length > 0;
   const unusable = Boolean(unverified) && o.enforce && !o.advisory;
   const exit = unusable ? 2 : failed && !o.advisory ? 1 : 0;

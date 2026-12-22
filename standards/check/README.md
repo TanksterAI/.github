@@ -27,9 +27,12 @@ Python's own commands are looked for, and run, through `uv run --frozen` first.
 A command that is not installed is MISSING. One that is installed and itself
 exits with the shell's "not found" code has failed.
 
-The Python mutation wrapper (`mutmut-diff.py`) is taken from next to this file
-unless that copy lies inside the checked repository, else from the base commit,
-never from the working tree.
+The helper scripts a step runs (`mutmut-diff.py`, `ratchet.py`,
+`unsafe-allowlist.py`) are taken from the standards checkout this file is in,
+unless that copy lies inside the checked repository, else from the base commit.
+Only when neither has one does the repository's own copy run, and the row says
+so. The `package.json` scripts and the tools' config files are always the
+repository's own, so a pull request can change what they check: review them.
 
 ## The per-rule count baseline
 
@@ -72,7 +75,9 @@ use it.
 A pull request may not loosen `.github/quality.json`; `check.mjs` compares the
 one in the directory it runs in with that directory's file on the base commit.
 When the base has none, the first one is held to the schema's defaults: it may
-tighten them, not loosen them. If the base ref cannot be resolved (a wrong
+tighten them, not loosen them, except that it chooses `lint_scope` itself. A
+directory moved with a link left at the old path is still held to the files it
+had there. If the base ref cannot be resolved (a wrong
 branch name), it shares no history with the branch (a shallow checkout) or the
 base file is unusable, the comparison is not complete. That is printed as `ratchet NOT VERIFIED` and recorded in the JSON
 output, never passed over quietly. With `--enforce` (what the CI enforce lane
@@ -81,7 +86,8 @@ exit code is unchanged.
 
 `--enforce` also closes the other ways to pass without checking: `strict_missing`
 is on unless the base commit's file turns it off, a tool that gives no answer in
-time fails, and so does a run in which no step ran. `--fast` looks at staged
+time fails, and so does a run in which no step ran (except under `lint_scope`
+`diff`, when the change holds no file for any step asked for). `--fast` looks at staged
 files, which a CI checkout does not have, so the enforce lane needs another mode.
 
 ## Floors and the environment contract

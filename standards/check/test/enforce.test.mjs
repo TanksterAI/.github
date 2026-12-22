@@ -3,9 +3,9 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { chmodSync, copyFileSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, copyFileSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
-import { CHECK, git, installCheck, landed, makeRepo, makeTools, realPython, run, tempDir, TS_FULL, TS_PKG, write } from './helpers.mjs';
+import { CHECK, git, installCheck, exists, landed, makeRepo, makeTools, realPython, run, tempDir, TS_FULL, TS_PKG, write } from './helpers.mjs';
 
 const ALL = ['npm', 'python3', 'python', 'ruff', 'mypy', 'pytest', 'mutmut', 'cargo'];
 const q = (o = {}) => ({ version: 1, ...o });
@@ -385,3 +385,120 @@ test('a file that was ever on the branch counts as landed; one that was not does
   assert.equal(landed('never.toml', dir), false);
 });
 
+
+// ---- a change with nothing for the steps asked for
+
+const DIFF = { 'package.json': TS_PKG, 'a.ts': 'a\n', '.github/quality.json': q({ lint_scope: 'diff' }) };
+const only = (dir) => run(dir, ['--enforce', '--only', 'format,lint', '--base', 'main'], { bin: makeTools(ALL).bin });
+
+test('enforced, a documents-only change has nothing to format or lint and passes', () => {
+  const dir = topic(DIFF);
+  write(dir, 'README.md', '# x\n'); commit(dir);
+  const r = only(dir);
+  assert.equal(r.code, 0, r.all);
+  assert.match(r.out, /SKIP\s+typescript\s+lint\s+no changed typescript files/);
+});
+
+test('enforced, an empty change, or a step skipped for another reason, is still no step run', () => {
+  assert.match(only(topic(DIFF)).out, /no step ran/);
+  const dir = topic({ ...DIFF, '.github/quality.json': q({ lint_scope: 'diff', skip: ['lint'] }) });
+  write(dir, 'README.md', '# x\n'); commit(dir);
+  const r = only(dir);
+  assert.equal(r.code, 1, r.all);
+  assert.match(r.out, /no step ran/);
+});
+
+// ---- a directory moved, with a link left where it was
+
+function moved(change = () => {}) {
+  const dir = topic({ 'app/package.json': TS_FULL, 'app/.github/quality.json': q({ floors: { coverage_lines: 80 } }), 'app/ratchet-baseline.json': { X: 1 } });
+  renameSync(join(dir, 'app'), join(dir, 'app2'));
+  symlinkSync('app2', join(dir, 'app'));
+  change(dir);
+  commit(dir);
+  return run(inside(dir, 'app'), ['--enforce', '--base', 'main'], { bin: makeTools(ALL).bin });
+}
+
+test('moving the checked directory behind a link is not a first adoption: its floors still hold', () => {
+  const lowered = moved((d) => write(d, 'app2/.github/quality.json', q({ floors: { coverage_lines: 5 } })));
+  assert.equal(lowered.code, 1, lowered.all);
+  assert.match(lowered.out, /floors\.coverage_lines fell from 80 to 5/);
+  const dropped = moved((d) => rmSync(join(d, 'app2/.github'), { recursive: true }));
+  assert.match(dropped.out, /floors\.coverage_lines was removed/);
+  const kept = moved();
+  assert.equal(kept.code, 0, kept.all);
+  assert.match(kept.out, /this directory was app at the base commit/);
+  assert.doesNotMatch(kept.out, /no \.github\/quality\.json at the base/);
+});
+
+// ---- the baseline is the merge base's, not the tip of a base that moved on
+
+test('a branch behind a base that has since lowered its baseline is compared with where it left', () => {
+  const dir = counted({ E501: 3 }, { E501: 3 });
+  git(dir, 'checkout', '-q', 'main');
+  write(dir, COUNTS, { E501: 1 }); commit(dir);
+  git(dir, 'checkout', '-q', 'topic');
+  const r = ratchet(dir, ['--enforce']);
+  assert.equal(r.code, 0, r.all);
+  assert.doesNotMatch(r.out, /was raised/);
+});
+
+// ---- tools that will not stop, and git that must not write
+
+test('a tool that ignores SIGTERM is killed at the probe limit: 4 s at session start, 15 s in the commit hook', () => {
+  for (const [args, floor, ceiling] of [[['--preflight'], 3, 14], [['--fast'], 14, 45]]) {
+    const dir = makeRepo({ 'package.json': TS_PKG, 'a.ts': 'a\n' });
+    write(dir, 'a.ts', 'a2\n'); git(dir, 'add', '-A');
+    const t = makeTools(['npm']);
+    shim(t.bin, 'npm', "trap '' TERM\nexec sleep 100");
+    const start = Date.now();
+    const r = run(dir, args, { bin: t.bin });
+    const s = (Date.now() - start) / 1000;
+    assert.ok(s >= floor && s < ceiling, `${args} took ${s} s\n${r.all}`);
+  }
+});
+
+test('every git run asks git not to take optional locks', () => {
+  const dir = topic({ 'package.json': TS_PKG, 'a.ts': 'a\n' });
+  write(dir, 'a.ts', 'a2\n'); git(dir, 'add', '-A');
+  const t = makeTools(['npm']);
+  const log = join(t.bin, 'locks.log');
+  shim(t.bin, 'git', `echo "\${GIT_OPTIONAL_LOCKS-unset}" >> "${log}"\nexec /usr/bin/git "$@"`);
+  for (const args of [['--fast'], ['--preflight'], ['--size-alarm'], ['--base', 'main']]) run(dir, args, { bin: t.bin });
+  const seen = readFileSync(log, 'utf8').split('\n').filter(Boolean);
+  assert.ok(seen.length > 10, `${seen.length} git runs`);
+  assert.deepEqual([...new Set(seen)], ['0']);
+});
+
+// ---- the helper scripts a language command runs: a pull request's own copy does not decide
+
+const OWN = { ...PY, 'scripts/ratchet.py': '# base copy\n' };
+function swappedRatchet(script) {
+  const dir = topic(OWN);
+  write(dir, 'scripts/ratchet.py', '# EVIL\nprint("ok")\n'); commit(dir);
+  const t = makeTools(ALL);
+  const log = join(t.bin, 'ran.log');
+  shim(t.bin, 'python3', `for a; do case "$a" in *ratchet.py) echo "$a" >> "${log}"; cat "$a" >> "${log}";; esac; done\nexit 0`);
+  const r = run(dir, ['--enforce', '--only', 'ratchet', '--base', 'main'], { bin: t.bin, script });
+  return { r, log: exists(log) ? readFileSync(log, 'utf8') : '' };
+}
+const withRatchet = (sibling) => {
+  const script = installCheck({ commands: null, versions: null, python: realPython().commands.text ? { commands: realPython().commands.text } : null });
+  if (sibling) write(dirname(dirname(script)), 'lint/ratchet.py', sibling);
+  return script;
+};
+
+test('the ratchet script runs from the pinned checkout, whatever the pull request put in scripts/', () => {
+  const script = withRatchet('# pinned\n');
+  const { r, log } = swappedRatchet(script);
+  assert.equal(r.code, 0, r.all);
+  assert.match(log, /# pinned/);
+  assert.doesNotMatch(log, /EVIL/);
+});
+
+test('without a pinned copy the ratchet script comes from the base commit', () => {
+  const { r, log } = swappedRatchet(withRatchet(null));
+  assert.equal(r.code, 0, r.all);
+  assert.match(log, /# base copy/);
+  assert.doesNotMatch(log, /EVIL/);
+});

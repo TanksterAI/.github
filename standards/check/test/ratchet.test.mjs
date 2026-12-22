@@ -84,8 +84,8 @@ test('a first quality.json that loosens nothing is accepted, enforced or not', (
   }
 });
 
-test('a first quality.json cannot skip or soften a step, narrow the lint, or (enforced) turn strict_missing off', () => {
-  for (const [head, want] of [[q({ skip: [...check.STEPS] }), /ratchet: skip gained "test"/], [q({ advisory: ['test'] }), /ratchet: advisory gained "test"/], [q({ lint_scope: 'diff' }), /lint_scope went from "all"/]]) {
+test('a first quality.json cannot skip or soften a step, or (enforced) turn strict_missing off', () => {
+  for (const [head, want] of [[q({ skip: [...check.STEPS] }), /ratchet: skip gained "test"/], [q({ advisory: ['test'] }), /ratchet: advisory gained "test"/]]) {
     for (const args of [[], ['--enforce']]) {
       const t = makeTools(ALL);
       const r = run(adoption(head), ['--base', 'main', ...args], { bin: t.bin });
@@ -97,6 +97,18 @@ test('a first quality.json cannot skip or soften a step, narrow the lint, or (en
   const off = adoption(q({ strict_missing: false }));
   assert.equal(run(off, ['--base', 'main'], { bin: makeTools(ALL).bin }).code, 0, 'false is the default outside --enforce');
   assert.match(run(off, ['--base', 'main', '--enforce'], { bin: makeTools(ALL).bin }).out, /strict_missing was turned off/);
+});
+
+test('a first quality.json may choose lint_scope diff, which lints only what changed', () => {
+  const dir = makeRepo({ 'package.json': TS_FULL, 'old.ts': 'o', 'a.ts': 'a' });
+  git(dir, 'checkout', '-q', '-b', 'topic');
+  write(dir, '.github/quality.json', JSON.stringify(q({ lint_scope: 'diff' }))); write(dir, 'a.ts', 'a2'); commit(dir);
+  const t = makeTools(ALL);
+  const r = run(dir, ['--enforce', '--base', 'main'], { bin: t.bin });
+  assert.equal(r.code, 0, r.all);
+  const lint = t.calls().find((c) => c.includes('run --silent lint --'));
+  assert.match(lint, /a\.ts/);
+  assert.doesNotMatch(lint, /old\.ts/);
 });
 
 test('base taken from GITHUB_BASE_REF when --base is absent', () => {
