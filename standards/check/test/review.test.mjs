@@ -59,11 +59,12 @@ test('only a real non-1 exit of a ratchet is downgraded: a timeout or a signal s
 
 test('--only coverage,test delegates like --only test,coverage, and a softened coverage failure is kept', () => {
   const dir = makeRepo({ 'package.json': TS_PKG, '.github/quality.json': { version: 1, advisory: ['coverage'] } });
-  for (const only of ['coverage,test', 'test,coverage']) {
+  for (const only of ['coverage,test', 'test,coverage', 'coverage,coverage,test', 'test,coverage,test']) {
     const t = makeTools(['npm'], { failOn: { npm: ['test:coverage'] } });
     const r = run(dir, ['--only', only], { bin: t.bin });
     assert.equal(r.code, 1, `${only}\n${r.all}`);
     assert.match(r.out, /FAIL\s+typescript\s+coverage/);
+    assert.equal(r.out.match(/typescript\s+coverage/g).length, 1, `${only}\n${r.all}`);
   }
 });
 

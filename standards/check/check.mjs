@@ -2208,7 +2208,7 @@ function parseArgs(argv) {
           bad.push(
             `--only: unknown step ${unknown.map((x) => x.slice(0, 30)).join(", ") || "(empty)"} (steps: ${[...STEPS, "lint:typed"].join(", ")})`,
           );
-        else o.only = list;
+        else o.only = [...new Set(list)];
       }
     } else if (a === "--base" || a === "--summary-file") {
       if (!argv[i + 1]) bad.push(`${a} needs a value`);
