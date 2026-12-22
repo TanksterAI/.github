@@ -1,0 +1,12 @@
+{
+  "$schema": "https://raw.githubusercontent.com/TanksterAI/.github/main/standards/check/quality.schema.json",
+  "version": 1,
+  "floors": {
+    "coverage_lines": 80,
+    "mutation_score_min": 60
+  },
+  "advisory": ["mutation"],
+  "skip": [],
+  "strict_missing": true,
+  "lint_scope": "all"
+}

@@ -1,0 +1,84 @@
+name: quality
+description: >-
+  Runs the one-command check (standards/check/check.mjs) in CI: the same file
+  the local hooks run. The default lane does nothing at all, so adding this to
+  a caller changes nothing until the lane is turned on; the lane values and
+  what each does are described in standards/check/README.md and the lane step
+  below. Needs node on the runner and a checkout with full history, or the
+  ratchet cannot be verified. Makes no network call and reads no secret.
+  Call it from a pull_request workflow, never pull_request_target (it runs the
+  pull request's own code). Call it remotely, pinned to a ref: a local path
+  runs the script from the pull request's own checkout. A pull request also
+  controls its own caller workflow, so only a required-workflow ruleset makes
+  the check mandatory.
+
+inputs:
+  lane:
+    description: Which lane to run. Unknown values mean the default, which is the no-op.
+    default: off
+  mode:
+    description: >-
+      Which set of steps to run; see the script's --help. "fast" looks at staged
+      files, which a CI checkout has none of, so the enforce lane fails it.
+    default: all
+  mutation:
+    description: Also run the diff-scoped mutation step ("true" or "false").
+    default: "false"
+  base-ref:
+    description: Branch to judge against. Empty means the pull request's base branch.
+    default: ""
+  working-directory:
+    description: Directory of the repository to check.
+    default: .
+
+runs:
+  using: composite
+  steps:
+    - name: Resolve the lane
+      id: lane
+      shell: bash
+      env:
+        INPUT_LANE: ${{ inputs.lane }}
+      run: |
+        set -euo pipefail
+        # GitHub compares strings case-insensitively; anything unrecognised
+        # means off, so a typo can never switch enforcement on or fail a build.
+        lane="$(printf '%s' "${INPUT_LANE:-off}" | tr '[:upper:]' '[:lower:]')"
+        case "${lane}" in
+          advisory|enforce) ;;
+          off) ;;
+          *)
+            # Never echo the raw input into a workflow command: keep a short, safe slice.
+            safe="$(printf '%s' "${INPUT_LANE}" | tr -cd 'A-Za-z0-9._-' | cut -c1-20)"
+            echo "::warning title=quality::unknown lane '${safe}', treating it as off"; lane=off ;;
+        esac
+        echo "lane=${lane}" >> "${GITHUB_OUTPUT:-/dev/null}"
+        echo "lane=${lane}"
+        if [ "${lane}" = off ]; then echo "quality lane is off: nothing to run"; fi
+
+    - name: Run the check
+      if: ${{ steps.lane.outputs.lane == 'advisory' || steps.lane.outputs.lane == 'enforce' }}
+      shell: bash
+      working-directory: ${{ inputs.working-directory }}
+      env:
+        INPUT_LANE: ${{ steps.lane.outputs.lane }}
+        INPUT_MODE: ${{ inputs.mode }}
+        INPUT_MUTATION: ${{ inputs.mutation }}
+        INPUT_BASE_REF: ${{ inputs.base-ref }}
+        ACTION_PATH: ${{ github.action_path }}
+      run: |
+        set -euo pipefail
+        script="${ACTION_PATH}/../../../standards/check/check.mjs"
+        args=()
+        case "${INPUT_MODE:-all}" in
+          fast) args+=(--fast) ;;
+          full) args+=(--full) ;;
+          all) ;;
+          *) safe="$(printf '%s' "${INPUT_MODE}" | tr -cd 'A-Za-z0-9._-' | cut -c1-20)"; echo "::error title=quality::unknown mode '${safe}' (see the script's --help)"; exit 2 ;;
+        esac
+        [ "${INPUT_MUTATION:-false}" = "true" ] && args+=(--mutation)
+        [ -n "${INPUT_BASE_REF:-}" ] && args+=(--base "${INPUT_BASE_REF}")
+        [ "${INPUT_LANE}" = advisory ] && args+=(--advisory)
+        [ "${INPUT_LANE}" = enforce ] && args+=(--enforce)
+        [ -n "${GITHUB_STEP_SUMMARY:-}" ] && args+=(--summary-file "${GITHUB_STEP_SUMMARY}")
+        node "${script}" ${args[@]+"${args[@]}"}
