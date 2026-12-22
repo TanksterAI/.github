@@ -11,7 +11,6 @@
     {"path": ".github/quality.json", "source": "common/quality.json", "mode": "seed", "languages": "all"},
     {"path": "lefthook.yml", "source": "check/lefthook.yml", "root": "standards", "mode": "managed", "languages": "all", "equivalents": ["lefthook.yaml", ".lefthook.yml", ".lefthook.yaml", "lefthook.toml", ".lefthook.toml", "lefthook.json", ".lefthook.json"]},
     {"path": "standards/check/check.mjs", "source": "check/check.mjs", "root": "standards", "mode": "managed", "languages": "all"},
-    {"path": "standards/check/lockfile.mjs", "source": "check/lockfile.mjs", "root": "standards", "mode": "managed", "languages": "all"},
     {"path": "standards/check/quality.schema.json", "source": "check/quality.schema.json", "root": "standards", "mode": "managed", "languages": "all"},
     {"path": "standards/pr-policy/limits.json", "source": "pr-policy/limits.json", "root": "standards", "mode": "managed", "languages": "all"},
     {"path": "biome.shared.json", "source": "typescript/biome.shared.json", "root": "standards", "mode": "managed", "languages": ["node"]},

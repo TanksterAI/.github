@@ -10,11 +10,27 @@ holds: read them.
 
 ## Lockfiles
 
-A lockfile is written where the manifest is changed, never by CI. `lockfile.mjs update` (the commit hook) relocks and
-stages, without install scripts; `lockfile.mjs check` (the push hook, and a step of a repository's CI gate) fails when a
-lockfile and its manifests differ, and writes nothing. It covers npm, uv and Cargo; its header states the release-age
-wait. A repository needs `lefthook install` once in each clone. A version of one of our private packages is resolved
-from GitHub Packages, so changing it needs a clone that can read the registry; other dependency changes do not.
+The commit hook in `lefthook.yml` relocks a tracked lockfile and stages it when its manifest is staged; it refuses
+while another manifest has changes that are not staged, because the tool resolves what is on disk. It does not create
+a repository's first lockfile: commit that by hand. Install the hooks once in each clone: `npx lefthook install`
+(npm), `uv run lefthook install` (uv), `lefthook install` (pip in its virtual environment, and Rust).
+
+The hooks are local and can be skipped. The check is the CI gate, and each repository adds it: the quality action does
+not run it. It repeats the resolution and fails on a difference, with the npm version the hook names:
+
+```sh
+npx --yes npm@12.2.3 install --package-lock-only --ignore-scripts --no-audit --no-fund && git diff --exit-code -- package-lock.json
+uv lock --check
+cargo metadata --locked --format-version 1 >/dev/null
+```
+
+`npm ci` is not that check: it accepts a lockfile that still lists a removed dependency. The release-age wait is the
+tool's own setting, which the hook does not verify: `min-release-age=3` in `.npmrc` (with
+`min-release-age-exclude[]=@tanksterai/*` where our own packages are used), `exclude-newer = "3 days"` under
+`[tool.uv]`, `global-min-publish-age = "3 days"` under `[registry]` in `.cargo/config.toml`. The hook relocks the
+lockfile at the root; a repository with more of them adds a job with a `root:` for each.
+
+Repositories that still call `.github/workflows/lockfile.yml` keep that CI writer until they move.
 
 ## Language commands
 
