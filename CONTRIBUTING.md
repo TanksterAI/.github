@@ -15,6 +15,24 @@
 Branch off the default branch, open a PR back into it. Direct pushes to the
 default branch are reserved for automation.
 
+## Pull requests
+
+- Open pull requests ready for review. A draft is only for work in progress
+  that the owner explicitly asked for, and never for a PR under review: a
+  draft is not reviewed. Drafts used to stop an auto-merge workflow arming a
+  PR; the required review checks make that unnecessary.
+- The organisation's rulesets require the `Tankster Cerberus Review` check.
+  Many repositories also require `ci-gate`, and a repository may require more
+  (this one requires CodeRabbit and every review thread resolved, and does not
+  require `ci-gate`). Address each comment, reply on its thread with the
+  fix or the reason it doesn't apply, push, and repeat until the checks pass.
+- Never use `@coderabbitai approve` or `@coderabbitai resolve`. Both skip the
+  review: the first approves whether or not anything was fixed, the second
+  marks every comment resolved.
+- A draft left open for more than 24 hours gets one reminder comment from the
+  `draft-reminder` workflow. If it really is work in progress, label it `wip`
+  and the reminder skips it.
+
 ## Dependencies
 
 Renovate manages upgrades. Do not hand-edit a lockfile; if one needs
