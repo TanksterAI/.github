@@ -69,7 +69,7 @@ test('agent-hook.md documents the SessionStart and Stop hooks and writes no sett
 
 test('only the agreed paths exist under standards/check', () => {
   const names = readdirSync(HERE).sort();
-  assert.deepEqual(names, ['README.md', 'agent-hook.md', 'check.mjs', 'lefthook.yml', 'quality.example.json', 'quality.schema.json', 'test']);
+  assert.deepEqual(names, ['README.md', 'agent-hook.md', 'check.mjs', 'js-ratchet.ts', 'lefthook.yml', 'package.json', 'quality.example.json', 'quality.schema.json', 'test', 'tsconfig.json']);
 });
 
 // ---- the repository template's seed must pass this validator
