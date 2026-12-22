@@ -3,7 +3,8 @@ import assert from 'node:assert/strict';
 import { makeRepo, makeTools, run, git, write, TS_PKG } from './helpers.mjs';
 
 const ALL = ['npm', 'ruff', 'mypy', 'pytest', 'mutmut', 'cargo', 'python3', 'python'];
-const names = (t) => t.calls().filter((c) => c.startsWith('npm')).map((c) => c.split(' ')[3]);
+// The script npm ran, or "exec <command>" where a narrowed run calls Biome itself.
+const names = (t) => t.calls().filter((c) => c.startsWith('npm')).map((c) => (c.startsWith('npm exec') ? `exec ${c.split(' ')[6]}` : c.split(' ')[3]));
 const pkg = (extra = {}) => ({ ...TS_PKG, scripts: { ...TS_PKG.scripts, ...extra } });
 
 function changed(files) {
@@ -118,7 +119,7 @@ test('--fast runs lint:fast (untyped ESLint + Biome), never the typed rules, and
   const t = makeTools(ALL);
   const r = run(dir, ['--fast'], { bin: t.bin });
   assert.equal(r.code, 0, r.all);
-  assert.deepEqual(names(t), ['format:check', 'lint:fast']);
+  assert.deepEqual(names(t), ['exec format', 'lint:fast']);
   assert.match(r.out, /lint:typed.*--full and CI/);
 });
 
@@ -127,7 +128,7 @@ test('--fast falls back to the lint script when there is no lint:fast', () => {
   write(dir, 'src/a.ts', 'a2'); git(dir, 'add', 'src/a.ts');
   const t = makeTools(ALL);
   run(dir, ['--fast'], { bin: t.bin });
-  assert.deepEqual(names(t), ['format:check', 'lint']);
+  assert.deepEqual(names(t), ['exec format', 'exec lint']);
 });
 
 test('--full runs lint, then the typed rules (lint:typed), over the whole program', () => {
@@ -180,3 +181,33 @@ test('a lint:typed failure is never advisory unless lint is configured advisory'
   assert.equal(configured.code, 0, configured.all);
   assert.match(configured.out, /WARN\s+typescript\s+lint:typed/);
 });
+
+// ---- a narrowed run of a script that names the whole repository
+
+function staged(scripts) {
+  const dir = makeRepo({ 'package.json': pkg(scripts), 'src/a.ts': 'a' });
+  write(dir, 'src/a.ts', 'a2'); git(dir, 'add', 'src/a.ts');
+  const t = makeTools(ALL);
+  const r = run(dir, ['--fast'], { bin: t.bin });
+  return { r, calls: t.calls().filter((c) => c.startsWith('npm')) };
+}
+
+test('a Biome script that targets "." is run on the files instead, keeping its flags', () => {
+  const { r, calls } = staged({ 'format:check': 'biome check --linter-enabled=false .', 'lint:fast': 'biome lint --error-on-warnings ./' });
+  assert.deepEqual(calls, [
+    'npm exec --no --offline -- biome check --linter-enabled=false --no-errors-on-unmatched src/a.ts',
+    'npm exec --no --offline -- biome lint --error-on-warnings --no-errors-on-unmatched src/a.ts',
+  ], r.all);
+});
+
+for (const [why, scripts] of [
+  ['runs a second tool', { lint: 'eslint . && biome lint .' }],
+  ['has a pre script', { lint: 'biome lint .', prelint: 'echo generate' }],
+  ['is another tool', { lint: 'eslint .' }],
+]) {
+  test(`a script that targets "." and ${why} is run as written, and the row says it was not narrowed`, () => {
+    const { r, calls } = staged(scripts);
+    assert.ok(calls.includes('npm run --silent lint -- src/a.ts'), calls.join('\n'));
+    assert.match(r.out, /PASS\s+typescript\s+lint\s+the "lint" script targets "\.": the whole repository was checked/, r.all);
+  });
+}

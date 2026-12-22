@@ -34,7 +34,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, isAbsolute, join, relative, sep } from "node:path";
+import { basename, dirname, isAbsolute, join, relative, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 
 export const STEPS = [
@@ -329,6 +329,7 @@ const ENV_EXACT = new Set([
   "VIRTUAL_ENV",
   "CONDA_PREFIX",
   "AST_GREP_CONFIG",
+  "MUTANTS_SCOPE",
   "GOPATH",
   "GOFLAGS",
   "GOCACHE",
@@ -412,6 +413,27 @@ const HINT = {
   go: "install Go (https://go.dev/dl/)",
   "golangci-lint": "install golangci-lint at the version in standards/go/versions.toml",
 };
+const BIOME_COMMANDS = new Set(["check", "ci", "format", "lint"]);
+const UNMATCHED_OK = "--no-errors-on-unmatched";
+/** Whether a script names "." as something to check: adding file names to it then narrows nothing. */
+const targetsAll = (script) => /(?:^|\s)\.\/?(?=$|[\s;&|)])/.test(script);
+/**
+ * A script such as `biome lint .` keeps checking everything when file names are added to it, so a narrowed run calls
+ * Biome itself, with the script's own flags and the files in place of ".". Null when the script is anything else, or has
+ * a pre or post script, which a direct call would leave out.
+ */
+function narrowedBiome(scripts, name, files) {
+  if (typeof scripts[`pre${name}`] === "string" || typeof scripts[`post${name}`] === "string")
+    return null;
+  const [tool, sub, ...rest] = scripts[name].trim().split(/\s+/);
+  if (tool !== "biome" || !BIOME_COMMANDS.has(sub)) return null;
+  const flags = rest.filter((t) => t !== "." && t !== "./");
+  // Only flags that carry their own value: a separate word could be a second path to check.
+  if (flags.length === rest.length || !flags.every((t) => /^-[\w=.,:/@+-]*$/.test(t))) return null;
+  // A change may hold only files Biome is configured to leave alone, which is not a failure.
+  if (!flags.includes(UNMATCHED_OK)) flags.push(UNMATCHED_OK);
+  return ["npm", "exec", "--no", "--offline", "--", tool, sub, ...flags, ...safeNames(files)];
+}
 /** A file name that starts with "-" must never be read as an option by the tool it is handed to. */
 const safeNames = (files) => files.map((f) => (f.startsWith("-") ? `./${f}` : f));
 const missing = (tool, why) => ({
@@ -736,6 +758,7 @@ function trustedScript(
   }
   return null;
 }
+const shellQuote = (text) => `'${text.replaceAll("'", "'\\''")}'`;
 // The scripts commands.toml runs from the repository's scripts/, and the standards/ directory each comes from.
 const HELPERS = { "ratchet.py": "lint", "unsafe-allowlist.py": "rust" };
 /** A command with each of those scripts replaced by a trusted copy; `own` lists the ones there is none of. */
@@ -744,7 +767,7 @@ function withTrustedScripts(command, ctx) {
   const text = command.replace(/(?<![\w./-])scripts\/([\w-]+\.py)(?![\w.-])/g, (all, name) => {
     if (!Object.hasOwn(HELPERS, name)) return all;
     const found = trustedScript(ctx, HELPERS[name], name);
-    if (found) return `'${found.replaceAll("'", "'\\''")}'`;
+    if (found) return shellQuote(found);
     own.push(all);
     return all;
   });
@@ -788,14 +811,15 @@ function plan(lang, step, ctx) {
       return { status: "missing", detail: `no "${name}" script in package.json` };
     // The repository's own mutation script is diff-scoped; the base goes in through its --base option.
     if (step === "mutation") return { cmd: ["npm", "run", "--silent", name, "--", "--base", base] };
+    const narrow = scoped && files;
+    const direct = narrow ? narrowedBiome(scripts, name, files) : null;
+    if (direct) return { cmd: direct };
     return {
-      cmd: [
-        "npm",
-        "run",
-        "--silent",
-        name,
-        ...(scoped && files ? ["--", ...safeNames(files)] : []),
-      ],
+      cmd: ["npm", "run", "--silent", name, ...(narrow ? ["--", ...safeNames(files)] : [])],
+      note:
+        narrow && targetsAll(scripts[name])
+          ? `the "${name}" script targets ".": the whole repository was checked`
+          : undefined,
     };
   }
 
@@ -875,8 +899,9 @@ export function downgradeRatchet(row, strictMissing) {
 
 /**
  * Runs a step's command in a process group of its own, so a time limit ends everything it started, not only the process
- * that was launched (`uv run` cannot pass SIGKILL on). The group gets SIGTERM, then SIGKILL. Signals sent to this
- * process, Ctrl-C among them, are passed to the group. The outcome goes back on file descriptor 3.
+ * that was launched (`uv run` cannot pass SIGKILL on). The group gets SIGTERM, then SIGKILL; so does anything a command
+ * leaves running in it when it ends, before the next step starts. Signals sent to this process's group, Ctrl-C among
+ * them, are passed to the step's. The outcome goes back on file descriptor 3.
  */
 const SUPERVISOR = `
 const { spawn } = require("node:child_process");
@@ -900,21 +925,32 @@ const done = (outcome) => {
 for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"]) process.on(signal, () => send(signal));
 let timedOut = false;
 let ended = null;
-setTimeout(() => {
-  timedOut = true;
+const endGroup = () => {
+  const finish = () => done(timedOut ? { timedOut } : ended);
   send("SIGTERM");
   setInterval(() => {
-    if (ended && !(own && send(0))) done({ timedOut });
+    if (ended && !(own && send(0))) finish();
   }, 50);
   setTimeout(() => {
     send("SIGKILL");
-    done({ timedOut });
+    // A moment for the kill to land; a zombie nobody reaps still answers, so this is bounded.
+    setTimeout(finish, 1000);
   }, Number(grace));
+};
+const deadline = setTimeout(() => {
+  timedOut = true;
+  endGroup();
 }, Number(limit));
 child.on("error", (e) => done({ error: { code: e.code, message: e.message } }));
 child.on("exit", (status, signal) => {
   ended = { status, signal };
-  if (!timedOut) done(ended);
+  if (timedOut) return;
+  clearTimeout(deadline);
+  if (!(own && send(0))) done(ended);
+  else {
+    writeSync(2, "check: the step left processes running: ending them\\n");
+    endGroup();
+  }
 });
 `;
 
@@ -984,9 +1020,10 @@ function absentCommand(text, cwd, env) {
 /**
  * Holds the per-rule count baseline to the base commit's: the ratchet command compares the code with the file in the
  * working tree, so a pull request that raises a number or deletes the file would set its own bar.
- * { fail } the bar was loosened, { unknown } it cannot be compared, { note }, or {}.
+ * { fail } the bar was loosened, { unknown } it cannot be compared, { note }, { behind } the tip of the base has since
+ * lowered it, or {}; with each, { file, text }: its name and the contents that were judged (null when there is none).
  */
-function baselineCheck(cwd, ref, command, from = null) {
+function baselineCheck(cwd, ref, command, from = null, tip = null) {
   const file = (/--baseline ([\w./-]+)/.exec(command || "") || [])[1] || "ratchet-baseline.json";
   const parse = (text) => {
     try {
@@ -1002,32 +1039,62 @@ function baselineCheck(cwd, ref, command, from = null) {
     }
   };
   const there = existsSync(join(cwd, file));
+  let text = null;
+  try {
+    text = readFileSync(join(cwd, file), "utf8");
+  } catch {
+    /* absent, or reported below */
+  }
+  const judged = (verdict) => ({ ...verdict, file, text });
   const at = from === null ? [cwd, file] : [repoTop(cwd), join(from, file)];
   const was = ref ? baseFile(at[0], ref, at[1]) : { error: true };
-  if (was.error) return { unknown: `${file} could not be read at the base commit` };
+  if (was.error) return judged({ unknown: `${file} could not be read at the base commit` });
   if (was.absent)
-    return there
-      ? { note: `${file} is not at the base commit: this change sets its numbers, review them` }
-      : {};
-  if (!there) return { fail: `${file} was deleted (the base commit has it)` };
+    return judged(
+      there
+        ? { note: `${file} is not at the base commit: this change sets its numbers, review them` }
+        : {},
+    );
+  if (!there) return judged({ fail: `${file} was deleted (the base commit has it)` });
   const base = parse(was.text);
-  if (!base) return { unknown: `${file} at the base commit is not an object of rule to count` };
-  let head = null;
-  try {
-    head = parse(readFileSync(join(cwd, file), "utf8"));
-  } catch {
-    /* reported below */
-  }
-  if (!head) return { fail: `${file} is not an object of rule to count` };
-  const rises = Object.keys(head).filter((k) => head[k] > (Object.hasOwn(base, k) ? base[k] : 0));
-  return rises.length
-    ? {
-        fail: `${file} was raised: ${rises
-          .slice(0, 5)
-          .map((k) => `${k.slice(0, 60)} ${Object.hasOwn(base, k) ? base[k] : 0} -> ${head[k]}`)
-          .join(", ")}`,
-      }
-    : {};
+  if (!base)
+    return judged({ unknown: `${file} at the base commit is not an object of rule to count` });
+  const head = text === null ? null : parse(text);
+  if (!head) return judged({ fail: `${file} is not an object of rule to count` });
+  const count = (counts, k) => (Object.hasOwn(counts, k) ? counts[k] : 0);
+  const above = (limit) => Object.keys(head).filter((k) => head[k] > count(limit, k));
+  const list = (rules, pair) =>
+    rules
+      .slice(0, 5)
+      .map((k) => `${k.slice(0, 60)} ${pair(k)}`)
+      .join(", ");
+  const rises = above(base);
+  if (rises.length)
+    return judged({
+      fail: `${file} was raised: ${list(rises, (k) => `${count(base, k)} -> ${head[k]}`)}`,
+    });
+  const now = tip ? baseFile(at[0], tip, at[1]) : null;
+  const latest = now?.text === undefined ? null : parse(now.text);
+  const lowered = latest ? above(latest) : [];
+  return judged(
+    lowered.length
+      ? {
+          behind: `${tip} has since lowered ${file} (${list(lowered, (k) => `${head[k]} -> ${count(latest, k)}`)}): this run compared with where the branch left it, so merge ${tip} in`,
+        }
+      : {},
+  );
+}
+
+/** A ratchet command reads the baseline long after it was judged, with the tools run in between: hand it a copy. */
+function holdBaseline(commands, { file, text }, cleanups) {
+  const dir = mkdtempSync(join(tmpdir(), "check-baseline-"));
+  cleanups.push(dir);
+  const held = join(dir, basename(file));
+  if (text !== null) writeFileSync(held, text);
+  return commands.map((c) => ({
+    ...c,
+    text: c.text.replaceAll(`--baseline ${file}`, `--baseline ${shellQuote(held)}`),
+  }));
 }
 
 // ---------------------------------------------------------------------- limits
@@ -2125,6 +2192,17 @@ function preflightReport(cwd, baseArg, env) {
   const okTools = [],
     optional = [];
   let pkg = {};
+  // A probe that ran out of time says nothing about whether the tool is there.
+  const ask = (find) => {
+    silent = [];
+    return find();
+  };
+  const lacks = (what, tool) =>
+    out.push(
+      silent.length
+        ? `UNKNOWN ${what}: no answer within ${probeLimit / 1000} s`
+        : `MISSING ${what}: ${HINT[tool]}`,
+    );
   for (const lang of langs) {
     const ok = [];
     if (lang === "typescript") {
@@ -2133,7 +2211,7 @@ function preflightReport(cwd, baseArg, env) {
       } catch {
         /* reported as missing scripts */
       }
-      if (probe(cwd, [process.platform === "win32" ? "npm.cmd" : "npm"])) {
+      if (ask(() => probe(cwd, [process.platform === "win32" ? "npm.cmd" : "npm"]))) {
         ok.push("npm");
         const has = (n) => typeof pkg.scripts?.[n] === "string";
         const absent = [
@@ -2148,31 +2226,32 @@ function preflightReport(cwd, baseArg, env) {
         if (absent.length)
           out.push(`MISSING typescript package.json scripts: ${absent.join(", ")}`);
         if (!has("test:mutation:diff")) optional.push('typescript script "test:mutation:diff"');
-      } else out.push(`MISSING typescript npm: ${HINT.npm}`);
+      } else lacks("typescript npm", "npm");
     } else if (lang === "python") {
       for (const t of ["ruff", "mypy", "pytest"]) {
-        if (pyTool(cwd, t)) ok.push(t);
-        else out.push(`MISSING python ${t}: ${HINT[t]}`);
+        if (ask(() => pyTool(cwd, t))) ok.push(t);
+        else lacks(`python ${t}`, t);
       }
       if (!pyTool(cwd, "mutmut")) optional.push(`python mutmut (${HINT.mutmut})`);
       const P = loadLang(dirname(fileURLToPath(import.meta.url)), "python");
       if (P.error && !P.error.startsWith("not found"))
         out.push(`MISSING python ${P.file} ${P.error}`);
     } else if (lang === "go") {
-      if (probe(cwd, ["go"])) ok.push("go");
-      else out.push(`MISSING go go: ${HINT.go}`);
-      if (probe(cwd, ["golangci-lint"])) ok.push("golangci-lint");
-      else out.push(`MISSING go golangci-lint: ${HINT["golangci-lint"]}`);
+      // go has no --version flag.
+      if (ask(() => probe(cwd, ["go"], ["version"]))) ok.push("go");
+      else lacks("go go", "go");
+      if (ask(() => probe(cwd, ["golangci-lint"]))) ok.push("golangci-lint");
+      else lacks("go golangci-lint", "golangci-lint");
       const G = loadLang(dirname(fileURLToPath(import.meta.url)), "go");
       if (G.error) out.push(`MISSING go ${G.file} ${G.error}`);
-    } else if (!probe(cwd, ["cargo"])) out.push(`MISSING rust cargo: ${HINT.cargo}`);
+    } else if (!ask(() => probe(cwd, ["cargo"]))) lacks("rust cargo", "cargo");
     else {
       ok.push("cargo");
       const R = loadLang(dirname(fileURLToPath(import.meta.url)), "rust");
       if (R.error) out.push(`MISSING rust standards/rust/commands.toml ${R.error}`);
       for (const t of ["fmt", "clippy", "nextest", "deny"]) {
-        if (probe(cwd, ["cargo", t])) ok.push(t);
-        else out.push(`MISSING rust cargo ${t}: ${HINT[`cargo ${t}`]}`);
+        if (ask(() => probe(cwd, ["cargo", t]))) ok.push(t);
+        else lacks(`rust cargo ${t}`, `cargo ${t}`);
       }
       if (!probe(cwd, ["cargo", "mutants"]))
         optional.push(`rust cargo mutants (${HINT["cargo mutants"]})`);
@@ -2504,7 +2583,7 @@ function mainRun(argv, cwd, env, cleanups) {
       }
       let baseline = {};
       if (step === "ratchet") {
-        baseline = baselineCheck(cwd, mb || base, ctx.toml?.commands?.ratchet, was);
+        baseline = baselineCheck(cwd, mb || base, ctx.toml?.commands?.ratchet, was, base);
         if (baseline.fail) {
           row.status = "fail";
           row.detail = baseline.fail;
@@ -2527,6 +2606,7 @@ function mainRun(argv, cwd, env, cleanups) {
         continue;
       }
       let r;
+      if (p.ratchet && p.shell) p.shell = holdBaseline(p.shell, baseline, cleanups);
       if (p.shell) {
         // sh -c runs only the repo-owned command strings from standards/<language>/commands.toml next to this file (see tomlPlan).
         const shellEnv = { ...env2, ...p.env };
@@ -2556,7 +2636,9 @@ function mainRun(argv, cwd, env, cleanups) {
         row.status = cfg.strict_missing ? "missing" : "warn";
         row.detail = baseline.unknown;
       }
-      if (baseline.note) row.detail = `${row.detail ? `${row.detail}; ` : ""}${baseline.note}`;
+      if (baseline.behind && row.status === "pass") row.status = "warn";
+      for (const extra of [baseline.note, baseline.behind])
+        if (extra) row.detail = `${row.detail ? `${row.detail}; ` : ""}${extra}`;
       if (p.note) row.detail = `${row.detail ? `${row.detail}; ` : ""}${p.note}`;
       // When coverage ran the suite for the test step, its failure is a failure of the tests: it is advisory only if `test` is.
       const counted = step === "coverage" && delegated.has(lang) ? "test" : stepKey(step);

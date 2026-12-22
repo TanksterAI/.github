@@ -37,8 +37,13 @@ repository's own, so a pull request can change what they check: review them.
 ## Interrupting and killing a run
 
 Each step runs in a process group of its own, so that its time limit ends
-everything it started. The check passes SIGINT (Ctrl-C), SIGTERM and SIGHUP on
-to that group. SIGKILL cannot be caught: killing the check's process group with
+everything it started. What a command leaves running in that group when it ends
+is ended too, before the next step: a daemon meant to outlive its step has to
+start a group of its own. SIGINT (Ctrl-C), SIGTERM and SIGHUP are passed on to
+the step when they reach the check through its process group, as Ctrl-C at a
+terminal does. Send them to the check's process group, not only to its process
+id: that stops the check and leaves the step running until its time limit.
+SIGKILL cannot be caught: killing the check's process group with
 it (`kill -9`, or a runner that escalates to it) can leave the running step
 orphaned, with no time limit left on it. Stop a run with one of the other
 signals. If it was killed, find the step's processes and end them by their ids.
@@ -51,6 +56,21 @@ number, never raise one, add a rule or delete the file. Its first version is
 created once, with `--init`, in a reviewed commit, and the row says so. When
 nothing could be compared (no baseline, unusable input) the row is a warning,
 and a failure where `strict_missing` is on.
+
+The command is handed a copy of the file as it was checked, so a change made to
+it while the tools run does not move the bar. The copy compared with is the one
+where the branch left the base. A branch behind a base that has since lowered a
+count is warned, not failed: run the enforce lane on the pull request's merge
+commit (what `actions/checkout` gives a `pull_request` workflow by default),
+where that is the base's latest.
+
+## Narrowed runs
+
+`--fast` and `lint_scope` `diff` format and lint the selected files. For
+TypeScript, a script of the form `biome <command> [--flags] .` is run as that
+Biome command on those files. Any other script is run as written with the file
+names added, and when it names `.` the row says the whole repository was
+checked. Go and Rust stay repository-wide.
 
 A tool that itself fails (a crash, a bad config, a time limit, a signal) is a
 failure, not that warning: nothing about the code was checked, and the baseline

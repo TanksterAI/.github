@@ -2153,7 +2153,9 @@ class CommandsContract(unittest.TestCase):
     ) -> subprocess.CompletedProcess[str]:
         run_word = "uv run --frozen" if runner == "uv" else "python -m"
         bin_word = "uv run --frozen" if runner == "uv" else ""
+        script_word = "uv run --frozen python" if runner == "uv" else "python"
         cmd = self.commands()[name].replace("{run}", run_word).replace("{bin}", bin_word)
+        cmd = cmd.replace("{script}", script_word)
         env = dict(extra_env or {})
         if runner == "pip":
             env["PATH"] = f"{FIX.root / '.venv' / 'bin'}{os.pathsep}{os.environ['PATH']}"

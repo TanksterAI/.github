@@ -196,3 +196,7 @@ test('no versions.toml: the toolchain is left to the environment and the run say
   assert.equal(r.code, 0, r.all);
   assert.match(r.out, /versions\.toml.*toolchain/i);
 });
+
+test('MUTANTS_SCOPE, which the command file tells a repository to set, reaches the mutation command', () => {
+  assert.equal(check.childEnv({ MUTANTS_SCOPE: '-p mycrate' }).MUTANTS_SCOPE, '-p mycrate');
+});

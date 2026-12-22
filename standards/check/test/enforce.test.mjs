@@ -37,13 +37,15 @@ test('from a subdirectory changed and staged files are named from there, and onl
   const files = { 'app/package.json': TS_PKG, 'app/a.ts': 'a', 'other.ts': 'o', 'app/.github/quality.json': q({ lint_scope: 'diff' }) };
   const dir = topic(files);
   write(dir, 'app/a.ts', 'a2'); write(dir, 'other.ts', 'o2'); git(dir, 'add', '-A');
-  const lint = (args) => { const t = makeTools(ALL); run(inside(dir, 'app'), args, { bin: t.bin }); return t.calls().find((c) => c.includes('run --silent lint')); };
-  assert.match(lint(['--fast']), /-- a\.ts$/);
+  const lint = (args) => { const t = makeTools(ALL); run(inside(dir, 'app'), args, { bin: t.bin }); return t.calls().find((c) => c.includes('biome lint')); };
+  assert.match(lint(['--fast']), / --no-errors-on-unmatched a\.ts$/);
   git(dir, 'commit', '-qm', 'c');
-  assert.match(lint(['--base', 'main']), /-- a\.ts$/);
+  assert.match(lint(['--base', 'main']), / --no-errors-on-unmatched a\.ts$/);
 });
 
 // ---- the index a commit hook is given
+
+const NARROW = 'npm exec --no --offline -- biome lint --no-errors-on-unmatched';
 
 function hookRepo() {
   const dir = makeRepo({ 'package.json': TS_PKG, 'a.ts': 'a\n', 'b.ts': 'b\n' });
@@ -51,27 +53,27 @@ function hookRepo() {
   write(dir, '.git/hooks/pre-commit', `#!/bin/sh\nPATH="${t.bin}:$PATH" exec "${process.execPath}" "${CHECK}" --fast\n`);
   chmodSync(join(dir, '.git/hooks/pre-commit'), 0o755);
   write(dir, 'a.ts', 'a2\n'); write(dir, 'b.ts', 'b2\n');
-  return { dir, linted: () => t.calls().filter((c) => c.includes('run --silent lint')) };
+  return { dir, linted: () => t.calls().filter((c) => c.includes('biome lint')) };
 }
 
 test('a real pre-commit hook checks what `git commit -a` commits', () => {
   const { dir, linted } = hookRepo();
   git(dir, 'commit', '-am', 'all');
-  assert.deepEqual(linted(), ['npm run --silent lint -- a.ts b.ts']);
+  assert.deepEqual(linted(), [`${NARROW} a.ts b.ts`]);
 });
 
 test('a real pre-commit hook checks what `git commit <file>` commits, and only that', () => {
   const { dir, linted } = hookRepo();
   git(dir, 'add', 'b.ts');
   git(dir, 'commit', '-m', 'one', 'a.ts');
-  assert.deepEqual(linted(), ['npm run --silent lint -- a.ts']);
+  assert.deepEqual(linted(), [`${NARROW} a.ts`]);
 });
 
 test('a real pre-commit hook checks the staged files of a plain commit', () => {
   const { dir, linted } = hookRepo();
   git(dir, 'add', 'b.ts');
   git(dir, 'commit', '-m', 'staged');
-  assert.deepEqual(linted(), ['npm run --silent lint -- b.ts']);
+  assert.deepEqual(linted(), [`${NARROW} b.ts`]);
 });
 
 test('staged files that git cannot list: everything is checked, not nothing', () => {
@@ -244,7 +246,8 @@ function counted(base, head, quality = null) {
 const python = () => installCheck({ python: { commands: realPython().commands.text, versions: realPython().versions.text } });
 const ratchet = (dir, args = [], python3 = 'exit 0') => {
   const t = makeTools(ALL);
-  shim(t.bin, 'python3', python3);
+  // A pip repository runs its scripts with `python`.
+  for (const name of ['python', 'python3']) shim(t.bin, name, python3);
   return run(dir, ['--only', 'ratchet', '--base', 'main', ...args], { bin: t.bin, script: python() });
 };
 
@@ -266,13 +269,16 @@ test('a pull request may lower the baseline, never raise it, add a rule to it, s
   assert.equal(ratchet(counted(base, null, q({ advisory: ['ratchet'] }))).code, 0, 'advisory on the base stays advisory');
 });
 
+// Only the helper answers "nothing compared"; its interpreter starts.
+const NOTHING = 'case "$*" in *ratchet.py*) exit 2;; esac';
+
 test('a first baseline is accepted and pointed out; none at all is a WARN, and a failure when enforced', () => {
   const first = ratchet(counted(null, { E501: 3 }), ['--enforce']);
   assert.equal(first.code, 0, first.all);
   assert.match(first.out, /PASS\s+python\s+ratchet\s+ratchet-baseline\.json is not at the base commit/);
   const none = counted(null, null);
-  assert.match(ratchet(none, [], 'exit 2').out, /WARN\s+python\s+ratchet/);
-  assert.equal(ratchet(none, [], 'exit 2').code, 0);
+  assert.match(ratchet(none, [], NOTHING).out, /WARN\s+python\s+ratchet/);
+  assert.equal(ratchet(none, [], NOTHING).code, 0);
   assert.equal(ratchet(none, ['--enforce'], 'case "$*" in *ratchet.py*) exit 2;; esac').code, 1);
 });
 
@@ -478,7 +484,8 @@ function swappedRatchet(script) {
   write(dir, 'scripts/ratchet.py', '# EVIL\nprint("ok")\n'); commit(dir);
   const t = makeTools(ALL);
   const log = join(t.bin, 'ran.log');
-  shim(t.bin, 'python3', `for a; do case "$a" in *ratchet.py) echo "$a" >> "${log}"; cat "$a" >> "${log}";; esac; done\nexit 0`);
+  // A pip repository runs the helper with `python`.
+  for (const name of ['python', 'python3']) shim(t.bin, name, `for a; do case "$a" in *ratchet.py) echo "$a" >> "${log}"; cat "$a" >> "${log}";; esac; done\nexit 0`);
   const r = run(dir, ['--enforce', '--only', 'ratchet', '--base', 'main'], { bin: t.bin, script });
   return { r, log: exists(log) ? readFileSync(log, 'utf8') : '' };
 }
@@ -501,4 +508,55 @@ test('without a pinned copy the ratchet script comes from the base commit', () =
   assert.equal(r.code, 0, r.all);
   assert.match(log, /# base copy/);
   assert.doesNotMatch(log, /EVIL/);
+});
+
+// ---- the count is judged against the baseline that was validated
+
+/** A uv repository whose real ratchet helper runs; `ruff` runs `during`, then reports two E501 findings. */
+function counting(during, helper = null) {
+  const dir = counted({ E501: 1 }, { E501: 1 });
+  write(dir, 'uv.lock', ''); commit(dir);
+  const script = python();
+  write(dirname(dirname(script)), 'lint/ratchet.py', readFileSync(join(import.meta.dirname, '../../lint/ratchet.py'), 'utf8'));
+  const t = makeTools(['uv', 'python', 'python3']);
+  const real = spawnSync('sh', ['-c', 'command -v python3'], { encoding: 'utf8' }).stdout.trim();
+  const python_ = helper ?? `"run --frozen python "*) shift 3; exec "${real}" "$@";;`;
+  shim(t.bin, 'uv', `case "$*" in *"ruff check"*) ${during}; echo '[{"code":"E501"},{"code":"E501"}]';; ${python_} esac\nexit 0`);
+  shim(t.bin, 'python', 'exit 127');
+  shim(t.bin, 'python3', 'exit 127');
+  return run(dir, ['--only', 'ratchet', '--base', 'main', '--enforce'], { bin: t.bin, script });
+}
+
+test('the ratchet helper runs under the repository\'s own Python, not whatever python3 is', () => {
+  const r = counting(':');
+  assert.equal(r.code, 1, r.all);
+  assert.match(r.all, /RISE E501: 1 -> 2/);
+});
+
+test('a baseline rewritten while the linter runs does not move the bar', () => {
+  const r = counting(`echo '{"E501": 99}' > ratchet-baseline.json`);
+  assert.equal(r.code, 1, r.all);
+  assert.match(r.all, /RISE E501: 1 -> 2/);
+});
+
+test('a branch behind a base that has since lowered a count passes, and is told so', () => {
+  const dir = counted({ E501: 3 }, { E501: 3 });
+  git(dir, 'checkout', '-q', 'main');
+  write(dir, COUNTS, { E501: 1 }); commit(dir);
+  git(dir, 'checkout', '-q', 'topic');
+  const r = ratchet(dir, ['--enforce']);
+  assert.equal(r.code, 0, r.all);
+  assert.match(r.out, /WARN\s+python\s+ratchet\s+main has since lowered ratchet-baseline\.json \(E501 3 -> 1\)/);
+});
+
+test('a branch level with its base is told nothing of the sort', () => {
+  const r = ratchet(counted({ E501: 3 }, { E501: 3 }), ['--enforce']);
+  assert.match(r.out, /PASS\s+python\s+ratchet/);
+  assert.doesNotMatch(r.out, /since lowered/);
+});
+
+test('a uv that cannot start the helper is a failure, though it exits with the code for "nothing compared"', () => {
+  const r = counting(':', '"run --frozen python "*) echo "error: failed to sync" >&2; exit 2;;');
+  assert.equal(r.code, 1, r.all);
+  assert.match(r.out, /FAIL\s+python\s+ratchet\s+ratchet: exit 1/);
 });

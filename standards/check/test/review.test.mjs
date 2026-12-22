@@ -112,10 +112,10 @@ test('Ctrl-C (SIGINT) is passed to the step, which runs in a process group of it
 
 test('a ratchet tool that itself fails is a failure, even with the exit code that means "nothing compared"', () => {
   for (const [name, real] of [['ruff', realPython()], ['golangci-lint', realGo()]]) {
-    const command = parseTomlStrings(real.commands.text).commands.ratchet.replaceAll('{run} ', '');
+    const command = parseTomlStrings(real.commands.text).commands.ratchet.replaceAll('{run} ', '').replaceAll('{script}', 'python3');
     const exit = (tool, python) => {
       const { bin } = makeTools([]);
-      for (const [n, body] of [[name, `exit ${tool}`], ['python3', `exit ${python}`]]) chmodSync(write(bin, n, `#!/bin/sh\n${body}\n`), 0o755);
+      for (const [n, body] of [[name, `exit ${tool}`], ['python3', `case "$*" in *ratchet.py*) exit ${python};; esac`]]) chmodSync(write(bin, n, `#!/bin/sh\n${body}\n`), 0o755);
       return spawnSync('sh', ['-c', command], { cwd: bin, env: { PATH: `${bin}:/usr/bin:/bin`, TMPDIR: bin } }).status;
     };
     assert.equal(exit(2, 0), 1, `${name}: its own exit 2 is a failure`);

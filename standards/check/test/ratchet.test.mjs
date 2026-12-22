@@ -106,7 +106,7 @@ test('a first quality.json may choose lint_scope diff, which lints only what cha
   const t = makeTools(ALL);
   const r = run(dir, ['--enforce', '--base', 'main'], { bin: t.bin });
   assert.equal(r.code, 0, r.all);
-  const lint = t.calls().find((c) => c.includes('run --silent lint --'));
+  const lint = t.calls().find((c) => c.includes('biome lint'));
   assert.match(lint, /a\.ts/);
   assert.doesNotMatch(lint, /old\.ts/);
 });

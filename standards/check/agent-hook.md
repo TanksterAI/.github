@@ -26,8 +26,13 @@ org limits file `standards/pr-policy/limits.json` (the limit and the exclude
 groups live there, not here), then the repository's `.github/pr-policy.json`
 override, read from the base commit so a pull request cannot loosen it. If a
 file is unreadable the line says so and the built-in default applies. Neither
-flag prints the environment, reads a secret or touches the network, and neither
-can block anything: a hook that cannot fail cannot wedge a session. Both catch
+flag prints the environment or reads a secret, and `check.mjs` makes no network
+call of its own. `--preflight` does start each language's tools to ask for a
+version, and their managers may go online: in a uv repository
+`uv run --frozen` synchronises the environment first, so it can download
+packages, and rustup and Go can download a toolchain. A probe that gives no
+answer in time is reported as `UNKNOWN`, not as missing. Neither flag can block
+anything: a hook that cannot fail cannot wedge a session. Both catch
 every error and exit 0, and each tool probe has a short timeout.
 
 ## SessionStart: look before working

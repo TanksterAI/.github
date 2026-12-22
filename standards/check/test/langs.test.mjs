@@ -74,11 +74,11 @@ test('no ast-grep config in the repository: MISSING, not a crash', () => {
 test('ratchet: exit 1 (a count rose) fails the run; any other failure (no baseline) is a loud warning that does not', () => {
   const dir = makeRepo(PY);
   const t = makeTools(PYTOOLS); astGrep(t);
-  shim(t.bin, 'python3', 'exit 1');
+  shim(t.bin, 'python', 'case "$*" in *ratchet.py*) exit 1;; esac');
   const rose = run(dir, ['--full'], { bin: t.bin, script: installAll() });
   assert.equal(rose.code, 1, rose.all);
   assert.match(rose.out, /FAIL\s+python\s+ratchet\s+ratchet: exit 1/);
-  shim(t.bin, 'python3', 'exit 2');
+  shim(t.bin, 'python', 'case "$*" in *ratchet.py*) exit 2;; esac');
   const nobase = run(dir, ['--full'], { bin: t.bin, script: installAll() });
   assert.equal(nobase.code, 0, nobase.all);
   assert.match(nobase.out, /WARN\s+python\s+ratchet.*baseline is created once with --init in a reviewed commit/);

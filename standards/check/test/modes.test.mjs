@@ -5,7 +5,8 @@ import { writeFileSync, chmodSync, readFileSync } from 'node:fs';
 import { makeRepo, makeTools, run, git, write, installCheck, TS_PKG } from './helpers.mjs';
 
 const ALL = ['npm', 'ruff', 'mypy', 'pytest', 'mutmut', 'cargo', 'python3', 'python'];
-const names = (t) => t.calls().filter((c) => c.startsWith('npm')).map((c) => c.split(' ')[3]);
+// The script npm ran, or "exec <command>" where a narrowed run calls Biome itself.
+const names = (t) => t.calls().filter((c) => c.startsWith('npm')).map((c) => (c.startsWith('npm exec') ? `exec ${c.split(' ')[6]}` : c.split(' ')[3]));
 
 test('--fast: only format and lint, scoped to staged files', () => {
   const dir = makeRepo({ 'package.json': TS_PKG, 'src/a.ts': 'a', 'src/b.ts': 'b' });
@@ -14,9 +15,9 @@ test('--fast: only format and lint, scoped to staged files', () => {
   const t = makeTools(ALL);
   const r = run(dir, ['--fast'], { bin: t.bin });
   assert.equal(r.code, 0, r.all);
-  assert.deepEqual(names(t), ['format:check', 'lint']);
-  const lint = t.calls().find((c) => c.includes('run --silent lint'));
-  assert.match(lint, /-- src\/a\.ts$/);
+  assert.deepEqual(names(t), ['exec format', 'exec lint']);
+  const lint = t.calls().find((c) => c.includes('biome lint'));
+  assert.match(lint, / --no-errors-on-unmatched src\/a\.ts$/);
   assert.doesNotMatch(lint, /b\.ts/);
 });
 
@@ -120,8 +121,8 @@ test('lint_scope "diff" lints only files changed against the base', () => {
   const t = makeTools(ALL);
   const r = run(dir, ['--base', 'main'], { bin: t.bin });
   assert.equal(r.code, 0, r.all);
-  const lint = t.calls().find((c) => c.includes('run --silent lint'));
-  assert.match(lint, /-- src\/a\.ts$/);
+  const lint = t.calls().find((c) => c.includes('biome lint'));
+  assert.match(lint, / --no-errors-on-unmatched src\/a\.ts$/);
 });
 
 // ---- file names are never read as options
@@ -142,7 +143,7 @@ test('the same for the npm scripts: after -- and ./-prefixed', () => {
   write(dir, '--fix.ts', 'x'); git(dir, 'add', '--', '--fix.ts');
   const t = makeTools(ALL);
   run(dir, ['--fast'], { bin: t.bin });
-  assert.match(t.calls().find((c) => c.includes('run --silent lint')), /-- \.\/--fix\.ts$/);
+  assert.match(t.calls().find((c) => c.includes('biome lint')), / --no-errors-on-unmatched \.\/--fix\.ts$/);
 });
 
 // ---- floors nothing enforces are said, not passed over
