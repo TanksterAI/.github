@@ -1,0 +1,104 @@
+# The gate every pull request to this repository passes, whatever it touches.
+# No path filter: a JavaScript file can be added anywhere.
+#
+# The JavaScript ratchet (standards/check/js-ratchet.ts) is run from the base
+# commit's copy, so a pull request cannot weaken the script that judges it.
+# The workflow itself is still the pull request's own: only a rule held outside
+# the repository can stop a change to this file.
+name: ci-gate
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, edited]
+
+concurrency:
+  group: ci-gate-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  js-ratchet:
+    name: No new JavaScript
+    runs-on: ${{ vars.CI_RUNNER || 'ubuntu-latest' }}
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # The pull request's merge commit and both its parents.
+          fetch-depth: 2
+          persist-credentials: false
+
+      # Pinned by commit, not taken from the pull request's tree: nothing the
+      # change carries runs in this job.
+      - name: Resolve the latest stable Node
+        id: node
+        uses: TanksterAI/.github/.github/actions/node-stable@1753da53be6f4ba937fc95090e8239ed60723108
+
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: ${{ steps.node.outputs.version }}
+          package-manager-cache: false
+
+      - name: Judge the change with the base's copy of the check
+        run: |
+          set -euo pipefail
+          git rev-parse --verify --quiet 'HEAD^2' > /dev/null
+          script=standards/check/js-ratchet.ts
+          if [ -n "$(git ls-tree --name-only 'HEAD^1' -- "${script}")" ]; then
+            git show "HEAD^1:${script}" > "${RUNNER_TEMP}/js-ratchet.mts"
+          else
+            echo "::notice::The base has no ratchet yet, so this change's own copy runs. Review it."
+            cp "${script}" "${RUNNER_TEMP}/js-ratchet.mts"
+          fi
+          node "${RUNNER_TEMP}/js-ratchet.mts" --base 'HEAD^1'
+
+  js-ratchet-tests:
+    name: Ratchet types and tests
+    runs-on: ${{ vars.CI_RUNNER || 'ubuntu-latest' }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Resolve the latest stable Node
+        id: node
+        uses: ./.github/actions/node-stable
+
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: ${{ steps.node.outputs.version }}
+          package-manager-cache: false
+
+      - name: Type-check
+        run: |
+          set -euo pipefail
+          v() { jq -r ".tools[\"$1\"]" standards/typescript/versions.json; }
+          npm install --prefix "${RUNNER_TEMP}/tsc" --ignore-scripts --no-audit --no-fund \
+            "typescript@$(v typescript)" "@types/node@$(v @types/node)"
+          "${RUNNER_TEMP}/tsc/node_modules/.bin/tsc" -p standards/check/tsconfig.json \
+            --typeRoots "${RUNNER_TEMP}/tsc/node_modules/@types"
+
+      - name: Test
+        run: node --test standards/check/test/js-ratchet.test.ts
+
+  # One name for a ruleset to require. It runs even when a job above failed, was
+  # cancelled or was skipped, because a skipped required check counts as passed.
+  ci-gate:
+    name: ci-gate
+    needs: [js-ratchet, js-ratchet-tests]
+    if: ${{ always() }}
+    runs-on: ${{ vars.CI_RUNNER || 'ubuntu-latest' }}
+    timeout-minutes: 5
+    steps:
+      - name: Every job succeeded
+        env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: |
+          set -euo pipefail
+          echo "${RESULTS}"
+          for result in ${RESULTS}; do
+            [ "${result}" = success ] || exit 1
+          done
