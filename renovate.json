@@ -1,0 +1,35 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "description": "This repository takes the shared policy it publishes, with one difference: nothing automerges. Every other repository runs these workflows, so each update is reviewed.",
+  "extends": ["local>TanksterAI/.github"],
+  "lockFileMaintenance": {
+    "automerge": false
+  },
+  "vulnerabilityAlerts": {
+    "automerge": false
+  },
+  "packageRules": [
+    {
+      "description": "Ride in one reviewed group.",
+      "matchUpdateTypes": ["minor", "patch", "digest", "pin", "pinDigest"],
+      "groupName": "non-major (review)",
+      "groupSlug": "non-major-review"
+    },
+    {
+      "description": "Each scanner bump stays red until its SHA-256 in security.yml is updated by hand, so it gets a pull request of its own instead of holding up the group.",
+      "matchPackageNames": ["google/osv-scanner", "gitleaks/gitleaks"],
+      "groupName": null,
+      "groupSlug": null
+    },
+    {
+      "description": "Nothing automerges, whatever the shared preset turns on later. Keep this rule and the next one last.",
+      "matchPackageNames": ["*"],
+      "automerge": false
+    },
+    {
+      "description": "Lock file maintenance has no package name, so the rule above cannot match it.",
+      "matchUpdateTypes": ["lockFileMaintenance"],
+      "automerge": false
+    }
+  ]
+}
