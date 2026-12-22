@@ -6,6 +6,7 @@ stand-in for GitHub, as here, `v1` is both a stale branch and a tag.
     python3 -m unittest discover -s tests/refs -v
 """
 
+import base64
 import os
 import re
 import shutil
@@ -16,6 +17,8 @@ import unittest
 
 WORKFLOWS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", ".github", "workflows")
 MAIN, TAG, STALE, SIDE = ("a" * 40, "b" * 40, "c" * 40, "d" * 40)
+BASIC = base64.b64encode(b"x-access-token:t").decode()
+HEADER = f"AUTHORIZATION: basic {BASIC}"
 
 GH = f"""#!/bin/bash
 echo "$*" >> "$CALLS"
@@ -41,9 +44,13 @@ esac
 """
 
 # `git ls-remote` answers from a stand-in for eval-harness; everything else is real git.
+# The stand-in is private: it answers only when the headers git would send, those after the last
+# empty value, are exactly the one for the token.
 GIT = f"""#!/bin/bash
 if [ "$1" != "ls-remote" ]; then exec {shutil.which("git")} "$@"; fi
 [ -z "${{UNREADABLE:-}}" ] || exit 128
+sent=$({shutil.which("git")} config --get-all http.https://github.com/.extraheader | awk '$0 == "" {{ s = ""; next }} {{ s = s $0 ";" }} END {{ printf "%s", s }}')
+[ "$sent" = "{HEADER};" ] || exit 128
 shift 2
 for want in "$@"; do
   case "$want" in
@@ -72,8 +79,13 @@ class Refs(unittest.TestCase):
             for path in files.values():
                 with open(path, "w", encoding="utf-8"):
                     pass
+            # A header a runner already holds for github.com, which must not be sent beside ours.
+            config = os.path.join(tmp, "gitconfig")
+            with open(config, "w", encoding="utf-8") as handle:
+                handle.write('[http "https://github.com/"]\n\textraheader = AUTHORIZATION: basic stale\n')
             p = subprocess.run(["bash", "-c", code], capture_output=True, text=True,
-                               env={**files, **env, "PATH": tmp + ":" + os.environ["PATH"]})
+                               env={"GIT_CONFIG_GLOBAL": config, "GIT_CONFIG_NOSYSTEM": "1", **files, **env,
+                                    "PATH": tmp + ":" + os.environ["PATH"]})
             with open(files["CALLS"], encoding="utf-8") as calls, open(files["GITHUB_OUTPUT"], encoding="utf-8") as out:
                 return p, calls.read(), out.read()
 
@@ -99,7 +111,7 @@ class Refs(unittest.TestCase):
 
     def harness_ref(self, ref, **env):
         code = script("eval-harness.yml", "Check the harness ref names one thing")
-        p, _, output = self.run_step(code, HARNESS_REF=ref, TOKEN="t", **env)
+        p, _, output = self.run_step(code, HARNESS_REF=ref, **{"TOKEN": "t", **env})
         return p.returncode, output, p.stdout + p.stderr
 
     def test_eval_harness_ref(self):
@@ -116,6 +128,19 @@ class Refs(unittest.TestCase):
                     "refs/tags/../heads/v1", "v1 x", "v*"):
             code, output, log = self.harness_ref(ref)
             self.assertEqual((code, output), (1, ""), (ref, log))
+
+    def test_eval_harness_token_is_masked_before_it_is_used(self):
+        code, output, log = self.harness_ref("v1")
+        self.assertEqual((code, output), (0, "ref=refs/tags/v1\n"), log)
+        self.assertEqual(log, f"::add-mask::{BASIC}\n")
+        # A full ref name asks nothing, so no header is made.
+        self.assertEqual(self.harness_ref("refs/tags/v1")[2], "")
+
+    def test_eval_harness_sends_no_header_of_its_own_without_a_token(self):
+        # The private stand-in refuses the runner's stale one, so nothing is resolved.
+        code, output, log = self.harness_ref("v1", TOKEN="")
+        self.assertEqual((code, output), (0, "ref=\n"), log)
+        self.assertNotIn("add-mask", log)
 
     def test_eval_harness_short_name_is_not_guessed_when_the_repo_cannot_be_read(self):
         code, output, log = self.harness_ref("v1", UNREADABLE="1")
