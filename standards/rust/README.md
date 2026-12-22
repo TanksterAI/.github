@@ -138,7 +138,7 @@ command passes on a private crate with no licence field and refuses a wildcard
 dependency and a copyleft licence; the coverage command writes `lcov.info`;
 the mutation commands list, shard and diff correctly, including uncommitted
 edits, a workspace below the git root, a root package with members and a git
-config that renames the diff prefixes, and write no diff file into the
+config that renames the diff prefixes, new files never staged, and write no diff file into the
 repository. The commands are read from
 `commands.toml`, never restated. CI
 ([`standards-rust.yml`](../../.github/workflows/standards-rust.yml)) runs it
