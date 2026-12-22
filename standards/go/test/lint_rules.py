@@ -30,6 +30,7 @@ import tempfile
 import tomllib
 import unittest
 from pathlib import Path
+from typing import ClassVar
 
 HERE = Path(__file__).resolve().parent
 NEW_STD = HERE.parent
@@ -419,6 +420,80 @@ class AstCommand(unittest.TestCase):
 
     def test_the_command_finds_the_rules_in_an_adopting_repos_layout(self) -> None:
         self.check(".ast-grep/go")
+
+    # Every spelling the pinned ast-grep honours: the marker is the first
+    # alphabetic text of any comment. Each one silences the sleep rule on the sample.
+    HEAD = 'package a\n\nimport (\n\t"testing"\n\t"time"\n)\n\nfunc TestA(t *testing.T) {\n'
+    SLEEP = "\ttime.Sleep(time.Second)"
+    TAIL = "\n\tt.Fatal(1)\n}\n"
+    SUPPRESSIONS: ClassVar[dict[str, str]] = {
+        "bare, line above": "{head}\t// ast-grep-ignore\n{sleep}{tail}",
+        "whole file": "// ast-grep-ignore\n\n{head}{sleep}{tail}",
+        "with a rule id": "{head}\t// ast-grep-ignore: test-sleep\n{sleep}{tail}",
+        "with a reason": "{head}\t// ast-grep-ignore: test-sleep // reason: slow\n{sleep}{tail}",
+        "id without a colon": "{head}\t// ast-grep-ignore test-sleep\n{sleep}{tail}",
+        "no space": "{head}\t//ast-grep-ignore\n{sleep}{tail}",
+        "tabs and spaces": "{head}\t//\t   ast-grep-ignore   :   test-sleep\n{sleep}{tail}",
+        "punctuation and digits first": "{head}\t// -- 1) _ ast-grep-ignore\n{sleep}{tail}",
+        "trailing": "{head}{sleep} // ast-grep-ignore{tail}",
+        "block": "{head}\t/* ast-grep-ignore */\n{sleep}{tail}",
+        "block, trailing": "{head}{sleep} /* ast-grep-ignore: test-sleep */{tail}",
+        "block over lines": "{head}\t/*\n\t ast-grep-ignore */ time.Sleep(time.Second){tail}",
+        "block over lines, whole file": "/*\n * ast-grep-ignore\n */\n\n{head}{sleep}{tail}",
+        "CRLF, whole file": "// ast-grep-ignore\r\n\r\n{head}{sleep}{tail}",
+    }
+
+    def suppressed(self, spelling: str) -> str:
+        text = self.SUPPRESSIONS[spelling]
+        return text.replace("{head}", self.HEAD).replace("{sleep}", self.SLEEP).replace("{tail}", self.TAIL)
+
+    def plant(self, name: str, path: str, text: str) -> Path:
+        d = self.staged(name, ".ast-grep/go", [])
+        (d / path).parent.mkdir(parents=True, exist_ok=True)
+        (d / path).write_bytes(text.encode())
+        return d
+
+    def refused(self, d: Path, where: str) -> None:
+        result = self.ast(d)
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn(where, result.stdout)
+        self.assertIn("ast-grep-ignore is banned", result.stderr)
+
+    def test_every_suppression_spelling_silences_ast_grep(self) -> None:
+        # The premise of the refusals below: without it they could pass for another reason.
+        assert AST_GREP is not None
+        plain = self.HEAD + self.SLEEP + self.TAIL
+        for number, spelling in enumerate(["none", *self.SUPPRESSIONS]):
+            with self.subTest(spelling):
+                text = plain if spelling == "none" else self.suppressed(spelling)
+                d = self.plant(f"premise-{number}", "src/a_test.go", text)
+                argv = [str(AST_GREP), "scan", "--config", ".ast-grep/go/sgconfig.yml", "--filter", "^test-sleep$", "--json=compact", "src"]
+                found = json.loads(run(argv, d).stdout)
+                self.assertEqual(len(found), 1 if spelling == "none" else 0)
+
+    def test_every_suppression_spelling_is_refused(self) -> None:
+        for number, spelling in enumerate(self.SUPPRESSIONS):
+            with self.subTest(spelling):
+                d = self.plant(f"suppressed-{number}", "src/a_test.go", self.suppressed(spelling))
+                self.refused(d, "src/a_test.go")
+
+    def test_a_suppression_is_refused_wherever_the_file_is(self) -> None:
+        # ast-grep skips hidden paths; the other names are ones a search might leave out.
+        paths = ["a.go", ".hidden/a.go", "src/.a.go", "src/vendor/a.go", "src/testdata/a.go", "with space/a b.go"]
+        for number, path in enumerate(paths):
+            with self.subTest(path):
+                self.refused(self.plant(f"placed-{number}", path, self.suppressed("whole file")), path)
+
+    def test_a_suppression_behind_a_symlink_is_refused(self) -> None:
+        d = self.plant("linked", "outside.inc", self.suppressed("whole file"))
+        (d / "src" / "linked.go").symlink_to("../outside.inc")
+        self.refused(d, "src/linked.go")
+
+    def test_the_marker_outside_go_files_is_not_refused(self) -> None:
+        d = self.plant("prose", "README.md", "ast-grep-ignore is for other files\n")
+        (d / "src" / "a.go").write_text("// Package a ignores nothing.\npackage a\n", encoding="utf-8")
+        result = self.ast(d)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
 
 FIXTURE_MOD = 'module example.com/fixture\n\ngo 1.24\n\nrequire pgregory.net/rapid v{rapid}\n'
