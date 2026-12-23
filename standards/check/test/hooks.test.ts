@@ -11,7 +11,7 @@ const PKG = { scripts: { 'format:check': 'biome format .', lint: 'biome lint .',
 const FILES = { 'package.json': PKG, 'a.ts': 'a', '.gitignore': 'dist/\n' };
 const ON = { version: 1, edit_hook: true };
 
-function hook(dir, flag, input, tools = makeTools(ALL)) {
+function hook(dir: string, flag: string, input: unknown, tools = makeTools(ALL)) {
   const r = spawnSync(process.execPath, [CHECK, flag], {
     cwd: dir,
     input: typeof input === 'string' ? input : JSON.stringify(input),
@@ -88,7 +88,7 @@ test('stop hook: input that is not JSON is treated as a first stop', () => {
   assert.equal(hook(dir, '--stop-hook', 'not json', failing()).code, 2);
 });
 
-const edit = (dir, file) => ({ tool_name: 'Edit', cwd: dir, tool_input: { file_path: `${dir}/${file}` } });
+const edit = (dir: string, file: string) => ({ tool_name: 'Edit', cwd: dir, tool_input: { file_path: `${dir}/${file}` } });
 
 test('the kit says where the hooks do not run, wherever it offers them', () => {
   for (const doc of ['../agent-hook.md', '../README.md', '../../template/README.md', '../../sync/README.md']) {
@@ -116,7 +116,7 @@ test('edit hook: when on, lints and type-checks the edited file and exits 2 on f
 });
 
 test('edit hook: switching it off in the working tree does not switch it off, and it says why', () => {
-  for (const change of [(dir) => write(dir, '.github/quality.json', { version: 1 }), (dir) => rmSync(join(dir, '.github/quality.json'))]) {
+  for (const change of [(dir: string) => write(dir, '.github/quality.json', { version: 1 }), (dir: string) => rmSync(join(dir, '.github/quality.json'))]) {
     const dir = makeRepo({ ...FILES, '.github/quality.json': ON });
     change(dir);
     const r = hook(dir, '--edit-hook', edit(dir, 'a.ts'));
