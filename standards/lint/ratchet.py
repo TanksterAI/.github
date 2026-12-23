@@ -247,9 +247,7 @@ def main(argv: list[str] | None = None) -> int:
 
     rises, falls = compare(current, baseline)
     if args.update:
-        return update(
-            args.baseline, baseline=baseline, current=current, rises=rises, falls=falls
-        )
+        return update(args.baseline, baseline=baseline, current=current, rises=rises, falls=falls)
     for line in rises:
         err(f"ratchet: RISE {line}")
     for line in falls:
