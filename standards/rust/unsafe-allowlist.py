@@ -63,8 +63,11 @@ def main(argv: list[str]) -> int:
         sys.stderr.write(f"unsafe-allowlist: cannot read the ast-grep report: {exc}\n")
         return 2
     allowed, problems = read_allowlist(Path(argv[1]))
-    problems += [f"{name}: unsafe code, but not in the allow-list" for name in sorted(found - set(allowed))]
-    problems += [f"{name}: in the allow-list, but holds no unsafe code" for name in sorted(set(allowed) - found)]
+    listed = set(allowed)
+    unlisted = sorted(found - listed)
+    problems += [f"{name}: unsafe code, but not in the allow-list" for name in unlisted]
+    stale = sorted(listed - found)
+    problems += [f"{name}: in the allow-list, but holds no unsafe code" for name in stale]
     for problem in problems:
         sys.stderr.write(f"unsafe-allowlist: {problem}\n")
     return 1 if problems else 0

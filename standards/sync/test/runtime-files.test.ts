@@ -8,13 +8,14 @@ import { exists, put, read, REAL_STANDARDS, removeFixturesAfterEachTest, sync, t
 
 removeFixturesAfterEachTest();
 
-const std = (rel) => readFileSync(join(REAL_STANDARDS, rel), "utf8");
-const MANIFESTS = {
+const std = (rel: string) => readFileSync(join(REAL_STANDARDS, rel), "utf8");
+type Lang = "python" | "rust";
+const MANIFESTS: Record<Lang, Record<string, string>> = {
   python: { "pyproject.toml": '[project]\nname = "x"\nversion = "0.0.0"\n' },
   rust: { "Cargo.toml": '[package]\nname = "x"\nversion = "0.0.0"\nedition = "2024"\n', "src/lib.rs": "" },
 };
 
-function synced(lang) {
+function synced(lang: Lang) {
   const target = tmp(`std-runtime-${lang}-`);
   for (const [rel, text] of Object.entries(MANIFESTS[lang])) put(target, rel, text);
   const result = sync(REAL_STANDARDS, target, "--write");
@@ -22,7 +23,7 @@ function synced(lang) {
   return target;
 }
 
-for (const lang of Object.keys(MANIFESTS)) {
+for (const lang of Object.keys(MANIFESTS) as Lang[]) {
   test(`${lang}: the command and version files check.mjs reads are shipped byte for byte`, () => {
     const target = synced(lang);
     for (const name of ["commands.toml", "versions.toml"]) {
@@ -59,7 +60,7 @@ for (const lang of Object.keys(MANIFESTS)) {
 }
 
 test("python: the ratchet config differs from the shipped one only in the file it extends", () => {
-  const lines = (text) => text.split("\n").filter((line) => line.trim() && !line.startsWith("#"));
+  const lines = (text: string) => text.split("\n").filter((line) => line.trim() && !line.startsWith("#"));
   const shipped = lines(std("python/ruff-ratchet.pyproject.toml"));
   const standalone = lines(std("python/ruff-ratchet.toml"));
   assert.deepEqual(

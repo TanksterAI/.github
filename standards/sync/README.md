@@ -240,7 +240,7 @@ repo-settings reconcile work) can start the same run for one new repo.
 ## Tests
 
 ```sh
-node --test standards/sync/test/*.test.mjs
+node --test "standards/sync/test/*.test.{mjs,ts}"
 ```
 
 Fixture repositories are built in temp directories, removed when each test ends or the run is interrupted.

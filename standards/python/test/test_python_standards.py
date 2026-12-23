@@ -451,12 +451,13 @@ class RuffTests(NeedsUv):
         d = FIX.tmp / "unexempted"
         d.mkdir()
         shutil.copy(STD / "ruff.toml", d / "ruff.toml")
-        for script in (MUTMUT_DIFF, STD.parent / "lint" / "ratchet.py"):
+        for script in SYNCED_SCRIPTS:
             text = script.read_text(encoding="utf-8")
             self.assertIn(EXEMPTION, text, script.name)
             (d / script.name).write_text(text.replace(EXEMPTION, ""), encoding="utf-8")
-        r = self.ruff("check", "--config", "ruff.toml", ".", cwd=d)
-        self.assertEqual(r.returncode, 0, f"{r.stdout}{r.stderr}")
+        for command in (("check",), ("format", "--check")):
+            r = self.ruff(*command, "--config", "ruff.toml", ".", cwd=d)
+            self.assertEqual(r.returncode, 0, f"{command}\n{r.stdout}{r.stderr}")
 
     def test_target_is_python_311(self) -> None:
         r = self.ruff("check", "--show-settings", "src/fixture_pkg/calc.py")
