@@ -26,6 +26,38 @@ assert_lefthook_installed: true
 
 pre-commit:
   jobs:
+    # A lockfile is written by whoever changes the manifest, never by the job that checks it. CI runs the same
+    # resolution and fails on a difference. The release-age wait is the tool's own setting (standards/check/README.md).
+    - name: relock package-lock.json
+      glob: ["package.json", "**/package.json"]
+      run: |
+        git ls-files --error-unmatch package-lock.json >/dev/null 2>&1 || exit 0
+        if git status --porcelain -- ':(glob)**/package.json' package-lock.json | grep -q '^.[^ ]'; then
+          echo 'changes not staged: stage or stash every package.json and package-lock.json first' >&2
+          exit 1
+        fi
+        npx --yes npm@12.2.3 install --package-lock-only --ignore-scripts --no-audit --no-fund && git add package-lock.json
+
+    - name: relock uv.lock
+      glob: ["pyproject.toml", "**/pyproject.toml"]
+      run: |
+        git ls-files --error-unmatch uv.lock >/dev/null 2>&1 || exit 0
+        if git status --porcelain -- ':(glob)**/pyproject.toml' uv.lock | grep -q '^.[^ ]'; then
+          echo 'changes not staged: stage or stash every pyproject.toml and uv.lock first' >&2
+          exit 1
+        fi
+        uv lock && git add uv.lock
+
+    - name: relock Cargo.lock
+      glob: ["Cargo.toml", "**/Cargo.toml"]
+      run: |
+        git ls-files --error-unmatch Cargo.lock >/dev/null 2>&1 || exit 0
+        if git status --porcelain -- ':(glob)**/Cargo.toml' Cargo.lock | grep -q '^.[^ ]'; then
+          echo 'changes not staged: stage or stash every Cargo.toml and Cargo.lock first' >&2
+          exit 1
+        fi
+        cargo update --workspace && git add Cargo.lock
+
     - name: format and lint staged files
       run: node standards/check/check.mjs --fast
       fail_text: "check --fast failed: fix the lines above, or run `node standards/check/check.mjs --fast` to see them again"
