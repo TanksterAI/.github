@@ -16,7 +16,7 @@ SCRIPT = Path(__file__).resolve().parent.parent / "ratchet.py"
 
 # The shared file is byte-identical in every language PR. Changing ratchet.py means
 # changing this hash in all of them in the same change.
-SHARED_SHA256 = "49209c2179a4393c56d9343f32b8097cd6264ed251d3105c88be9af87870e109"
+SHARED_SHA256 = "fa7ab3cd4b29338c03a80c8b5bb4adf110da0003d7d5e45939c12c6cb84462fb"
 
 
 def run(args: list[str], stdin: str) -> subprocess.CompletedProcess[str]:
