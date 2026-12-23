@@ -70,3 +70,16 @@ test("the npm relock job stages the lockfile, and refuses manifests that are not
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+test("the documented npm gate fails a repository that has no committed lockfile", () => {
+  const gate = /^.*install --package-lock-only.*git diff --exit-code.*$/m.exec(std("check/README.md"))[0];
+  const root = mkdtempSync(join(tmpdir(), "gate-"));
+  const sh = (command) => spawnSync("sh", ["-c", command], { cwd: root, encoding: "utf8" });
+  try {
+    writeFileSync(join(root, "package.json"), '{ "name": "app", "version": "1.0.0" }\n');
+    sh("git init -q && git add -A && git -c user.name=t -c user.email=t@example.invalid commit -qm start");
+    assert.notEqual(sh(gate.replace(/npx --yes npm@\S+/, "npm")).status, 0);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
