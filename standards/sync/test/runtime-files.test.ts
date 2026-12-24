@@ -4,6 +4,7 @@ import assert from "node:assert/strict";
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
+import { apply, plan } from "../sync.mjs";
 import { exists, put, read, REAL_STANDARDS, removeFixturesAfterEachTest, sync, tmp } from "./helpers.mjs";
 
 removeFixturesAfterEachTest();
@@ -74,4 +75,42 @@ test("python: the tool that installs packages does not write its table inside th
   const seed = std("python/pyproject.repo.toml").split("\n");
   const end = seed.findIndex((line) => line.startsWith("# <<< mutmut-diff"));
   assert.ok(seed.slice(end + 1).some((line) => line.startsWith("[")), "a table follows the managed block");
+});
+
+const adoption = () => std("python/README.md").split(/^## /m).find((part) => part.startsWith("Adopt it in a repo")) ?? "";
+
+test("python: the adoption steps run the sync and never tell the reader to copy the tables it writes", () => {
+  assert.match(adoption(), /sync\.mjs --target \S+ --write/);
+  assert.match(adoption(), /\]\(\.\.\/sync\/README\.md\)/);
+  assert.doesNotMatch(adoption(), /copy every table|just the tables from the two files/i);
+});
+
+for (const file of ["pyproject.fragment.toml", "pyproject.repo.toml"]) {
+  test(`python: tables copied by hand from ${file} block the sync, which is why the steps say not to`, () => {
+    const target = tmp("std-runtime-hand-");
+    put(target, "pyproject.toml", MANIFESTS.python["pyproject.toml"] + std(`python/${file}`));
+    assert.equal(sync(REAL_STANDARDS, target, "--write").code, 3);
+  });
+}
+
+test("python: a pip repository with no pyproject.toml gets one from the sync", () => {
+  const target = tmp("std-runtime-pip-");
+  put(target, "requirements.txt", "");
+  const result = sync(REAL_STANDARDS, target, "--write");
+  assert.equal(result.code, 0, result.stderr);
+  assert.match(read(target, "pyproject.toml"), /\[tool\.importlinter\]/);
+});
+
+test("a matching file that changes before the lock is written is not adopted", () => {
+  const path = "standards/python/commands.toml";
+  const target = tmp("std-runtime-adopt-");
+  put(target, "pyproject.toml", MANIFESTS.python["pyproject.toml"]);
+  put(target, path, std("python/commands.toml"));
+  const planned = plan({ standardsDir: REAL_STANDARDS, targetDir: target, langs: null });
+  put(target, path, "# the repository's own\n");
+  apply(planned);
+  assert.deepEqual(Reflect.get(planned, "refused"), [path]);
+  assert.equal(JSON.parse(read(target, ".github/standards.lock")).files[path], undefined);
+  assert.equal(sync(REAL_STANDARDS, target, "--write").code, 3);
+  assert.equal(read(target, path), "# the repository's own\n");
 });

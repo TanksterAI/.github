@@ -1338,6 +1338,9 @@ export function apply(p) {
         if (now.state === f.state) data = now.data;
         else if (now.state !== "ok") refuse(f);
       }
+    } else if (f.state === "ok" && p.lock.files[f.path] === undefined) {
+      // The first adoption of a matching file: recorded only while it still is that file.
+      if (hashNow(p.targetRoot, f.path) !== f.hash) refuse(f);
     } else if (["missing", "outdated", "locally-edited", "diverged"].includes(f.state) && !p.skipped(f)) {
       const cur = hashNow(p.targetRoot, f.path);
       absent = cur === null;
