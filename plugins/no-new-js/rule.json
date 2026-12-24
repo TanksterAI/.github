@@ -1,0 +1,5 @@
+{
+  "extensions": ["js", "mjs", "cjs", "jsx"],
+  "owners": ["TanksterAI", "rishitank"],
+  "message": "New code is TypeScript (.ts or .tsx), run natively by the latest stable Node. Do not add a .js, .mjs, .cjs or .jsx file, not even a copy of an existing one. Where a browser or a package needs JavaScript, build it from TypeScript into a Git-ignored folder. If that cannot work, stop and report it."
+}
