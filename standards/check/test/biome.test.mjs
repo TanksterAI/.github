@@ -11,6 +11,8 @@ const TS = join(import.meta.dirname, '..', '..', 'typescript');
 const read = (f) => JSON.parse(readFileSync(join(TS, f), 'utf8'));
 const VERSION = read('versions.json').tools['@biomejs/biome'];
 const SCRIPTS = read('package-scripts.json').profiles.node.scripts;
+// The shipped lint scripts chain several tools. Narrowing concerns the Biome command they start with.
+const BIOME_LINT = SCRIPTS['lint:fast'].split(' && ')[0];
 // The real node and npm that run this test.
 const NODE_BIN = dirname(process.execPath);
 
@@ -28,7 +30,7 @@ const GOOD = 'export const good = 1;\n';
 function project(t, { quality = null, extra = {} } = {}) {
   if (!installed) { unreachable(t, `@biomejs/biome@${VERSION} from the npm registry`); return null; }
   const dir = makeRepo({
-    'package.json': { name: 'x', private: true, scripts: { lint: SCRIPTS.lint, 'format:check': SCRIPTS['format:check'] } },
+    'package.json': { name: 'x', private: true, scripts: { lint: BIOME_LINT, 'format:check': SCRIPTS['format:check'] } },
     'biome.json': read('biome.shared.json'),
     '.gitignore': 'node_modules\n.npm\n',
     'src/old.ts': BAD,

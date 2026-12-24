@@ -2,5 +2,21 @@
   "$schema": "https://unpkg.com/knip@6.57.0/schema.json",
   "entry": ["src/index.ts"],
   "project": ["src/**/*.{ts,mts,cts,tsx,astro}"],
-  "ignoreDependencies": ["@typescript/native", "fast-check"]
+  "ignoreDependencies": [
+    "@ast-grep/cli",
+    "@eslint-community/eslint-plugin-eslint-comments",
+    "@fast-check/vitest",
+    "@stryker-mutator/core",
+    "@stryker-mutator/vitest-runner",
+    "@typescript/native",
+    "dependency-cruiser",
+    "eslint",
+    "eslint-plugin-functional",
+    "eslint-plugin-sonarjs",
+    "fast-check",
+    "knip",
+    "typescript-eslint"
+  ],
+  "ignore": ["standards/**"],
+  "ignoreBinaries": ["stryker"]
 }

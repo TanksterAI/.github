@@ -36,30 +36,47 @@ Files whose name has `.shared.` are **managed**: copied unchanged to the repo ro
 there. Everything else the repo owns. This is the convention of the standards sync, so the sync
 can take over the copying without moving anything.
 
-1. Set `"type": "module"` in `package.json` and `node` in `.nvmrc`. The configs assume ES modules
-   and erasable TypeScript syntax (no enums, namespaces or constructor parameter properties).
-   Node runs the code with type stripping, so this is a runtime rule too.
-2. Copy `biome.shared.json`, `tsconfig.shared.json` and, for Workers and Astro,
-   `tsconfig.bundler.shared.json` to the repo root, and `mutate-diff.mjs` to
-   `standards/typescript/mutate-diff.mjs`. Change them here and copy again, never in the repo.
-3. Copy the stubs from `stubs/` to the repo root: `biome.json`, and the `tsconfig` stub for your
-   repo type as `tsconfig.json`. Local choices go in the stubs, never in the managed files.
-4. Merge the fragment for your repo type into `package.json`
-   (`node standards/typescript/package-fragment.mjs <type>`), keeping the script names listed
-   under `required` in `package-scripts.json`. The fragment script reads `package-scripts.json`
-   and `versions.json` from beside itself, and is not copied with the other configs: run it from a
-   checkout of this baseline, or copy those three files into the repository first.
-5. Install the new dev dependencies with `npm install`, and commit the updated lockfile
-   (`package-lock.json`) with the merge. The scripts below need them installed, and CI installs
-   from the lockfile.
-6. Copy the Vitest config (the Workers one for Workers) to `vitest.config.ts`, the Stryker example
-   to `stryker.config.json` and `knip.json` as is. Set the coverage thresholds to what the repo
-   measures today, rounded down, and only raise them.
-7. Run `npm run format` once and commit the result on its own. Then run `npm run check` and fix
-   what it finds. A repo with a large backlog adopts in steps: scripts first, strict rules per
-   directory through Biome overrides, then raise the floors.
-8. Run `npm run check:full` before the first PR, and add property tests and the mutation run for
-   the code that matters most.
+- First, set `"type": "module"` in `package.json` and the Node version in `.nvmrc`. The configs
+  assume ES modules and erasable TypeScript syntax (no enums, namespaces or constructor parameter
+  properties). Node runs the code with type stripping, so this is a runtime rule too.
+- Copy the files in the table below that your repo type needs. Never edit a managed file or anything
+  under `standards/` in the repo: change it here and copy again. Local choices go in the stubs.
+- Merge the fragment for your repo type into `package.json`
+  (`node standards/typescript/package-fragment.mjs <type>`), keeping the script names listed
+  under `required` in `package-scripts.json`. The fragment script reads `package-scripts.json`
+  and `versions.json` from beside itself, and is not copied with the other configs: run it from a
+  checkout of this baseline, or copy those three files into the repository first.
+- Install the new dev dependencies with `npm install`, and commit the updated lockfile
+  (`package-lock.json`) with the merge. The scripts below need them installed, and CI installs
+  from the lockfile.
+- Set the coverage thresholds in `vitest.config.ts` to what the repo measures today, rounded down,
+  and only raise them.
+- Run `npm run format` and commit the result on its own. Then run `npm run check` and fix what it
+  finds. A repo with too much to fix at once records it as a baseline that may only shrink:
+  [the lint README](../lint/README.md) has the commands.
+- Run `npm run check:full` before the first PR, and add property tests and the mutation run for
+  the code that matters most.
+
+| Copy                                    | To                                     | For            |
+| --------------------------------------- | -------------------------------------- | -------------- |
+| `biome.shared.json`                     | `biome.shared.json`                    | every type     |
+| `tsconfig.shared.json`                  | `tsconfig.shared.json`                 | every type     |
+| `tsconfig.bundler.shared.json`          | `tsconfig.bundler.shared.json`         | workers, astro |
+| `mutate-diff.mjs`                       | `standards/typescript/mutate-diff.mjs` | every type     |
+| `../lint` without its `test` folder     | `standards/lint`                       | every type     |
+| `../lint/eslint.shared.mjs`             | `eslint.shared.mjs`                    | every type     |
+| `../lint/depcruise.shared.mjs`          | `depcruise.shared.mjs`                 | every type     |
+| `../lint/stubs/eslint.config.mjs`       | `eslint.config.mjs`                    | every type     |
+| `../lint/stubs/eslint.typed.config.mjs` | `eslint.typed.config.mjs`              | every type     |
+| `../lint/stubs/.dependency-cruiser.mjs` | `.dependency-cruiser.mjs`              | every type     |
+| `stubs/biome.json`                      | `biome.json`                           | every type     |
+| `stubs/tsconfig.node.json`              | `tsconfig.json`                        | node           |
+| `stubs/tsconfig.workers.json`           | `tsconfig.json`                        | workers        |
+| `stubs/tsconfig.astro.json`             | `tsconfig.json`                        | astro          |
+| `vitest.config.example.ts`              | `vitest.config.ts`                     | node, astro    |
+| `vitest.config.workers.example.ts`      | `vitest.config.ts`                     | workers        |
+| `stryker.config.example.json`           | `stryker.config.json`                  | every type     |
+| `knip.json`                             | `knip.json`                            | every type     |
 
 ## The checks, and when they run
 
@@ -105,13 +122,13 @@ its official Vitest runner. `mutate-diff.mjs` is a thin wrapper that only choose
 - Tests run in workerd through `@cloudflare/vitest-plugin`. A repo still on
   `@cloudflare/vitest-pool-workers` must migrate: that package is deprecated and does not support
   the current Vitest. The example turns remote bindings off so tests never need a Cloudflare login.
-- `typecheck` generates the runtime types first. The generated `worker-configuration.d.ts` need
+- `typecheck` and the typed lint scripts generate the runtime types first. The generated `worker-configuration.d.ts` need
   not be committed; Biome and knip ignore it.
 - Coverage and thresholds were verified on a small Worker. Check the plugin's known issues before
   relying on a high floor for Durable Object code.
 - Use the bundler tsconfig, because Wrangler bundles the code.
 
-**Astro.** The native compiler has no JavaScript API yet and Astro's own checker needs one, so
+**Every profile.** The native compiler has no JavaScript API yet and Astro's own checker needs one, so
 `typescript` is an alias for the previous major's build and the native compiler sits beside it as
 `@typescript/native` (see the astro profile in `package-scripts.json`: `tsc` is the native one;
 `tsc6` is a binary the alias installs, not a script name).
@@ -129,14 +146,10 @@ repos that will not have a mutation gate.
 
 ## What this deliberately leaves off
 
-- **ESLint and Prettier.** Biome does both with one binary and one config, and ESLint's type-aware
-  rules would tie every repo to the previous compiler major while the aim is the native compiler. Lost with that:
-  plugins such as extra React rules, and import boundary rules.
 - **The Stryker TypeScript checker.** It uses the TypeScript API, which the native compiler lacks. The
   cost is a few more mutants that fail to compile; Stryker reports them as such.
-- **A ban on console logging.** Workers log structured lines with the console on purpose.
-- **Complexity limits and Biome's all-rules preset.** Too noisy to adopt across existing repos in
-  one step. Ratchet them in per repo later.
+- **Biome's all-rules preset.** Too noisy to adopt across existing repos in one step. The lint
+  slice in `standards/lint/` covers the rules that are not in Biome's preset, with its own README.
 - **A mutation score in `check`.** It is slow, so it lives in `check:full` and on a schedule.
 - **Browser and end-to-end test setup.** Playwright and runtime gates are separate.
 - **Husky and lint-staged.** lefthook replaces both.

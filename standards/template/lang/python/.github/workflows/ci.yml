@@ -1,0 +1,53 @@
+# CI is defined once in TanksterAI/.github and called from here.
+# Change the shared pipeline there, not in this file.
+#
+# The quality lane (organisation variable CI_QUALITY_LANE) is off by default: nothing here
+# changes when it is switched on. Add checks to `needs` of ci-gate as they are added.
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  ci:
+    uses: TanksterAI/.github/.github/workflows/python-ci.yml@v1
+    with:
+      python-version: "3.12"
+      lint-strict: true
+      extra-install: python -m pip install --upgrade pip && python -m pip install --group dev
+      verify: python -m pytest -q
+
+  security:
+    uses: TanksterAI/.github/.github/workflows/security.yml@v1
+    with:
+      ecosystem: python
+
+  workflows-lint:
+    uses: TanksterAI/.github/.github/workflows/workflows-lint.yml@v1
+
+  # The one check the org-wide ruleset requires. It passes only when every CI job in
+  # `needs` succeeded or was deliberately skipped. Add new CI jobs to `needs`.
+  ci-gate:
+    name: ci-gate
+    if: always()
+    needs: [ci, security, workflows-lint]
+    runs-on: ${{ vars.CI_RUNNER || 'ubuntu-latest' }}
+    timeout-minutes: 2
+    steps:
+      - name: A required CI job failed or was cancelled
+        if: contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled')
+        run: |
+          echo "::error::ci: ${{ needs.ci.result }}, security: ${{ needs.security.result }}, workflows-lint: ${{ needs.workflows-lint.result }}"
+          exit 1
+      - name: All required CI jobs passed
+        run: echo 'ci-gate ok'

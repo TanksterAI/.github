@@ -1,0 +1,31 @@
+{
+  "$comment": "Exact versions the TypeScript baseline is verified against. Every tool is pinned exactly. No markdown or config comment may repeat these numbers: test/config-files.test.mjs enforces it. verifiedWith lists versions the repo's own toolchain brings, which the Astro tests install to prove the baseline works beside them; the baseline does not pin them.",
+  "node": "latest Current (.nvmrc: node)",
+  "tools": {
+    "@biomejs/biome": "2.6.11",
+    "typescript": "7.1.2",
+    "@typescript/typescript6": "6.0.2",
+    "@types/node": "26.6.12",
+    "vitest": "5.1.2",
+    "@vitest/coverage-v8": "5.1.2",
+    "fast-check": "5.0.1",
+    "@fast-check/vitest": "0.6.2",
+    "@stryker-mutator/core": "10.2.0",
+    "@stryker-mutator/vitest-runner": "10.2.0",
+    "knip": "6.57.0",
+    "@cloudflare/vitest-plugin": "1.13.0",
+    "lefthook": "2.3.3",
+    "wrangler": "4.176.0",
+    "eslint": "10.17.0",
+    "typescript-eslint": "8.76.0",
+    "eslint-plugin-functional": "10.0.1",
+    "eslint-plugin-sonarjs": "4.2.3",
+    "@eslint-community/eslint-plugin-eslint-comments": "4.8.1",
+    "@ast-grep/cli": "0.51.4",
+    "dependency-cruiser": "18.9.1"
+  },
+  "verifiedWith": {
+    "astro": "7.5.2",
+    "@astrojs/check": "0.9.12"
+  }
+}

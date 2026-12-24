@@ -1,0 +1,88 @@
+id: no-default-export-with-others
+language: Tsx
+severity: error
+message: A module with a default export must export nothing else.
+note: >-
+  Use named exports, or let the default export be the one thing the module exports. Two shapes need
+  more beside it and are left alone: a Workers entry module, whose Durable Object, workflow and
+  entrypoint classes the runtime reads by name, and a story file. So a class may sit beside the
+  default export: a class declaration, a capitalised constant holding a class or a wrapped one, or a
+  re-export of capitalised names. Beside a default export that is a handler object, so may the
+  interfaces and type aliases that describe it. Barrel files re-exporting a default under a name are
+  fine.
+ignores:
+  - '**/*.stories.{ts,tsx,mts}'
+  - '**/*.stories.{js,jsx,mjs}'
+utils:
+  class-like-constant:
+    kind: variable_declarator
+    all:
+      - has:
+          field: name
+          regex: '^[A-Z][A-Za-z0-9]*[a-z][A-Za-z0-9]*$'
+      - has:
+          field: value
+          any:
+            - kind: class
+            - kind: call_expression
+  # What may always sit beside a default export.
+  allowed-beside:
+    kind: export_statement
+    any:
+      - regex: '^export\s+default\b'
+      - has:
+          field: declaration
+          any:
+            - kind: class_declaration
+            - kind: abstract_class_declaration
+      - has:
+          field: declaration
+          kind: lexical_declaration
+          not:
+            has:
+              kind: variable_declarator
+              not:
+                matches: class-like-constant
+      - regex: '^export\s*\{'
+        has:
+          kind: export_clause
+          not:
+            has:
+              kind: export_specifier
+              not:
+                regex: '^(?:[\w$]+\s+as\s+)?[A-Z][A-Za-z0-9]*[a-z][A-Za-z0-9]*$'
+  # export default { fetch }, with or without satisfies: the shape of a Worker entry.
+  handler-object:
+    kind: export_statement
+    has:
+      field: value
+      any:
+        - kind: object
+        - kind: satisfies_expression
+          has:
+            kind: object
+rule:
+  kind: export_statement
+  regex: '^export\s+default\b'
+  any:
+    - matches: handler-object
+      inside:
+        kind: program
+        has:
+          kind: export_statement
+          not:
+            any:
+              - matches: allowed-beside
+              - has:
+                  field: declaration
+                  any:
+                    - kind: interface_declaration
+                    - kind: type_alias_declaration
+    - not:
+        matches: handler-object
+      inside:
+        kind: program
+        has:
+          kind: export_statement
+          not:
+            matches: allowed-beside

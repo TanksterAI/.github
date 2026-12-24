@@ -1,0 +1,43 @@
+id: no-empty-catch
+language: Tsx
+severity: error
+message: A catch block must handle the error, not swallow it.
+note: >-
+  Empty blocks, comment-only blocks, and blocks that only discard the error, break, continue or
+  return a fixed empty value hide failures. Handle the error (recover, translate it, rethrow it,
+  report it) or do not catch it. One shape is an answer and is accepted: the try block returns true
+  and the catch returns false, or the reverse. A catch that runs any other statement is accepted;
+  this rule cannot judge whether that statement is real handling.
+rule:
+  kind: catch_clause
+  has:
+    field: body
+    regex: '^\{(?:\s|//[^\n]*|/\*[\s\S]*?\*/|;|break|continue|void\s*(?:[\w$]+(?:\.[\w$]+)*|\(\s*[\w$.]+\s*\))|return\b\s*(?:undefined|null|true|false|\[\]|\{\}|''''|""|-?\d[\w.]*|NaN|-?Infinity|Promise\.resolve\(\s*(?:undefined|null)?\s*\))?)*\}$'
+  not:
+    any:
+      - all:
+          - has:
+              field: body
+              has:
+                kind: return_statement
+                regex: '^return\s+false\b'
+          - inside:
+              kind: try_statement
+              has:
+                field: body
+                has:
+                  kind: return_statement
+                  regex: '^return\s+true\s*;?$'
+      - all:
+          - has:
+              field: body
+              has:
+                kind: return_statement
+                regex: '^return\s+true\b'
+          - inside:
+              kind: try_statement
+              has:
+                field: body
+                has:
+                  kind: return_statement
+                  regex: '^return\s+false\s*;?$'

@@ -1,0 +1,8 @@
+id: no-compat-shims
+language: Tsx
+severity: error
+message: Do not keep a backwards-compatibility shim or a deprecated alias.
+note: Change the callers and delete the old name. Nothing here ships to outside users.
+rule:
+  kind: comment
+  regex: '(?i)@deprecated|\bbackwards?[- ]compat|\bcompat(?:ibility)?[- ](?:shim|alias|layer|wrapper)|\blegacy[- ](?:alias|export|shim|wrapper)|\bkept for (?:compat|backwards)'

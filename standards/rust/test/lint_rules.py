@@ -575,6 +575,161 @@ class ShippedCommands(unittest.TestCase):
         (d / "unsafe-allowlist.txt").write_text("src/a.rs  # reads a pointer\n", encoding="utf-8")
         self.refused(d, "src/a.rs")
 
+    # Each way a committed file can be left out of ast-grep's own walk: (where the
+    # code is, the ignore file that names it, the line in that file).
+    HIDDEN: ClassVar[dict[str, tuple[str, str, str]]] = {
+        "hidden directory": (".hidden/a.rs", "", ""),
+        "hidden file": ("src/.b.rs", "", ""),
+        ".ignore": ("src/b.rs", ".ignore", "src/b.rs"),
+        "parent .ignore": ("src/b.rs", "../.ignore", "b.rs"),
+        ".gitignore, committed all the same": ("src/b.rs", ".gitignore", "src/b.rs"),
+        "info/exclude, committed all the same": ("src/b.rs", ".git/info/exclude", "src/b.rs"),
+        "ignored directory, committed all the same": ("target/b.rs", ".gitignore", "target/"),
+    }
+
+    def commit_all(self, d: Path) -> None:
+        for argv in (["git", "init", "-q"], ["git", "add", "-A", "-f", "--", "."]):
+            result = run(argv, d)
+            self.assertEqual(result.returncode, 0, result.stderr)
+
+    def hide(self, name: str, how: str, text: str, *, git: bool = True) -> tuple[Path, str]:
+        path, ignore_file, line = self.HIDDEN[how]
+        d = self.plant(name, path, text)
+        if git:
+            self.commit_all(d)
+        if ignore_file:
+            (d / ignore_file).parent.mkdir(parents=True, exist_ok=True)
+            (d / ignore_file).write_text(f"{line}\n", encoding="utf-8")
+        return d, path
+
+    def caught(self, d: Path, path: str) -> None:
+        unsafe = self.shipped("unsafe-allowlist", d)
+        self.assertEqual(unsafe.returncode, 1, unsafe.stdout + unsafe.stderr)
+        self.assertIn(f"{path}: unsafe code, but not in the allow-list", unsafe.stderr)
+
+    def test_unsafe_code_is_found_wherever_the_file_is(self) -> None:
+        for number, how in enumerate(self.HIDDEN):
+            for git in (True, False):
+                # Without a repository nothing is known to be build output, so all is read.
+                with self.subTest(how, git=git):
+                    self.caught(*self.hide(f"unsafe-hidden-{number}-{git}", how, self.UNSAFE, git=git))
+
+    def test_a_finding_is_found_wherever_the_file_is(self) -> None:
+        text = (CASES / "ast-grep" / "bad_swallowed-err--is-err.rs").read_text(encoding="utf-8")
+        for number, how in enumerate(self.HIDDEN):
+            with self.subTest(how):
+                d, path = self.hide(f"ast-hidden-{number}", how, text)
+                result = self.shipped("ast", d)
+                self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                self.assertIn(path, result.stdout)
+
+    def refused_link(self, d: Path, message: str) -> None:
+        for name in self.GATES:
+            with self.subTest(command=name):
+                result = self.shipped(name, d)
+                self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                self.assertIn(message, result.stderr)
+
+    def test_a_link_to_code_the_scan_does_not_read_is_refused(self) -> None:
+        # (link, what it points to, where the code is): none of it is read at a path of its own.
+        cases = {
+            "a file of another kind": ("src/l.rs", "../outside.inc", "outside.inc"),
+            "a file outside the repository": ("src/l.rs", "../../ext/a.rs", "../ext/a.rs"),
+            "a directory outside the repository": ("linked", "../ext", "../ext/a.rs"),
+            "an ignored directory": ("linked", "made", "made/a.rs"),
+        }
+        for number, (how, (link, target, code)) in enumerate(cases.items()):
+            # A suppressed file may be refused by the marker search first.
+            texts = {"plain": (self.UNSAFE, f"./{link}: a link to code the scan does not read"),
+                     "suppressed": (self.suppressed("whole file"), "")}
+            for kind, (text, message) in texts.items():
+                with self.subTest(how, text=kind):
+                    d = self.plant(f"link-{number}-{kind}", code, text)
+                    (d / ".gitignore").write_text("/made/\n", encoding="utf-8")
+                    (d / link).symlink_to(target)
+                    run(["git", "init", "-q"], d)
+                    run(["git", "add", "-A"], d)
+                    self.refused_link(d, message)
+
+    def test_only_an_untracked_link_ignored_as_a_directory_is_left_alone(self) -> None:
+        for number, (link, ignore) in enumerate((("target", "/target/\n"), ("src/node_modules", "node_modules/\n"))):
+            with self.subTest(link):
+                d = self.plant(f"dirlink-{number}", "src/b.rs", "pub fn f() {}\n")
+                (d.parent / "elsewhere").mkdir()
+                (d / ".gitignore").write_text(ignore, encoding="utf-8")
+                self.commit_all(d)
+                (d / link).symlink_to(d.parent / "elsewhere")
+                for name in self.GATES:
+                    with self.subTest(command=name):
+                        result = self.shipped(name, d)
+                        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                (d / "linked").symlink_to(d.parent / "elsewhere")
+                self.refused_link(d, "./linked: a link to code the scan does not read")
+                (d / "linked").unlink()
+                run(["git", "add", "-f", "--", link], d)
+                self.refused_link(d, f"./{link}: a link to code the scan does not read")
+
+    def test_a_link_to_code_the_scan_reads_is_not_followed_and_passes(self) -> None:
+        d = self.plant("inside", "real/b.rs", "pub fn f() {}\n")
+        (d / "linked").symlink_to("real")
+        (d / "src" / "b.rs").symlink_to("../real/b.rs")
+        (d / "loop").symlink_to(".")
+        (d / "dangling").symlink_to("nowhere")
+        (d / "README").symlink_to("/dev/null")
+        self.commit_all(d)
+        for name in self.GATES:
+            with self.subTest(command=name):
+                result = self.shipped(name, d)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    # Names git would quote, or that read as a pattern.
+    ODD = ("\u00e9", "[cache]", "sp ", "a*b", "q?", "{x,y}", "back\\slash", 'qu"ote', "!bang")
+
+    def test_build_output_that_git_ignores_and_does_not_track_is_not_read(self) -> None:
+        # ast exits 0 on a hint, so what it read is judged on its report: the
+        # tracked file is the control that the rule is reported at all.
+        d = self.plant("output", "src/b.rs", self.UNSAFE)
+        (d / "unsafe-allowlist.txt").write_text("src/b.rs  # reads a pointer\n", encoding="utf-8")
+        output = ["target/debug/build/x/out", "node_modules/x", *self.ODD]
+        patterns = ["/target/", "node_modules/", "/src/made.rs"]
+        patterns += ["/" + re.sub(r"([\[\]*?{}\\ !])", r"\\\1", name) + "/" for name in self.ODD]
+        (d / ".gitignore").write_text("\n".join(patterns) + "\n", encoding="utf-8")
+        self.commit_all(d)
+        made = [f"{directory}/made.rs" for directory in output] + ["src/made.rs"]
+        for path in made:
+            (d / path).parent.mkdir(parents=True, exist_ok=True)
+            (d / path).write_text(self.UNSAFE, encoding="utf-8")
+        report = self.shipped("ast", d)
+        self.assertEqual(report.returncode, 0, report.stdout + report.stderr)
+        self.assertIn("src/b.rs", report.stdout)
+        for path in made:
+            self.assertNotIn(path, report.stdout)
+        result = self.shipped("unsafe-allowlist", d)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_an_ignored_path_holding_a_newline_hides_nothing(self) -> None:
+        # No pattern is made for it, so it is read, and so is the tracked file
+        # whose name differs from it only where the newline is.
+        d = self.plant("newline", "n\x01l/a.rs", self.UNSAFE)
+        (d / ".gitignore").write_text("n*/\n", encoding="utf-8")
+        self.commit_all(d)
+        (d / "n\nl").mkdir()
+        (d / "n\nl" / "made.rs").write_text(self.UNSAFE, encoding="utf-8")
+        result = self.shipped("unsafe-allowlist", d)
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        for path in ("n\x01l/a.rs", "n\nl/made.rs"):
+            self.assertIn(f"{path}: unsafe code, but not in the allow-list", result.stderr)
+
+    def test_a_link_into_any_git_directory_is_refused(self) -> None:
+        links = {"a file": ("src/l.rs", "../sub/.git/hooks/a.rs"), "a directory": ("linked", "sub/.git/hooks")}
+        for number, (how, (link, target)) in enumerate(links.items()):
+            with self.subTest(how):
+                d = self.plant(f"gitdir-{number}", "sub/.git/hooks/a.rs", self.UNSAFE)
+                (d / link).symlink_to(target)
+                run(["git", "init", "-q"], d)
+                run(["git", "add", "-A"], d)
+                self.refused_link(d, f"./{link}: a link to code the scan does not read")
+
 
 class ImportBoundaries(unittest.TestCase):
     """Workspace crates plus cargo-deny bans: a crate that must not be used is refused."""

@@ -1,0 +1,66 @@
+id: no-real-clock-or-random-in-tests
+language: Tsx
+severity: error
+message: A test must not depend on the real clock or on randomness.
+note: >-
+  Inject the time, or set the system time first, in the same block or in a before hook; a spy that
+  gives Date.now a value does the same for that call. Elapsed-time clocks need fake timers. For random inputs use a seeded generator (property tests do this for you).
+files:
+  - '**/*.{test,spec}.{ts,tsx,mts,cts,js,jsx,mjs,cjs}'
+  - '**/test/**'
+  - '**/tests/**'
+  - '**/__tests__/**'
+utils:
+  timers-are-fake:
+    inside:
+      stopBy: end
+      follows:
+        stopBy:
+          kind: expression_statement
+          regex: '^(?:vi|jest)\.useRealTimers\('
+        kind: expression_statement
+        regex: '^(?:before(?:Each|All)\([\s\S]*\b)?(?:vi|jest)\.useFakeTimers\('
+  date-is-set:
+    inside:
+      stopBy: end
+      follows:
+        stopBy:
+          kind: expression_statement
+          regex: '^(?:vi|jest)\.useRealTimers\('
+        kind: expression_statement
+        regex: '^(?:before(?:Each|All)\([\s\S]*\b)?(?:vi|jest)\.(?:[\s\S]*\bsetSystemTime\(\s*[^)\s]|useFakeTimers\(\{[^}]*\bnow\b)'
+  date-now-is-mocked:
+    inside:
+      stopBy: end
+      follows:
+        stopBy:
+          kind: expression_statement
+          regex: '^(?:vi|jest)\.restoreAllMocks\('
+        any:
+          - kind: expression_statement
+          - kind: lexical_declaration
+        regex: '^(?:(?:const|let)\s+[\w$]+\s*=\s*|before(?:Each|All)\([\s\S]*\b)?(?:vi|jest)\.spyOn\(\s*Date\s*,\s*[''"]now[''"]\s*\)\s*\.mock(?:ReturnValue|Implementation)'
+rule:
+  any:
+    - any:
+        - kind: call_expression
+          has:
+            field: function
+            regex: '^(?:(?:globalThis|window|global|self)\.)?Date(?:\.now)?$'
+        - kind: new_expression
+          regex: '^new\s+(?:(?:globalThis|window|global|self)\.)?Date\s*(?:\(\s*\))?$'
+      not:
+        any:
+          - matches: date-is-set
+          - regex: 'Date\.now\('
+            matches: date-now-is-mocked
+    - kind: call_expression
+      has:
+        field: function
+        regex: '^(?:(?:globalThis|window|global|self)\.)?(?:performance\.now|process\.hrtime(?:\.bigint)?)$'
+      not:
+        matches: timers-are-fake
+    - kind: call_expression
+      has:
+        field: function
+        regex: '^(?:[\w$]+\.)*(?:Math\.random|Temporal\.Now\.\w+|randomUUID|randomBytes|randomInt|randomFill|randomFillSync|getRandomValues)$'

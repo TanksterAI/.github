@@ -1,0 +1,10 @@
+id: comment-banner
+language: Tsx
+severity: error
+message: A decorative banner comment. Use a plain sentence, or split the file.
+note: >-
+  Banner characters are ASCII punctuation and the Unicode box-drawing block (U+2500 to U+257F).
+  A plain sentence with a dash in it is not a banner.
+rule:
+  kind: comment
+  regex: '(?m)^\s*(?:#|//+|/\*+)?\s*[-=*#~_+/\x{2500}-\x{257F}]{4,}'
