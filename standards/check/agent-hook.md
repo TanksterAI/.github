@@ -67,7 +67,9 @@ install command.
 
 `Stop` fires when the agent finishes a turn. `--stop-hook` runs the fast check
 (format and lint) over what the session changed: committed since the merge base,
-staged, unstaged and untracked. While it fails the hook exits 2, and the output
+staged, unstaged and untracked. Outside a Git repository nothing says what
+changed, so the whole directory is checked, findings older than the session
+included. While it fails the hook exits 2, and the output
 on stderr goes back to the agent. Claude Code says on the next stop that it is
 already continuing because of a hook (`stop_hook_active`); the check runs again,
 and if it still fails the hook reports that and lets the agent stop. A step that

@@ -108,6 +108,37 @@ test('stop hook: outside a Git repository the whole directory is checked, not no
   assert.match(r.err, /FAIL +typescript +lint/);
 });
 
+for (const [manifest, file, lang] of [
+  ['package.json', 'apps/api/x.py', 'python'],
+  ['pyproject.toml', 'web/a.ts', 'typescript'],
+] as const) {
+  test(`stop hook: a changed ${lang} file beside another language's manifest is named as unchecked`, () => {
+    const inner = lang === 'python' ? 'apps/api/pyproject.toml' : 'web/package.json';
+    const dir = makeRepo({ [manifest]: manifest === 'package.json' ? PKG : '[project]\nname = "x"\n', [inner]: '{}', [file]: 'a' });
+    write(dir, file, 'a2');
+    const r = hook(dir, '--stop-hook', {});
+    assert.equal(r.code, 0, r.out + r.err);
+    assert.match(JSON.parse(r.out).systemMessage, new RegExp(`${lang} files \\(no manifest`));
+  });
+}
+
+test('stop hook: strict_missing outside Git does not block on the missing repository, and says so', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'hook-nogit-'));
+  write(dir, 'package.json', PKG);
+  write(dir, '.github/quality.json', { version: 1, strict_missing: true });
+  const r = hook(dir, '--stop-hook', {});
+  rmSync(dir, { recursive: true });
+  assert.equal(r.code, 0, r.out + r.err);
+  assert.match(JSON.parse(r.out.slice(r.out.indexOf('{'))).systemMessage, /the ratchet \(not a Git repository\)/);
+});
+
+test('edit hook: a file whose manifest is only in a subdirectory is named as unchecked', () => {
+  const dir = makeRepo({ '.github/quality.json': ON, 'apps/web/package.json': PKG, 'apps/web/a.ts': 'a' });
+  const r = hook(dir, '--edit-hook', { tool_input: { file_path: join(dir, 'apps/web/a.ts') } });
+  assert.equal(r.code, 0, r.out + r.err);
+  assert.match(JSON.parse(r.out).systemMessage, /not checked: typescript \(no manifest/);
+});
+
 test('the kit says where the hooks do not run, wherever it offers them', () => {
   for (const doc of ['../agent-hook.md', '../README.md', '../../template/README.md', '../../sync/README.md']) {
     const text = readFileSync(new URL(doc, import.meta.url), 'utf8').replace(/\s+/g, ' ');

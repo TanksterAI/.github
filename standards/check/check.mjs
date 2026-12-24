@@ -401,6 +401,12 @@ const EXT = {
   rust: /\.rs$/,
   go: /\.go$/,
 };
+// What an agent hook names when no manifest here says to check a changed file. JSON and CSS alone are not worth a message.
+const HOOK_SOURCE = { ...EXT, typescript: /\.(ts|tsx|js|jsx|mjs|cjs|mts|cts)$/ };
+const unmanifested = (files, langs) =>
+  Object.keys(HOOK_SOURCE).filter(
+    (lang) => !langs.includes(lang) && files.some((f) => HOOK_SOURCE[lang].test(f)),
+  );
 const HINT = {
   npm: "install Node.js (it ships npm)",
   ruff: "pip install ruff, or uv tool install ruff",
@@ -2404,8 +2410,14 @@ function editHook(o, cwd, env, cleanups) {
     return 0;
   }
   if (file === ".." || file.startsWith(`..${sep}`) || isAbsolute(file)) return 0;
-  const lang = detectLanguages(cwd).find((l) => EXT[l].test(file));
-  if (!lang) return 0;
+  const langs = detectLanguages(cwd);
+  const lang = langs.find((l) => EXT[l].test(file));
+  if (!lang) {
+    hookReport(
+      unmanifested([file], langs).map((l) => `${l} (no manifest for it in this directory)`),
+    );
+    return 0;
+  }
   const unchecked = [];
   const code = mainRun(
     {
@@ -2824,7 +2836,11 @@ function mainRun(o, cwd, env, cleanups) {
 
   o.hook?.unchecked.push(
     ...rows.filter((r) => r.status === "missing").map((r) => `${r.language} ${r.step}`),
-    ...(langs.length ? [] : ["every file (no supported language manifest in this directory)"]),
+    ...(langs.length
+      ? unmanifested(o.hook?.scope ?? [], langs).map(
+          (l) => `${l} files (no manifest for them in this directory)`,
+        )
+      : ["every file (no supported language manifest in this directory)"]),
   );
 
   // ---- summary
@@ -2842,7 +2858,9 @@ function mainRun(o, cwd, env, cleanups) {
   );
   const problems = [...ratcheted.violations];
   // Fail closed in one direction only: a head file that asks for strict_missing is believed when the base cannot be read.
-  if (unverified && cfgFile.raw && cfgFile.raw.strict_missing === true)
+  // A hook outside Git has no base to compare with, and the agent cannot make one: it is named, not failed.
+  if (o.hook && !repo) o.hook.unchecked.push("the ratchet (not a Git repository)");
+  else if (unverified && cfgFile.raw && cfgFile.raw.strict_missing === true)
     problems.push(`strict_missing: the ratchet could not be verified (${unverified})`);
   if (!langs.length) {
     say(
