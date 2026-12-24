@@ -50,4 +50,4 @@ jobs:
       - name: Run the tests
         env:
           REQUIRE_REAL: "1"
-        run: node --test standards/check/test/*.test.mjs
+        run: node --test "standards/check/test/*.test.{mjs,ts}"

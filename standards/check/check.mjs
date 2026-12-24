@@ -685,10 +685,12 @@ function tomlPlan(lang, step, ctx) {
   let text = (k) => T.commands[k];
   if (lang === "python") {
     const uv = existsSync(join(cwd, "uv.lock"));
-    runner = uv ? ["uv", "run", "--frozen"] : [];
-    const run = uv ? "uv run --frozen" : "python -m";
-    const bin = uv ? "uv run --frozen" : "";
-    const script = uv ? "uv run --frozen python" : "python";
+    // --frozen runs an outdated lock as it is; an enforced run refuses one.
+    const lock = ctx.enforce ? "--locked" : "--frozen";
+    runner = uv ? ["uv", "run", lock] : [];
+    const run = uv ? `uv run ${lock}` : "python -m";
+    const bin = uv ? `uv run ${lock}` : "";
+    const script = uv ? `uv run ${lock} python` : "python";
     text = (k) =>
       T.commands[k]
         .replaceAll("{run}", run)
@@ -841,7 +843,11 @@ function plan(lang, step, ctx) {
   }
 
   if (lang === "python") {
-    const need = (t) => pyTool(cwd, t);
+    const need = (t) => {
+      const found = pyTool(cwd, t);
+      // Probed without judging the lock, so that an outdated one fails the step and does not fall back to a tool on PATH.
+      return found && ctx.enforce && found[0] === "uv" ? ["uv", "run", "--locked", t] : found;
+    };
     const tgt = scoped && files ? safeNames(files) : ["."];
     if (step === "format" || step === "lint") {
       const ruff = need("ruff");
@@ -2556,6 +2562,7 @@ function mainRun(argv, cwd, env, cleanups) {
       base,
       mb,
       mode,
+      enforce: o.enforce,
       env: env2,
       cleanups,
       toml: LANG_DIR[lang] ? loadLang(scriptDir, lang) : null,

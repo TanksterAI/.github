@@ -22,7 +22,7 @@ and the pinned ast-grep version come from `versions.toml` there. ast-grep is
 checked against that pin and reported MISSING on a mismatch; this script makes
 no network call, so it never installs it. Go's `arch` step runs only for a
 repository that has a `.go-arch-lint.yml`. In a repository with a `uv.lock`,
-Python's own commands are looked for, and run, through `uv run --frozen` first.
+Python's own commands are looked for through `uv run --frozen` first, and run through it (`--locked` under `--enforce`).
 
 A command that is not installed is MISSING. One that is installed and itself
 exits with the shell's "not found" code has failed.

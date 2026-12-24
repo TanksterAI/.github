@@ -141,6 +141,8 @@ jobs:
           cargo clippy "${args[@]}"
         env:
           CLIPPY_ARGS: ${{ inputs.clippy-args }}
+          # "-D warnings" misses Cargo's own warnings, such as a workspace member without [lints].
+          CARGO_BUILD_WARNINGS: deny
 
       - name: Test
         run: |
