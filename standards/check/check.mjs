@@ -380,15 +380,39 @@ export function childEnv(source, extra = {}, refused = null) {
 
 // -------------------------------------------------------------------- languages
 
+const MANIFESTS = {
+  typescript: ["package.json"],
+  python: ["pyproject.toml", "setup.py", "setup.cfg", "requirements.txt"],
+  rust: ["Cargo.toml"],
+  go: ["go.mod"],
+};
 export function detectLanguages(cwd) {
-  const has = (f) => existsSync(join(cwd, f));
-  const langs = [];
-  if (has("package.json")) langs.push("typescript");
-  if (["pyproject.toml", "setup.py", "setup.cfg", "requirements.txt"].some(has))
-    langs.push("python");
-  if (has("Cargo.toml")) langs.push("rust");
-  if (has("go.mod")) langs.push("go");
-  return langs;
+  return Object.keys(MANIFESTS).filter((lang) =>
+    MANIFESTS[lang].some((f) => existsSync(join(cwd, f))),
+  );
+}
+
+const SOURCE = {
+  typescript: /\.(ts|tsx|js|jsx|mjs|cjs|mts|cts)$/,
+  python: /\.(pyi?|ipynb)$/,
+  rust: /\.rs$/,
+  go: /\.go$/,
+};
+// What the sync writes into a repository is not its own source: a dropped language must not be kept alive by it.
+const KIT_FILE =
+  /^(standards\/|scripts\/(ratchet|mutmut-diff)\.py$|\.dependency-cruiser\.mjs$|[\w.-]+\.(config|shared)\.[cm]?[jt]s$)/;
+/** Languages whose manifest the base has and this tree does not, though their source files are still here. */
+function droppedLanguages(cwd, mb, present) {
+  const gone = Object.keys(MANIFESTS).filter(
+    (lang) => !present.includes(lang) && MANIFESTS[lang].some((f) => !baseFile(cwd, mb, f).absent),
+  );
+  if (!gone.length) return [];
+  const listed = names(git(cwd, "ls-files", "-z", "--cached", "--others", "--exclude-standard"));
+  return gone.filter(
+    (lang) =>
+      listed === null ||
+      listed.some((f) => !KIT_FILE.test(f) && SOURCE[lang].test(f) && existsSync(join(cwd, f))),
+  );
 }
 
 const EXT = {
@@ -679,8 +703,11 @@ function tomlPlan(lang, step, ctx) {
   }
   const absent = keys.find((k) => typeof T.commands[k] !== "string");
   if (absent) return { status: "missing", detail: `no "${absent}" command in ${T.file}` };
-  if (step === "arch" && !existsSync(join(cwd, ".go-arch-lint.yml")))
+  if (step === "arch" && !existsSync(join(cwd, ".go-arch-lint.yml"))) {
+    if (ctx.enforce && ctx.mb && !baseFile(cwd, ctx.mb, ".go-arch-lint.yml").absent)
+      return { status: "missing", detail: "the base has .go-arch-lint.yml and this tree does not" };
     return { status: "skip", detail: "no .go-arch-lint.yml: layer boundaries are not configured" };
+  }
   const env = {};
   let runner = [];
   let text = (k) => T.commands[k];
@@ -2542,6 +2569,15 @@ function mainRun(argv, cwd, env, cleanups) {
   const delegated = new Map(); // languages whose test step is run by their coverage step
   let executed = 0; // steps whose command ran to an answer
   const nothingToDo = new Set(); // rows with no changed file of their language
+
+  if (o.enforce && mb)
+    for (const language of droppedLanguages(cwd, mb, langs))
+      rows.push({
+        language,
+        step: "manifest",
+        status: "missing",
+        detail: `the base has ${MANIFESTS[language].join(" or ")} and this tree does not, but its source files remain`,
+      });
 
   for (const lang of langs) {
     let pkg = {};

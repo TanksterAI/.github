@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { chmodSync, copyFileSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
-import { CHECK, git, installCheck, exists, landed, makeRepo, makeTools, realPython, run, tempDir, TS_FULL, TS_PKG, write } from './helpers.mjs';
+import { CHECK, git, installCheck, exists, landed, makeRepo, makeTools, realGo, realPython, run, tempDir, TS_FULL, TS_PKG, write } from './helpers.mjs';
 
 const ALL = ['npm', 'python3', 'python', 'ruff', 'mypy', 'pytest', 'mutmut', 'cargo'];
 const q = (o = {}) => ({ version: 1, ...o });
@@ -577,4 +577,13 @@ test('enforced, a step the base branch already skips is still skipped, command f
   const r = run(dir, ['--enforce', '--base', 'main'], { bin: makeTools(ALL).bin });
   assert.equal(r.code, 0, r.all);
   assert.match(r.out, /SKIP\s+python\s+imports\s+skipped in quality\.json/);
+});
+
+test('go: under --enforce, deleting .go-arch-lint.yml does not turn the layer check into a silent skip', () => {
+  const script = installCheck({ go: { commands: realGo().commands.text, versions: realGo().versions.text } });
+  const dir = topic({ 'go.mod': 'module x\n\ngo 1.0\n', 'a.go': 'package x\n', '.go-arch-lint.yml': 'version: 3\n' });
+  rmSync(join(dir, '.go-arch-lint.yml')); commit(dir);
+  const r = run(dir, ['--enforce', '--only', 'arch', '--base', 'main'], { bin: makeTools(['go', 'go-arch-lint']).bin, script });
+  assert.equal(r.code, 1, r.all);
+  assert.match(r.out, /MISSING\s+go\s+arch\s+the base has \.go-arch-lint\.yml/);
 });

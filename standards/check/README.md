@@ -125,6 +125,8 @@ is on whatever either file says, a tool that gives no answer in
 time fails, and so does a run in which no step ran (except under `lint_scope`
 `diff`, when the change holds no file for any step asked for). `--fast` looks at staged
 files, which a CI checkout does not have, so the enforce lane needs another mode.
+It also fails a language whose manifest the base has and the branch deleted while
+its source files remain, and a Go repository that deleted `.go-arch-lint.yml`.
 
 ## Floors and the environment contract
 

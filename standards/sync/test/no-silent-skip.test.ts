@@ -80,9 +80,9 @@ function tools(lang: Lang): string {
   if (lang === "python") {
     const report = 'case "$*" in *"output-format json"*) echo "[]";; *"--help"*) echo "--cov --cov-fail-under";; esac';
     for (const name of ["ruff", "mypy", "pytest", "lint-imports", "vulture"]) shim(bin, name, report);
-    shim(bin, "python", report);
-    // The ratchet helper is run for real; only `python3 -m <tool>` is a stand-in.
-    shim(bin, "python3", `case "$1" in -m) ${report};; *) exec ${which("python3")} "$@";; esac`);
+    // The ratchet helper is run for real under either name; only `python -m <tool>` is a stand-in.
+    for (const name of ["python", "python3"])
+      shim(bin, name, `case "$1" in -m) ${report};; *) exec ${which("python3")} "$@";; esac`);
     shim(bin, "ast-grep", `case "$*" in --version) echo "ast-grep ${pin("python")}";; esac`);
   }
   if (lang === "rust") {
@@ -174,5 +174,27 @@ for (const lang of Object.keys(NEEDS) as (keyof typeof NEEDS)[]) {
     rmSync(join(dir, `.ast-grep/${lang}`), { recursive: true });
     const result = enforce(dir, tools(lang));
     assert.equal(result.code, 1, result.output);
+  });
+}
+
+for (const [lang, manifest, source] of [
+  ["python", "pyproject.toml", "app.py"],
+  ["typescript", "package.json", "app.ts"],
+] as const) {
+  test(`${lang}: deleting ${manifest} beside another language does not drop its checks in silence`, () => {
+    const other = lang === "python" ? "typescript" : "python";
+    const dir = tmp("std-noskip-mixed-");
+    for (const [rel, text] of Object.entries({ ...SOURCES[lang], ...SOURCES[other], [source]: "" })) put(dir, rel, text);
+    assert.equal(sync(REAL_STANDARDS, dir, "--write").code, 0);
+    git(dir, "init", "-q", "-b", "main");
+    git(dir, "add", "-A");
+    git(dir, "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", "commit", "-qm", "init");
+    rmSync(join(dir, manifest));
+    const result = enforce(dir, tools(other));
+    const row = result.rows.find((r) => r.step === "manifest");
+    assert.deepEqual([row?.language, row?.status], [lang, "missing"], result.output);
+    assert.equal(result.code, 1, result.output);
+    rmSync(join(dir, source));
+    assert.ok(!enforce(dir, tools(other)).rows.some((r) => r.step === "manifest"));
   });
 }
