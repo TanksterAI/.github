@@ -47,6 +47,8 @@ const INSTALLED = [
   'typescript-eslint',
   'eslint-plugin-functional',
   'eslint-plugin-sonarjs',
+  'eslint-plugin-unicorn',
+  'ts-pattern',
   '@eslint-community/eslint-plugin-eslint-comments',
   '@ast-grep/cli',
   'dependency-cruiser',
@@ -145,6 +147,8 @@ const LINT_PACKAGES = [
   'eslint',
   'eslint-plugin-functional',
   'eslint-plugin-sonarjs',
+  'eslint-plugin-unicorn',
+  'ts-pattern',
   'knip',
   'typescript-eslint',
 ];

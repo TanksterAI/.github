@@ -49,6 +49,7 @@ export const ALLOWED_PATHS = Object.freeze([
   "standards/typescript/mutate-diff.mjs",
   "standards/lint/lint.config.json",
   "standards/lint/house.mjs",
+  "standards/lint/match-rules.ts",
   "standards/lint/counts.mjs",
   "standards/lint/ratchet.py",
   "standards/lint/no-baseline.json",

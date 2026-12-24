@@ -19,14 +19,17 @@ export function fragment(profile) {
   if (!chosen)
     throw new Error(`unknown repo type ${profile}: use ${Object.keys(profiles).join(', ')}`);
   const aliases = chosen.aliases ?? {};
-  const devDependencies = {};
-  for (const name of chosen.devDependencies) {
+  const pinned = (name) => {
     const target = aliases[name];
     const version = tools[target ?? name];
     if (!version) throw new Error(`no pinned version for ${target ?? name}`);
-    devDependencies[name] = target ? `npm:${target}@${version}` : version;
-  }
-  return { scripts: chosen.scripts, devDependencies };
+    return [name, target ? `npm:${target}@${version}` : version];
+  };
+  return {
+    scripts: chosen.scripts,
+    dependencies: Object.fromEntries(chosen.dependencies.map(pinned)),
+    devDependencies: Object.fromEntries(chosen.devDependencies.map(pinned)),
+  };
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {

@@ -6,6 +6,7 @@ the file that applies it. This page only points.
 - Ignore list, read by every tool that can read a JSON file: [`lint.config.json`](lint.config.json)
 - Untyped and typed ESLint rules, one shared suppressions file: [`eslint.shared.mjs`](eslint.shared.mjs)
 - House ESLint rules that no published plugin has: [`house.mjs`](house.mjs)
+- ts-pattern branching rules: [`match-rules.ts`](match-rules.ts)
 - Import boundaries for source, tests and mocks: [`depcruise.shared.mjs`](depcruise.shared.mjs)
 - The per-rule count collector, which reads every tool and prints JSON: [`counts.mjs`](counts.mjs)
 - The count ratchet, shared by every language and byte-identical across repositories: [`ratchet.py`](ratchet.py)
@@ -24,6 +25,26 @@ Thresholds and levels live in the config files above, never in this page or in t
 
 The files a repository copies, and where they go, are listed once, in
 [the TypeScript README](../typescript/README.md).
+
+## Branching with ts-pattern
+
+`switch` and `else if` chains over one value become `match()`, ending in `.exhaustive()`. `.otherwise()`
+and `.with(P._)` are for open input only. Zod stays the validator at the boundary and the source of
+branded types. A state transition matches the pair:
+
+```ts
+const next = (state: 'idle' | 'busy', event: 'start' | 'stop') =>
+  match([state, event] as const)
+    .with(['idle', 'start'], () => 'busy' as const)
+    .with(['busy', 'stop'], () => 'idle' as const)
+    .with(['idle', 'stop'], ['busy', 'start'], () => state)
+    .exhaustive();
+```
+
+The compiler checks every combination, and that cost multiplies: keep a tuple to a few small unions
+(a few hundred combinations can take minutes and gigabytes), and split larger state machines by
+state. `.exhaustive()` trusts type guards and class shapes. Give a generic value its union,
+`match<State>(value)`.
 
 ## Adopting with a backlog
 

@@ -19,6 +19,7 @@
     {"path": "standards/typescript/mutate-diff.mjs", "source": "typescript/mutate-diff.mjs", "root": "standards", "mode": "managed", "languages": ["node"]},
     {"path": "standards/lint/lint.config.json", "source": "lint/lint.config.json", "root": "standards", "mode": "managed", "languages": ["node"]},
     {"path": "standards/lint/house.mjs", "source": "lint/house.mjs", "root": "standards", "mode": "managed", "languages": ["node"]},
+    {"path": "standards/lint/match-rules.ts", "source": "lint/match-rules.ts", "root": "standards", "mode": "managed", "languages": ["node"]},
     {"path": "standards/lint/counts.mjs", "source": "lint/counts.mjs", "root": "standards", "mode": "managed", "languages": ["node"]},
     {"path": "standards/lint/ratchet.py", "source": "lint/ratchet.py", "root": "standards", "mode": "managed", "languages": ["node"]},
     {"path": "standards/lint/no-baseline.json", "source": "lint/no-baseline.json", "root": "standards", "mode": "managed", "languages": ["node"]},
