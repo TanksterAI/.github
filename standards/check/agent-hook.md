@@ -94,7 +94,7 @@ is printed too.
 `--edit-hook` reads the edited file's path from the hook input and runs lint and
 type-check for its language; a failure exits 2 and is shown to the agent. The
 edit has already happened: this cannot undo it. It does nothing unless
-`.github/quality.json` sets `"edit_hook": true`, here or at the base, so editing
+`.github/quality.json` sets `"edit_hook": true`, here or where the branch left the base, so editing
 the file does not switch it off unnoticed. Set it only once lint and
 type-check pass on the whole repository, or every edit reports old findings.
 

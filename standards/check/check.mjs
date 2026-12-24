@@ -2394,7 +2394,7 @@ function editHook(o, cwd, env, cleanups) {
   const path = hookInput().tool_input?.file_path;
   const cfg = loadConfig(cwd);
   if (typeof path !== "string") return 0;
-  // On in the working tree or at the base: an edit to quality.json must not switch this off without a word.
+  // On in the working tree or where the branch left the base: an edit to quality.json must not switch this off without a word.
   if (cfg.raw.edit_hook !== true && !editHookAtBase(cwd, o.base, env)) return 0;
   let file;
   try {
@@ -2423,7 +2423,9 @@ function editHook(o, cwd, env, cleanups) {
 
 function editHookAtBase(cwd, baseArg, env) {
   const base = resolveBase(cwd, baseArg, env);
-  const text = base && baseFile(cwd, base, ".github/quality.json").text;
+  // The merge base, not the base's tip: a branch cut before the base turned the hook on has switched nothing off.
+  const from = base && (mergeBase(cwd, base) || base);
+  const text = from && baseFile(cwd, from, ".github/quality.json").text;
   try {
     return JSON.parse(text).edit_hook === true;
   } catch {

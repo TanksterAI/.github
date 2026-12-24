@@ -125,6 +125,19 @@ test('edit hook: switching it off in the working tree does not switch it off, an
   }
 });
 
+test('edit hook: a branch cut before the base turned it on stays off', () => {
+  const dir = makeRepo(FILES);
+  git(dir, 'checkout', '-q', '-b', 'topic');
+  git(dir, 'checkout', '-q', 'main');
+  write(dir, '.github/quality.json', ON);
+  git(dir, 'add', '-A');
+  git(dir, 'commit', '-qm', 'on');
+  git(dir, 'checkout', '-q', 'topic');
+  const r = hook(dir, '--edit-hook', edit(dir, 'a.ts'), failing());
+  assert.equal(r.code, 0, r.out + r.err);
+  assert.equal(r.calls.length, 0, r.calls.join('\n'));
+});
+
 test('edit hook: a step that could not run is said on stdout', () => {
   const dir = makeRepo({ ...FILES, '.github/quality.json': ON, 'package.json': { scripts: {} } });
   const r = hook(dir, '--edit-hook', edit(dir, 'a.ts'));
