@@ -2316,7 +2316,7 @@ options
   --base REF       branch to judge against (default: GITHUB_BASE_REF, else origin/HEAD, main, master)
   --advisory       report failures but exit 0
   --enforce        nothing passes unchecked (the CI enforce lane): a base that cannot be compared with exits 2, strict_missing
-                   is on unless the base says otherwise, a tool that does not answer fails, and so does a run of no step
+                   is on whatever quality.json says, a tool that does not answer fails, and so does a run of no step
   --json           machine-readable summary on stdout (command output goes to stderr)
   --summary-file F append a markdown summary (use $GITHUB_STEP_SUMMARY in CI)
   --help
@@ -2463,7 +2463,11 @@ function mainRun(argv, cwd, env, cleanups) {
   const ratcheted = baseRaw
     ? ratchet(baseRaw, cfgFile.raw, o.enforce)
     : { violations: [], effective: withDefaults(cfgFile.raw, o.enforce) };
-  const cfg = ratcheted.effective;
+  // Where the check is enforced, no quality.json may let a step that could not run pass.
+  const cfg = {
+    ...ratcheted.effective,
+    strict_missing: o.enforce || ratcheted.effective.strict_missing,
+  };
 
   const stepsWanted = o.only ? [...o.only] : [...MODES[mode], ...(o.mutation ? ["mutation"] : [])];
   // test is planned before coverage whatever order --only names them in, since one can stand in for the other.

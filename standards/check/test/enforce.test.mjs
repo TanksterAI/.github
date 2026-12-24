@@ -151,12 +151,12 @@ test('enforced, a run of no step fails: --fast in a CI checkout, a repository wi
   assert.match(run(off, ['--enforce', '--base', 'main'], { bin: makeTools(ALL).bin }).out, /--enforce: no step ran/);
 });
 
-test('enforced, a missing script or tool fails unless the base says otherwise', () => {
+test('enforced, a missing script or tool fails, whatever the base says', () => {
   const dir = topic({ 'package.json': TS_PKG });
   assert.equal(run(dir, ['--base', 'main'], { bin: makeTools(ALL).bin }).code, 0);
   assert.equal(run(dir, ['--enforce', '--base', 'main'], { bin: makeTools(ALL).bin }).code, 1);
   const lax = topic({ 'package.json': TS_PKG, '.github/quality.json': q({ strict_missing: false }) });
-  assert.equal(run(lax, ['--enforce', '--base', 'main'], { bin: makeTools(ALL).bin }).code, 0, 'reviewed on the base');
+  assert.equal(run(lax, ['--enforce', '--base', 'main'], { bin: makeTools(ALL).bin }).code, 1, 'the base cannot switch it off');
 });
 
 test('enforced, manifests only in a subdirectory fail: nothing was found to check', () => {

@@ -121,7 +121,7 @@ passes) it exits 2; without it, or with `--advisory`, it is a warning and the
 exit code is unchanged.
 
 `--enforce` also closes the other ways to pass without checking: `strict_missing`
-is on unless the base commit's file turns it off, a tool that gives no answer in
+is on whatever either file says, a tool that gives no answer in
 time fails, and so does a run in which no step ran (except under `lint_scope`
 `diff`, when the change holds no file for any step asked for). `--fast` looks at staged
 files, which a CI checkout does not have, so the enforce lane needs another mode.
