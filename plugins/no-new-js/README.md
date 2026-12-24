@@ -61,8 +61,9 @@ JavaScript. The repository lists each one in
   `files`.
 - A list that cannot be checked refuses the call.
 
-The GitHub connector's writes do not read the list, and the CI gate does not
-know it yet, so it still fails a pull request that adds a listed file.
+The GitHub connector's writes do not read the list. Nor does the proposed CI
+gate (#117), which, once in force, would fail a pull request that adds a listed
+file.
 
 ## When Node is missing or too old
 
@@ -74,16 +75,21 @@ aliases. With no `grep`, or any other failure, every call is refused.
 ## On the owner's computer
 
 The hook cannot read its files. **Commits and pushes through `device_bash` are
-allowed**, by the owner's decision: Git hooks, where installed, check them at
-commit, and the CI gate checks them at merge. This applies to `device_bash`
-only. Writes to a JavaScript file there are still refused unless the command
-first shows the file exists: `[ -f old.mjs ] && echo x >> old.mjs`. Copying a
+allowed**, by the owner's decision, to be checked later by Git hooks at commit
+and the CI gate at merge. **Neither is in force yet** (Git hooks, #109; CI gate,
+#117), so today nothing else checks a `device_bash` commit. The allowance applies
+to `device_bash` only. Writes to a JavaScript file there are still refused unless
+the command first shows the file exists: `[ -f old.mjs ] && echo x >> old.mjs`. Copying a
 JavaScript file there with `device_commit_files` is refused.
 
 ## What it does not stop
 
-The CI gate and Git hooks remain the check for these.
+The CI gate (#117) and Git hooks (#109) are meant to catch these, but **neither
+is in force yet**, so today nothing else does.
 
+- An agent can move the local `origin/main` ref (`git update-ref`, or
+  `git fetch . +HEAD:refs/remotes/origin/main`) and so grant itself an exception,
+  or make committed JavaScript count as already there.
 - Files made by `cp`, `mv`, `sed`, `dd`, `ln`, archives, generators or any
   script. The command that makes them runs, but cannot also commit or push.
   Inside a repository the after-command report names them, and a commit or push
