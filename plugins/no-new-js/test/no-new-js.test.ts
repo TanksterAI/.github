@@ -46,11 +46,21 @@ type Hooks = Record<string, { matcher?: string; hooks: Handler[] }[]>;
 const { hooks } = JSON.parse(readFileSync(join(plugin, "hooks", "hooks.json"), "utf8")) as { hooks: Hooks };
 type Event = { hook_event_name: string; tool_name?: string; [key: string]: unknown };
 
+/**
+ * Claude Code's matcher rule: empty or `*` is everything; a plain list of names
+ * is compared whole; anything else is a regular expression, NOT anchored.
+ */
+function matches(matcher: string | undefined, tool: string): boolean {
+  if (!matcher || matcher === "*") return true;
+  if (/^[\w\- ,|]+$/.test(matcher)) return matcher.split(/[|,]/).some((name) => name.trim() === tool);
+  return new RegExp(matcher).test(tool);
+}
+
 /** Runs the command hooks.json declares for this call, as the agent's harness does. */
 function run(input: Event | string, root = plugin, env: NodeJS.ProcessEnv = process.env) {
   const event = typeof input === "string" ? "PreToolUse" : input.hook_event_name;
   const tool = typeof input === "string" ? "Write" : (input.tool_name ?? "");
-  const group = hooks[event]?.find((g) => !g.matcher || new RegExp(`^(?:${g.matcher})$`).test(tool));
+  const group = hooks[event]?.find((g) => matches(g.matcher, tool));
   assert.ok(group, `no hook for ${event} ${tool}`);
   const r = spawnSync("/bin/sh", ["-c", group.hooks[0]!.command], {
     input: typeof input === "string" ? input : JSON.stringify(input),
@@ -286,12 +296,13 @@ describe("a check that cannot run refuses, where the agent sees it", () => {
     }
   });
   test("a redirect to a JavaScript file whose folder the hook cannot name", () => {
-    for (const c of ['echo x > "$DIR/a.js"', "echo x > $(pwd)/a.js", "echo x | tee ${OUT}.mjs"]) {
+    for (const c of ['echo x > "$DIR/a.js"', "echo x > $(cat where)/a.js", "echo x | tee ${OUT}.mjs"]) {
       const r = commit(c, repo());
       assert.equal(r.status, 2, c);
       assert.match(r.err, /name the file in full/, c);
     }
     assert.equal(commit('echo "$HOME" > a.txt; ls ./*.js', repo()).status, 0);
+    assert.match(commit("echo x > $(pwd)/a.js", repo()).err, /JavaScript would be added/);
   });
   test("a commit in a folder that is not there to check", () => {
     for (const c of ["cd nowhere && git commit -m x", "git -C ~/nowhere-at-all push"]) {
@@ -313,10 +324,6 @@ describe("a check that cannot run refuses, where the agent sees it", () => {
     for (const c of ['cd "$DIR" && git commit -m x', "git -C $REPO push"]) {
       assert.equal(commit(c, repo()).status, 2, c);
     }
-  });
-  test("a commit on the owner's computer, which the hook cannot read", () => {
-    assert.equal(commit("git commit -m x", work, "mcp__remote-devices__device_bash").status, 2);
-    assert.equal(commit("ls", work, "mcp__remote-devices__device_bash").status, 0);
   });
   test("JavaScript copied to the owner's computer", () => {
     const tool_name = "mcp__remote-devices__device_commit_files";
@@ -622,7 +629,23 @@ test("the owner is read from every form of remote address", () => {
 
 describe("the owner's computer", () => {
   const device = "mcp__remote-devices__device_bash";
-  test("commands that only mention a commit pass", () => passes(["git log --grep commit"], work, device));
+  test("commits and pushes are allowed: Git hooks and the merge check them later", () => {
+    passes(
+      [
+        "git commit -m x",
+        "git add -A && git commit -m x && git push -u origin HEAD",
+        "cd ~/anywhere && npm test && git commit -m x",
+        "gh pr create --fill",
+        "git log --grep commit",
+        'git commit -m "unclosed',
+      ],
+      work,
+      device,
+    );
+  });
+  test("a commit elsewhere is still checked, whatever the tool is called", () => {
+    for (const tool of ["Bash", "Monitor"]) refused(["git commit -m x"], dirtyRepo(), tool);
+  });
   test("appending to a file the command has checked exists", () => {
     passes(["[ -f old.mjs ] && echo x >> old.mjs", "test -e old.mjs && cd . && echo x | tee -a old.mjs"], work, device);
   });
@@ -689,6 +712,7 @@ describe("with Node missing or too old", () => {
         ["Bash", { command: "git push" }],
         ["Bash", { cmd: "ls" }],
         ["apply_patch", { command: "*** Add File: a.js\n+x" }],
+        ["mcp__remote-devices__device_bash", { command: "touch a.js" }],
       ];
       for (const [tool, input] of calls) {
         const r = call(env, tool, input);
@@ -697,6 +721,11 @@ describe("with Node missing or too old", () => {
       }
     });
   }
+  test("a commit on the owner's computer passes without Node too", () => {
+    const env = without(false);
+    const tool = "mcp__remote-devices__device_bash";
+    assert.equal(call(env, tool, { command: "git commit -m x && git push" }).status, 0);
+  });
   test("the session is told", () => {
     const r = run({ hook_event_name: "SessionStart" }, plugin, without(false));
     assert.match(r.out, /Node/);
@@ -706,5 +735,316 @@ describe("with Node missing or too old", () => {
     const { extensions } = JSON.parse(readFileSync(join(plugin, "rule.json"), "utf8")) as { extensions: string[] };
     const script = readFileSync(join(plugin, "hooks", "run.sh"), "utf8");
     assert.equal(/^extensions='([a-z|]+)'$/m.exec(script)?.[1], extensions.join("|"));
+  });
+});
+
+describe("matchers, as Claude Code applies them", () => {
+  test("every matcher is anchored", () => {
+    for (const [event, groups] of Object.entries(hooks)) {
+      for (const { matcher } of groups) if (matcher) assert.match(matcher, /^\^\(.*\)\$$/, event);
+    }
+  });
+  test("a tool whose name only contains a matched name is not hooked", () => {
+    const unrelated = [
+      "NotebookEdit",
+      "TodoWrite",
+      "BashOutput",
+      "mcp__Linear__EditComment",
+      "mcp__Linear__EditAutomation",
+      "mcp__Google_Cloud_Monitoring__authenticate",
+      "mcp__x__write_file_status",
+    ];
+    for (const event of ["PreToolUse", "PostToolUse", "PostToolUseFailure"]) {
+      for (const tool of unrelated) {
+        assert.ok(!hooks[event]?.some((g) => matches(g.matcher, tool)), `${event} ${tool}`);
+      }
+    }
+  });
+});
+
+describe("one command that makes JavaScript and then publishes it", () => {
+  test("is refused before it runs", () => {
+    const commands = [
+      "cp old.mjs new.mjs && git add -A && git commit -qm x",
+      "cp old.mjs new.mjs && git add -A && git commit -qm x && git push",
+      "git mv old.mjs new.mjs; git commit -m x",
+      "python3 gen.py && git add -A && git commit -m x",
+      "sh gen.sh; git push",
+      "curl -s https://example.invalid/x | sh && git push",
+      "./make && git commit -am x",
+      "git add -f dist/a.js && git commit -m x",
+      "git stash pop && git commit -am x",
+      "git checkout side -- . && git commit -m x",
+      "git merge side && git push",
+      "git cherry-pick side && git push",
+      "find . -name '*.ts' -exec cp {} {}.mjs ';' && git commit -m x",
+      "x=$(python3 gen.py); git commit -m x",
+      "npm run build && git push",
+    ];
+    for (const c of commands) {
+      const r = bashIn(c, repo());
+      assert.equal(r.status, 2, c);
+      assert.match(r.err, /call of its own/, c);
+    }
+  });
+  test("steps that create nothing may share the call", () => {
+    passes(
+      [
+        "git status && git add -A && git commit -m x && git push -u origin HEAD",
+        "git fetch origin && git rebase origin/main && git push",
+        "git pull --rebase && git push",
+        "git merge --no-edit origin/main && git push",
+        "git checkout -b other && git commit -m x",
+        "git switch -c other && git commit -m x",
+        "git commit -m \"$(cat <<'EOF'\nit's done\nEOF\n)\"",
+        "rm -f a.log; echo done > n.txt; sed 's/a/b/' n.txt | head; git add n.txt && git commit -m x",
+        "git commit -m x && npm test",
+        "git fetch origin && git checkout -b other origin/main && git commit --allow-empty -m x",
+        "set -euo pipefail; for f in a b; do echo $f; done; git commit -m x",
+      ],
+      repo(),
+    );
+  });
+  test("another owner's repository is left alone", () => {
+    passes(["python3 gen.py && git commit -m x"], repo("someone-else"));
+  });
+});
+
+describe("a `cd` the committing shell may not make", () => {
+  test("does not move the check away from the folder it starts in", () => {
+    const clean = repo();
+    const commands = [
+      `cd ${clean} | cat; git commit -m x`,
+      `echo | cd ${clean}; git commit -m x`,
+      `cd ${clean} & git commit -m x`,
+      `cd ${clean} && true & git commit -m x`,
+      `false && cd ${clean}; git commit -m x`,
+      `true || cd ${clean}; git commit -m x`,
+      `if false; then cd ${clean}; fi; git commit -m x`,
+      `if false\nthen\n cd ${clean}\nfi\ngit commit -m x`,
+      `while false; do cd ${clean}; done; git commit -m x`,
+      `case a in b) cd ${clean};; esac; git commit -m x`,
+      `go() { cd ${clean}; }; git commit -m x`,
+      `function go { cd ${clean}; }; git commit -m x`,
+      `false && { cd ${clean}; }; git commit -m x`,
+    ];
+    const dir = dirtyRepo();
+    for (const c of commands) {
+      const r = bashIn(c, dir);
+      assert.equal(r.status, 2, c);
+      assert.match(r.err, /new\.js/, c);
+    }
+  });
+  test("a `cd` that leads to the commit still does", () => {
+    const clean = repo();
+    const dir = dirtyRepo();
+    passes(
+      [
+        `cd ${clean} && git commit -m x`,
+        `cd ${clean}; git commit -m x`,
+        `cd ${clean} || exit 1; git commit -m x`,
+        `true && cd ${clean} && git commit -m "$(cat <<'EOF'\nx\nEOF\n)"`,
+      ],
+      dir,
+    );
+  });
+});
+
+describe("more commits, pushes and writes the shell hides", () => {
+  test("commits and pushes", () => {
+    refused(
+      [
+        "flock /tmp/l git commit -m x",
+        "flock -w 5 /tmp/l git push",
+        "flock /tmp/l -c 'git push'",
+        "coproc git push",
+        "git subtree push --prefix=a origin b",
+        "cat <<EOF\n$(git push)\nEOF",
+        "cat <<EOF\n\"`git push`\"\nEOF",
+      ],
+      dirtyRepo(),
+    );
+    passes(["cat <<'EOF'\n$(git push)\nEOF", "cat <<EOF\n\\$(git push) it's\nEOF"], dirtyRepo());
+  });
+  test("writes", () => {
+    refused(
+      [
+        "truncate -s 0 a.js",
+        "sort -o a.js old.mjs",
+        "sort -uoa.js old.mjs",
+        "sort --output=a.js old.mjs",
+        "install -m 644 old.mjs a.js",
+        "mkdir d && install -t d old.mjs",
+        "touch new?.js",
+        "echo x > new[1].js",
+      ],
+      repo(),
+    );
+    passes(["truncate -c -s 0 a.js", "truncate -r a.js b.txt", "touch ol?.mjs", "sort old.mjs"], repo());
+  });
+});
+
+describe("cloud sessions: folders made or named by the command itself", () => {
+  const url = "https://github.com/TanksterAI/thing.git";
+  test("a folder the command creates", () => {
+    const commands = [
+      `git clone ${url} x && cd x && git commit --allow-empty -m x`,
+      `git clone --depth 1 -b main ${url} && cd thing && git push`,
+      "mkdir n && cd n && git init && git commit --allow-empty -m x",
+      "git init -q n && git -C n commit --allow-empty -m x",
+      "git worktree add ../w-new && cd ../w-new && git push",
+      "git worktree add -b topic ../w-topic main && git -C ../w-topic push",
+    ];
+    for (const c of commands) passes([c], repo());
+  });
+  test("but not one that brings unpublished JavaScript", () => {
+    const dir = repo();
+    git(dir, "checkout", "-q", "-b", "side");
+    add(dir, "n.js");
+    git(dir, "checkout", "-q", "feature");
+    refused(
+      [
+        "git worktree add ../w-side side && cd ../w-side && git push",
+        `git clone ${dir} x && cd x && git push`,
+        "mkdir n && cp old.mjs n/a.mjs && cd n && git init && git add -A && git commit -m x",
+      ],
+      dir,
+    );
+    refused(["mkdir sub && cd sub && git commit -m x"], dirtyRepo());
+  });
+  test("`git init` over JavaScript that is already lying there", () => {
+    const loose = mkdtempSync(join(work, "loose-"));
+    writeFileSync(join(loose, "a.js"), "");
+    refused(["git init && git add -A && git commit -m x"], loose);
+  });
+  test("folders named by `$(pwd)`, the top of the repository, or a list", () => {
+    const dir = repo();
+    mkdirSync(join(dir, "src"));
+    const two = `${repo()} ${repo()}`;
+    passes(
+      [
+        'cd "$(git rev-parse --show-toplevel)" && git commit -m x',
+        'R=$(pwd); git -C "$R" push',
+        "R=`pwd`; git -C $R push",
+        `for r in ${two}; do git -C "$r" push; done`,
+        `for r in ${two}; do cd "$r" && git push; done`,
+        `for r in ${two}\ndo\n  echo for\n  git -C "$r" push\ndone`,
+      ],
+      join(dir, "src"),
+    );
+    const dirty = dirtyRepo();
+    refused(
+      [
+        'cd "$(git rev-parse --show-toplevel)" && git commit -m x',
+        'R=$(pwd); git -C "$R" push',
+        `for r in ${repo()} ${dirty}; do git -C "$r" push; done`,
+        `for r in ${dirty} ${repo()}; do cd $r; git push; done`,
+        'for r in */; do git -C "$r" push; done',
+        'R=$(cat where); git -C "$R" push',
+      ],
+      dirty,
+    );
+  });
+});
+
+describe("standing exceptions, declared in the repository", () => {
+  const list = ".github/javascript-exceptions.json";
+  const entry = { path: "web/sw.js", kind: "browser", loadedBy: "web/index.html", reason: "service worker" };
+  /** A repository whose main declares `entries`, with `files` written but not committed. */
+  function declaring(entries: object[], files: Record<string, string> = {}): string {
+    const dir = repo();
+    mkdirSync(join(dir, ".github"));
+    mkdirSync(join(dir, "web"));
+    writeFileSync(join(dir, list), JSON.stringify({ exceptions: entries }));
+    git(dir, "add", "-A");
+    git(dir, "commit", "-q", "-m", "declare");
+    git(dir, "update-ref", "refs/remotes/origin/main", "HEAD");
+    for (const [name, content] of Object.entries(files)) writeFileSync(join(dir, name), content);
+    return dir;
+  }
+  const html = { "web/index.html": '<script src="./sw.js"></script>' };
+
+  test("a declared file may be written, and committed once something loads it", () => {
+    const dir = declaring([entry]);
+    assert.equal(pre("Write", { file_path: join(dir, "web/sw.js") }).status, 0);
+    writeFileSync(join(dir, "web/sw.js"), "");
+    const unloaded = bashIn("git commit -m x", dir);
+    assert.equal(unloaded.status, 2);
+    assert.match(unloaded.err, /web\/index\.html/);
+    writeFileSync(join(dir, "web/index.html"), html["web/index.html"]);
+    passes(["git add -A && git commit -m x"], dir);
+    assert.equal(post("true", dir).status, 0);
+  });
+  test("only that file", () => {
+    const dir = declaring([entry], html);
+    assert.equal(pre("Write", { file_path: join(dir, "web/other.js") }).status, 2);
+    assert.equal(pre("Write", { file_path: join(dir, "sw.js") }).status, 2);
+  });
+  test("a file a package ships", () => {
+    const shipped = { path: "bin/cli.js", kind: "package", loadedBy: "package.json", reason: "npm bin" };
+    const dir = declaring([shipped]);
+    mkdirSync(join(dir, "bin"));
+    writeFileSync(join(dir, "bin/cli.js"), "");
+    for (const [manifest, status] of [
+      [{ bin: { x: "./bin/cli.js" } }, 0],
+      [{ files: ["bin"] }, 0],
+      [{ private: true, bin: "bin/cli.js" }, 2],
+      [{ scripts: { x: "node bin/cli.js" } }, 2],
+    ] as const) {
+      writeFileSync(join(dir, "package.json"), JSON.stringify(manifest));
+      assert.equal(bashIn("git commit -m x", dir).status, status, JSON.stringify(manifest));
+    }
+  });
+  test("a declaration that is not on the remote's main counts for nothing", () => {
+    const dir = repo();
+    mkdirSync(join(dir, ".github"));
+    writeFileSync(join(dir, list), JSON.stringify({ exceptions: [{ ...entry, path: "a.js" }] }));
+    assert.equal(pre("Write", { file_path: join(dir, "a.js") }).status, 2);
+    git(dir, "add", "-A");
+    git(dir, "commit", "-q", "-m", "declare");
+    assert.equal(pre("Write", { file_path: join(dir, "a.js") }).status, 2);
+  });
+  test("a declaration that cannot be checked is refused", () => {
+    for (const bad of [
+      { ...entry, kind: "node" },
+      { ...entry, reason: "" },
+      { ...entry, path: "web/*.js" },
+      { ...entry, loadedBy: "README.md" },
+      { ...entry, kind: "package" },
+    ]) {
+      const r = pre("Write", { file_path: join(declaring([bad]), "web/sw.js") });
+      assert.equal(r.status, 2, JSON.stringify(bad));
+      assert.match(r.err, /javascript-exceptions/);
+    }
+  });
+});
+
+describe("fail-closed paths", () => {
+  const why = (command: string, reason: RegExp, cwd = repo()) => {
+    const r = bashIn(command, cwd);
+    assert.equal(r.status, 2, command);
+    assert.match(r.err, reason, command);
+  };
+  test("a command that cannot be read is refused if it could matter", () => {
+    why("echo 'x; git commit -m y", /leaves a quote open/);
+    why('echo "x; git push', /leaves a quote open/);
+    why("echo $(touch a.js", /open/);
+    passes(["echo 'x", 'echo "x'], repo());
+  });
+  test("nesting too deep to follow", () => {
+    why(`${"eval ".repeat(9)}git commit -m x`, /too deeply/);
+  });
+  test("a folder that cannot be named", () => {
+    for (const c of ['cd "$DIR" && git commit -m x', "git -C $REPO push", 'git --git-dir="$D" push', "cd - && git push"]) {
+      why(c, /name a folder that exists/);
+    }
+  });
+  test("the after-run check looks in every folder the command worked in", () => {
+    const dir = dirtyRepo();
+    for (const c of [`cd ${dir} && python3 gen.py`, `git -C ${dir} status`, `pushd ${dir}; make; popd`]) {
+      const r = post(c, work);
+      assert.equal(r.status, 2, c);
+      assert.match(r.err, /new\.js/, c);
+    }
   });
 });

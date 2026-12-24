@@ -34,9 +34,12 @@ if matches '"tool_name" *: *"(Write|Edit|mcp__[^"]*__(write_file|edit_file|creat
   matches "\"(file_path|path|devicePath)\" *: *\"([^\"\\\\]|\\\\.)*\\.($extensions)\"" "$input" && refuse
   exit 0
 fi
+# On the owner's computer commits and pushes are allowed, so only a JavaScript name counts.
+words='|[^A-Za-z0-9_-](commit|push)[^A-Za-z0-9_-]'
+matches '"tool_name" *: *"mcp__[^"]*__device_bash"' "$input" && words=
 command -v sed >/dev/null 2>&1 || broken
 # The command alone: a description or a folder name is not what runs.
 ran=$(printf '%s' "$input" | grep -Eo "\"command\" *: *$string" | sed 's/^"command" *: *"/ /; s/"$/ /')
 [ -n "$ran" ] || broken
-matches "\\.($extensions)([^A-Za-z0-9_.]|\$)|[^A-Za-z0-9_-](commit|push)[^A-Za-z0-9_-]" "$ran" && refuse
+matches "\\.($extensions)([^A-Za-z0-9_.]|\$)$words" "$ran" && refuse
 exit 0

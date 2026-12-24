@@ -3,9 +3,10 @@
 // blocks the call and hands stderr back to the agent. A check that cannot run
 // refuses too: hooks.json turns any other failure into exit 2.
 import { spawnSync } from "node:child_process";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, globSync, readFileSync } from "node:fs";
 import { dirname, join, relative, resolve } from "node:path";
-import { actions } from "./actions.ts";
+import { actions, type Ask, type Made, type Publish } from "./actions.ts";
+import { excepted, unloaded } from "./exceptions.ts";
 
 type Rule = { extensions: string[]; owners: string[]; message: string };
 type ToolInput = {
@@ -123,34 +124,103 @@ function addsFile(path: string): boolean {
   if (!ours(repo)) return false;
   const inRepo = join(git(at(dir), "rev-parse", "--show-prefix"), relative(dir, path));
   if (bases(repo).some((base) => ask(repo, "cat-file", "-e", `${base}:${inRepo}`) !== null)) return false;
+  if (excepted(declaredIn(repo)).has(inRepo)) return false;
   return ask(repo, "check-ignore", "-q", inRepo) === null;
 }
 
-/** JavaScript files this working tree would add: committed, staged or untracked. */
-function addedIn(dir: string, env: Record<string, string> = {}): string[] {
+/** The exception list as each main branch of the remote has it: one not yet reviewed counts for nothing. */
+function declaredIn(repo: Repo): string[] {
+  const remote = git(repo, "remote") !== "";
+  const refs = remote ? ["origin/HEAD", "origin/main", "origin/master"] : ["HEAD"];
+  return refs.flatMap((ref) => ask(repo, "show", `${ref}:.github/javascript-exceptions.json`) ?? []);
+}
+
+/** JavaScript files this working tree, or one `commit` of it, would add. */
+function addedIn(dir: string, env: Record<string, string> = {}, commit?: string): string[] {
   const repo = top(at(dir, env));
   if (!repo || !ours(repo)) return [];
   const javaScript = (...args: string[]) => git(repo, ...args).split("\0").filter((p) => isJavaScript.test(p));
-  const here = javaScript("ls-files", "-z", "--cached", "--others", "--exclude-standard");
+  const here = commit
+    ? javaScript("ls-tree", "-r", "-z", "--name-only", commit)
+    : javaScript("ls-files", "-z", "--cached", "--others", "--exclude-standard");
   if (here.length === 0) return [];
   const there = new Set(bases(repo).flatMap((base) => javaScript("ls-tree", "-r", "-z", "--name-only", base)));
-  return [...new Set(here.filter((p) => !there.has(p)))];
+  const added = [...new Set(here.filter((p) => !there.has(p)))];
+  if (added.length === 0) return added;
+  const declared = excepted(declaredIn(repo));
+  for (const path of added) {
+    const entry = declared.get(path);
+    if (entry && !commit) {
+      const missing = unloaded(repo.dir, entry);
+      if (missing) throw new Error(missing);
+    }
+  }
+  return added.filter((p) => !declared.has(p));
 }
+
+const answers: Ask = {
+  alias: (dir, env, name) => ask(at(dir, env), "config", "--get", `alias.${name}`),
+  top: (dir) => ask(at(dir), "rev-parse", "--show-toplevel"),
+};
+/** For the owner's computer, which this hook cannot ask. */
+const deaf: Ask = { alias: () => null, top: () => null };
 
 function patchTargets(patch: string): string[] {
   return [...patch.matchAll(/^\*\*\* (?:Add File|Move to): (.+)$/gm)].map((m) => (m[1] ?? "").trim());
 }
 
+const within = (dir: string, parent: string) => dir === parent || dir.startsWith(`${parent}/`);
+
+function existing(dir: string): string {
+  while (!existsSync(dir)) dir = dirname(dir);
+  return dir;
+}
+
+/** What a commit or push would add, in a folder that is there or that the command makes. */
+function published({ named, dir, env, after }: Publish, made: Made[]): string[] {
+  const unnamed = `Cannot check ${named}: name a folder that exists, in full, then commit or push.`;
+  if (dir === null) throw new Error(unnamed);
+  const covering = made.filter((m) => within(dir, m.path)).sort((a, b) => b.path.length - a.path.length);
+  const there = existsSync(dir);
+  if (!there && covering.length === 0) throw new Error(unnamed);
+  const repo = top(at(existing(dir), env));
+  const own = covering.find((m) => m.kind !== "folder" && (!there || !repo));
+  const elsewhere = own?.kind === "clone" && ownerOf(own.url!) !== undefined && !owners.includes(ownerOf(own.url!)!.toLowerCase());
+  if (elsewhere || (repo && !own && !ours(repo))) return [];
+  if (after !== null) {
+    throw new Error(
+      `Cannot check ${named}: \`${after}\` runs first in the same command and could create JavaScript. ` +
+        "Run it first, then commit or push in a call of its own.",
+    );
+  }
+  if (own?.kind === "clone") {
+    // Only what a server holds is known to be published.
+    if (/^(?:https?|ssh|git):\/\/|^[\w.-]+@[\w.-]+:/.test(own.url!)) return [];
+    throw new Error(unnamed);
+  }
+  if (own?.kind === "worktree") return addedIn(own.source!, env, commitIn(own.source!, own.ref!));
+  if (repo) return addedIn(repo.dir, env);
+  // `git init` over a folder that is not yet a repository takes in what lies there.
+  if (own?.kind === "init" && there) {
+    return globSync(`**/*.{${rule.extensions.join(",")}}`, { cwd: dir, exclude: ["**/node_modules/**", "**/.git/**"] });
+  }
+  return [];
+}
+
+/** The commit a new worktree checks out: the ref named, or HEAD when that names none. */
+function commitIn(dir: string, ref: string): string {
+  return ask(at(dir), "rev-parse", "-q", "--verify", `${ref}^{commit}`) === null ? "HEAD" : ref;
+}
+
 /** What the shell command would write or publish that it must not. */
 function inShell(command: string, cwd: string, device: boolean): string[] {
-  const alias = (dir: string, env: Record<string, string>, name: string) =>
-    device ? null : ask(at(dir, env), "config", "--get", `alias.${name}`);
   let found;
   try {
-    found = actions(command, cwd, alias);
+    found = actions(command, cwd, device ? deaf : answers);
   } catch (e) {
     // The shell may still run what this hook cannot read, so refuse only what could matter.
-    const risky = new RegExp(`\\.(?:${rule.extensions.join("|")})\\b|\\b(?:commit|push)\\b`, "i");
+    const javaScript = `\\.(?:${rule.extensions.join("|")})\\b`;
+    const risky = new RegExp(device ? javaScript : `${javaScript}|\\b(?:commit|push)\\b`, "i");
     if (risky.test(command)) throw e;
     return [];
   }
@@ -169,15 +239,9 @@ function inShell(command: string, cwd: string, device: boolean): string[] {
     if (addsFile(path)) added.push(name);
   }
   added.push(...found.patches.flatMap(patchTargets).filter((p) => addsFile(resolve(cwd, p))));
-  for (const { named, dir, env } of found.publishes) {
-    if (device) {
-      throw new Error("Cannot check a commit or push on the owner's computer: this hook cannot read its files.");
-    }
-    if (dir === null || !existsSync(dir)) {
-      throw new Error(`Cannot check ${named}: name a folder that exists, in full, then commit or push.`);
-    }
-    added.push(...addedIn(dir, env));
-  }
+  // On the owner's computer this hook can read nothing, and the owner has decided
+  // that commits and pushes there go ahead: Git hooks and the merge check them.
+  if (!device) added.push(...found.publishes.flatMap((p) => published(p, found.made)));
   return added;
 }
 
@@ -185,7 +249,7 @@ function inShell(command: string, cwd: string, device: boolean): string[] {
 function afterwards(command: string, cwd: string): string[] {
   let dirs = [cwd];
   try {
-    dirs = actions(command, cwd, () => null).dirs;
+    dirs = actions(command, cwd, answers).dirs;
   } catch {
     // Unreadable: the folder it started in is still worth a look.
   }

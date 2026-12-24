@@ -3,7 +3,7 @@
 // `$(…)`, backticks and `<(…)` into the commands inside them.
 
 /** `name` is a variable to look up; `unknown` is a value only the shell can know. */
-export type Part = { text: string; quoted: boolean } | { name: string } | { unknown: string };
+export type Part = { text: string; quoted: boolean } | { name: string } | { unknown: string; source?: string };
 export type Word = Part[];
 export type Command = {
   words: Word[];
@@ -11,14 +11,15 @@ export type Command = {
   writes: Word[];
   /** Here-documents and here-strings: standard input written into the command. */
   input: string[];
-  /** The operator before this command: `&&`, `||`, `|`, `;`, a newline as `;`. */
+  /** The operator before this command: `&&`, `||`, `|`, `&`, `;`, a newline as `;`. */
   join: string;
 };
 /** `open` and `close` mark a subshell, whose folder and variables do not last. */
 export type Item = Command | "open" | "close";
 
 /** Reads `source` into commands. Throws on a quote or bracket left open. */
-export function read(source: string): Item[] {
+export function read(text: string): Item[] {
+  let source = text;
   const items: Item[] = [];
   let i = 0;
 
@@ -60,11 +61,11 @@ export function read(source: string): Item[] {
       skip("(", ")");
       word.push({ unknown: "$((…))" });
     } else if (rest.startsWith("(")) {
-      i++;
+      const start = ++i;
       items.push("open");
       list(")");
       items.push("close");
-      word.push({ unknown: "$(…)" });
+      word.push({ unknown: "$(…)", source: source.slice(start, i - 1) });
     } else if (rest.startsWith("{")) {
       i++;
       skip("{", "}");
@@ -84,10 +85,11 @@ export function read(source: string): Item[] {
   function backticks(word: Word): void {
     const inner = until("`", "a backtick");
     items.push("open", ...read(inner.replace(/\\([`\\$])/g, "$1")), "close");
-    word.push({ unknown: "`…`" });
+    word.push({ unknown: "`…`", source: inner });
   }
 
-  function double(word: Word): void {
+  /** A quoted stretch up to `end`; a here-document body has no `end`. */
+  function double(word: Word, end: string | null = '"'): void {
     let text = "";
     const flush = () => {
       word.push({ text, quoted: true });
@@ -95,7 +97,7 @@ export function read(source: string): Item[] {
     };
     while (i < source.length) {
       const c = source[i++]!;
-      if (c === '"') return flush();
+      if (c === end) return flush();
       if (c === "\\" && /[$`"\\\n]/.test(source[i] ?? "")) {
         const next = source[i++]!;
         if (next !== "\n") text += next;
@@ -105,7 +107,16 @@ export function read(source: string): Item[] {
         else backticks(word);
       } else text += c;
     }
+    if (end === null) return flush();
     fail("a quote");
+  }
+
+  /** Runs `$(…)` and backticks in the body of an unquoted here-document. */
+  function expandBody(body: string): void {
+    const outer = [source, i] as const;
+    [source, i] = [body, 0];
+    double([], null);
+    [source, i] = outer;
   }
 
   /** Commands up to `end` (the `)` of a substitution) or the end of the text. */
@@ -114,7 +125,7 @@ export function read(source: string): Item[] {
     let word: Word = [];
     let started = false;
     let redirect: "write" | "read" | "string" | "heredoc" | "heredoc-tabs" | undefined;
-    const heredocs: { delimiter: string; tabs: boolean; command: Command }[] = [];
+    const heredocs: { delimiter: string; tabs: boolean; quoted: boolean; command: Command }[] = [];
     let depth = 0;
 
     const endWord = () => {
@@ -123,7 +134,8 @@ export function read(source: string): Item[] {
       if (redirect === "write") command.writes.push(word);
       else if (redirect === "string") command.input.push(plain);
       else if (redirect === "heredoc" || redirect === "heredoc-tabs") {
-        heredocs.push({ delimiter: plain, tabs: redirect === "heredoc-tabs", command });
+        const quoted = word.some((p) => "text" in p && p.quoted);
+        heredocs.push({ delimiter: plain, tabs: redirect === "heredoc-tabs", quoted, command });
       } else if (redirect !== "read") command.words.push(word);
       redirect = undefined;
       word = [];
@@ -187,6 +199,7 @@ export function read(source: string): Item[] {
             body.push(line);
           }
           doc.command.input.push(body.join("\n"));
+          if (!doc.quoted) expandBody(body.join("\n"));
         }
         endCommand(command.words.length ? ";" : command.join);
       } else if (testing() && /^[<>()&|]/.test(c)) {
@@ -217,7 +230,7 @@ export function read(source: string): Item[] {
       } else if (/^(&&|\|\||\|&|;;|;|\||&)/.test(rest)) {
         const op = /^(&&|\|\||\|&|;;|;|\||&)/.exec(rest)![0];
         i += op.length;
-        endCommand(op === "|&" ? "|" : op === ";;" || op === "&" ? ";" : op);
+        endCommand(op === "|&" ? "|" : op === ";;" ? ";" : op);
       } else if (c === "(") {
         i++;
         if (started && word.some((p) => "text" in p && p.text.endsWith("="))) {
@@ -226,6 +239,8 @@ export function read(source: string): Item[] {
           skip("(", ")"); // Arithmetic.
         } else if (/^\s*\)/.test(source.slice(i))) {
           i = source.indexOf(")", i) + 1; // A function's `()`.
+          endWord();
+          command.words.unshift([{ text: "function", quoted: false }]);
           endCommand(";");
         } else {
           endCommand(";");
