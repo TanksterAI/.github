@@ -2,7 +2,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { readFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { CHECK, git, makeRepo, makeTools, write } from './helpers.mjs';
 
@@ -89,6 +90,23 @@ test('stop hook: input that is not JSON is treated as a first stop', () => {
 });
 
 const edit = (dir: string, file: string) => ({ tool_name: 'Edit', cwd: dir, tool_input: { file_path: `${dir}/${file}` } });
+
+test('stop hook: a change under a manifest in a subdirectory only is not passed in silence', () => {
+  const dir = makeRepo({ 'apps/web/package.json': PKG, 'apps/web/a.ts': 'a' });
+  write(dir, 'apps/web/a.ts', 'a2');
+  const r = hook(dir, '--stop-hook', {});
+  assert.equal(r.code, 0, r.out + r.err);
+  assert.match(JSON.parse(r.out).systemMessage, /not checked: every file \(no supported language manifest/);
+});
+
+test('stop hook: outside a Git repository the whole directory is checked, not nothing', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'hook-nogit-'));
+  write(dir, 'package.json', PKG);
+  const r = hook(dir, '--stop-hook', {}, failing());
+  rmSync(dir, { recursive: true });
+  assert.equal(r.code, 2, r.out + r.err);
+  assert.match(r.err, /FAIL +typescript +lint/);
+});
 
 test('the kit says where the hooks do not run, wherever it offers them', () => {
   for (const doc of ['../agent-hook.md', '../README.md', '../../template/README.md', '../../sync/README.md']) {

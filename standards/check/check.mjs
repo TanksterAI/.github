@@ -2359,7 +2359,8 @@ function hookReport(unchecked, size = "") {
  */
 function stopHook(o, cwd, env, cleanups) {
   const again = hookInput().stop_hook_active === true;
-  const changes = isRepo(cwd) ? sessionChanges(cwd, o.base, env) : { files: [], deleted: [] };
+  // Outside a repository nothing says what changed, so the whole directory is checked.
+  const changes = isRepo(cwd) ? sessionChanges(cwd, o.base, env) : null;
   const size = sizeAlarm(cwd, o.base, env);
   const unchecked = [];
   const code =
@@ -2823,6 +2824,7 @@ function mainRun(o, cwd, env, cleanups) {
 
   o.hook?.unchecked.push(
     ...rows.filter((r) => r.status === "missing").map((r) => `${r.language} ${r.step}`),
+    ...(langs.length ? [] : ["every file (no supported language manifest in this directory)"]),
   );
 
   // ---- summary
