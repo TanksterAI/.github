@@ -2,7 +2,17 @@
 // code. Exit 2 blocks; exit 0 lets the call through.
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { cpSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import {
+  cpSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, describe, test } from "node:test";
@@ -255,7 +265,7 @@ describe("a check that cannot run refuses, where the agent sees it", () => {
   });
   test("every hook before a tool also blocks on a timeout", () => {
     for (const group of hooks["PreToolUse"] ?? []) {
-      for (const hook of group.hooks) assert.equal(hook.onFailure, "block", group.matcher);
+      for (const hook of group.hooks) assert.equal(hook.onFailure, "block", group.matcher ?? "");
     }
   });
   test("a call in a shape the hook does not know", () => {
@@ -332,4 +342,369 @@ test("the CI gate, where the repository has it, names the same extensions", (t) 
   const rule = JSON.parse(readFileSync(join(plugin, "rule.json"), "utf8")) as { extensions: string[] };
   const inGate = [...gate.matchAll(/\*\*\/\*\.([a-z]+)'/g)].map((m) => m[1]);
   assert.deepEqual(inGate.sort(), [...rule.extensions].sort());
+});
+
+const bashIn = (command: string, cwd: string, tool_name = "Bash", env: NodeJS.ProcessEnv = process.env) =>
+  run({ hook_event_name: "PreToolUse", tool_name, tool_input: { command }, cwd }, plugin, env);
+const passes = (commands: string[], cwd: string, tool_name = "Bash") => {
+  for (const c of commands) {
+    const r = bashIn(c, cwd, tool_name);
+    assert.equal(r.status, 0, `${c}\n${r.err}`);
+  }
+};
+const refused = (commands: string[], cwd: string, tool_name = "Bash") => {
+  for (const c of commands) assert.equal(bashIn(c, cwd, tool_name).status, 2, c);
+};
+
+/** A JavaScript file nobody has published yet. */
+function dirtyRepo(owner = "TanksterAI", name = "new.js"): string {
+  const dir = repo(owner);
+  writeFileSync(join(dir, name), "");
+  return dir;
+}
+
+/** Commits a file on the current branch. */
+function add(dir: string, name: string): void {
+  writeFileSync(join(dir, name), "");
+  git(dir, "add", "-A");
+  git(dir, "commit", "-q", "-m", name);
+}
+
+/** A server copy: `main` has old.mjs and has moved on since `feature` left it. */
+function server(): string {
+  const dir = repo();
+  add(dir, "work.ts");
+  git(dir, "checkout", "-q", "main");
+  add(dir, "later.ts");
+  return dir;
+}
+
+function clone(from: string, ...args: string[]): string {
+  const to = mkdtempSync(join(work, "clone-"));
+  git(work, "clone", "-q", ...args, `file://${from}`, to);
+  return to;
+}
+
+describe("repositories with little history", () => {
+  test("a shallow clone with no merge base does not count old files as new", () => {
+    const dir = clone(server(), "--depth", "1", "--no-single-branch");
+    git(dir, "checkout", "-q", "feature");
+    passes(["git commit -m x", "git push"], dir);
+    assert.equal(post("true", dir).status, 0);
+    assert.equal(pre("Edit", { file_path: join(dir, "old.mjs") }).status, 0);
+    writeFileSync(join(dir, "n.js"), "");
+    refused(["git commit -m x"], dir);
+  });
+  test("a shallow clone of one branch, with no main at all", () => {
+    const dir = clone(server(), "--depth", "1", "--branch", "feature");
+    passes(["git push"], dir);
+    writeFileSync(join(dir, "n.js"), "");
+    refused(["git push"], dir);
+  });
+  test("a repository with no remote", () => {
+    const dir = repo();
+    git(dir, "remote", "remove", "origin");
+    passes(["git commit -m x"], dir);
+    assert.equal(post("true", dir).status, 0);
+    writeFileSync(join(dir, "n.js"), "");
+    refused(["git commit -m x"], dir);
+  });
+  test("only origin/master, or only origin/HEAD, to compare with", () => {
+    for (const ref of ["refs/remotes/origin/master", "refs/remotes/origin/trunk"]) {
+      const dir = repo();
+      git(dir, "update-ref", ref, "refs/remotes/origin/main");
+      git(dir, "update-ref", "-d", "refs/remotes/origin/main");
+      if (ref.endsWith("trunk")) git(dir, "symbolic-ref", "refs/remotes/origin/HEAD", ref);
+      add(dir, "a.ts");
+      passes(["git push"], dir);
+    }
+  });
+});
+
+describe("merging a main that gained JavaScript", () => {
+  /** `main` on the server gains vendor.js after `dir` left it. */
+  function upstreamGains(upstream: string): void {
+    git(upstream, "checkout", "-q", "main");
+    add(upstream, "vendor.js");
+  }
+  test("the merge commit passes", () => {
+    const upstream = server();
+    const dir = clone(upstream);
+    git(dir, "checkout", "-q", "feature");
+    upstreamGains(upstream);
+    git(dir, "fetch", "-q", "origin");
+    git(dir, "merge", "-q", "--no-commit", "--no-ff", "origin/main");
+    passes(["git commit -m merge"], dir);
+    git(dir, "commit", "-q", "-m", "merge");
+    passes(["git push"], dir);
+  });
+  test("so does one fetched without a tracking ref", () => {
+    const upstream = server();
+    const dir = clone(upstream, "--single-branch", "--branch", "feature");
+    upstreamGains(upstream);
+    git(dir, "fetch", "-q", "origin", "main");
+    git(dir, "merge", "-q", "--no-commit", "--no-ff", "FETCH_HEAD");
+    passes(["git commit -m merge"], dir);
+  });
+  test("merging an unpublished local branch that added JavaScript does not", () => {
+    const dir = repo();
+    add(dir, "a.ts");
+    git(dir, "checkout", "-q", "-b", "side", "main");
+    add(dir, "n.js");
+    git(dir, "checkout", "-q", "feature");
+    git(dir, "merge", "-q", "--no-commit", "--no-ff", "side");
+    refused(["git commit -m merge"], dir);
+  });
+});
+
+describe("a relative target belongs to the folder in force at that point", () => {
+  test("a later `cd`, or one inside brackets, does not move an earlier write", () => {
+    const dir = repo();
+    mkdirSync(join(dir, "dist"));
+    refused(["echo x > a.js && cd dist", "(cd dist && true); echo x > a.js", "pushd dist; popd; touch a.js"], dir);
+    passes(["cd dist && echo x > a.js", "cd -- dist && git commit -m x"], dir);
+  });
+  test("a `cd` into one of ours is followed", () => {
+    refused([`cd ${repo()} && echo x > a.js`], repo("someone-else"));
+  });
+  test("a folder the hook cannot name", () => {
+    refused(['cd "$DIR" && echo x > a.js'], repo());
+    passes(['cd "$DIR" && echo x > a.ts'], repo());
+  });
+});
+
+describe("ordinary work is not refused", () => {
+  test("JavaScript-looking text that writes nothing", () => {
+    passes(
+      [
+        'node -e "[1].map((x) => x.js)"',
+        'git log --grep "a > b.js"',
+        "git log --grep commit",
+        "git log --oneline | grep push",
+        'git commit -m "fix; cd to the root"',
+        "[[ $a > b.js ]] && true",
+        "echo ok # > a.js",
+        "echo 'touch a.js'",
+        "touch -c a.js",
+        "touch -r old.mjs b.ts",
+        "cat > n.md <<'EOF'\ncd nowhere\nEOF\ngit commit -m x",
+        "echo x 2>&1 >/dev/null",
+        "case $1 in a) echo;; esac; git status",
+      ],
+      repo(),
+    );
+  });
+  test("a very large untracked tree", () => {
+    const dir = repo();
+    for (let i = 0; i < 6000; i++) writeFileSync(join(dir, `${"n".repeat(200)}${i}`), "");
+    passes(["git commit -m x"], dir);
+    assert.equal(post("true", dir).status, 0);
+  });
+  test("a long list of new files is cut short", () => {
+    const dir = repo();
+    for (let i = 0; i < 40; i++) writeFileSync(join(dir, `n${i}.js`), "");
+    const r = post("true", dir);
+    assert.equal(r.status, 2);
+    assert.match(r.err, /and 30 more/);
+  });
+});
+
+describe("writes the shell hides", () => {
+  const writes = [
+    "echo x >| a.js",
+    "echo x &> a.js",
+    "echo x 2> a.js",
+    "touch a.ts b.js",
+    "tee a.txt b.js </dev/null",
+    "f=a.js; echo > $f",
+    'f=a; echo > "${f}.js"',
+    "export f=a.js && touch $f",
+    "echo > a.{js,txt}",
+    "curl -o a.js https://example.invalid/x",
+    "curl -sSLo a.js https://example.invalid/x",
+    "curl --output=a.js https://example.invalid/x",
+    "curl -O https://example.invalid/lib/a.js?v=1",
+    "wget https://example.invalid/a.js",
+    "wget -qO a.js https://example.invalid/x",
+    "bash <<EOF\necho x > a.js\nEOF",
+    "cat <<'EOF' | sh\ntouch a.js\nEOF",
+    "sh -c 'touch a.js'",
+    'eval "touch a.js"',
+    "sudo tee a.js </dev/null",
+    "timeout 5 env A=1 touch a.js",
+    "echo a | xargs touch a.js",
+    'echo "$(touch a.js)"',
+    "echo `touch a.js`",
+    "cat <(touch a.js)",
+    "echo x >\\\n a.js",
+    "apply_patch <<'EOF'\n*** Begin Patch\n*** Add File: a.js\n+x\n*** End Patch\nEOF",
+  ];
+  test("each is refused", () => refused(writes, repo()));
+  test("with Monitor too", () => refused(["touch a.js"], repo(), "Monitor"));
+  test("a Monitor with no command passes", () => {
+    assert.equal(pre("Monitor", { ws: { url: "wss://example.invalid" } }).status, 0);
+  });
+  test("other connectors' file writers", () => {
+    const dir = repo();
+    for (const tool of ["mcp__filesystem__write_file", "mcp__fs__edit_file"]) {
+      assert.equal(pre(tool, { path: join(dir, "a.js") }).status, 2, tool);
+      assert.equal(pre(tool, { path: join(dir, "a.ts") }).status, 0, tool);
+    }
+  });
+});
+
+describe("commits and pushes the shell hides", () => {
+  test("in the folder the command runs in", () => {
+    const dir = dirtyRepo();
+    git(dir, "config", "alias.ci", "commit -v");
+    git(dir, "config", "alias.ship", "!git push");
+    git(dir, "config", "alias.st", "status");
+    refused(
+      [
+        'git "commit" -m x',
+        'git -c core.pager="a;b" commit -m x',
+        "g=git; $g commit -m x",
+        '"$GIT" commit -m x',
+        "/usr/bin/git commit -m x",
+        "env A=1 git commit -m x",
+        "bash -c 'git commit -m x'",
+        "git ci -m x",
+        "git ship",
+        "git -c alias.z=push z",
+        "gh pr create --fill",
+        "echo y | git commit -F -",
+        "function f { git commit -m x; }; f",
+        "f() { git push; }; f",
+      ],
+      dir,
+    );
+    passes(["git st", "gh pr view"], dir);
+  });
+  test("in a folder named some other way", () => {
+    const dir = dirtyRepo();
+    refused(
+      [
+        `git --git-dir=${dir}/.git --work-tree=${dir} commit -m x`,
+        `git --git-dir ${dir}/.git --work-tree ${dir} push`,
+        `GIT_DIR=${dir}/.git GIT_WORK_TREE=${dir} git commit -m x`,
+        `if true; then cd ${dir}; git commit -m x; fi`,
+        `pushd ${dir} && git commit -m x`,
+        `for i in 1; do git -C ${dir} push; done`,
+      ],
+      work,
+    );
+    refused(['git -C "$D" push', 'git --git-dir="$D" push'], repo());
+  });
+  test("an upper-case extension", () => refused(["git commit -m x"], dirtyRepo("TanksterAI", "A.JS")));
+  test("another owner's repository is left alone", () => passes(["git commit -m x"], dirtyRepo("someone-else")));
+  test("a failed command is still checked afterwards", () => {
+    const r = run({ hook_event_name: "PostToolUseFailure", tool_name: "Bash", tool_input: { command: "false" }, cwd: dirtyRepo() });
+    assert.equal(r.status, 2);
+    assert.match(r.err, /new\.js/);
+  });
+});
+
+test("the owner is read from every form of remote address", () => {
+  const forms = (owner: string) => [
+    `ssh://git@github.com:22/${owner}/thing.git`,
+    `ssh://git@ssh.github.com:443/${owner}/thing.git`,
+    `git@github.com:${owner}/thing.git`,
+    `http://proxy@127.0.0.1:1/git/${owner}/thing`,
+  ];
+  for (const [owner, status] of [["TanksterAI", 2], ["someone-else", 0]] as const) {
+    for (const url of forms(owner)) {
+      const dir = repo();
+      git(dir, "remote", "set-url", "origin", url);
+      assert.equal(pre("Write", { file_path: join(dir, "a.js") }).status, status, url);
+    }
+  }
+});
+
+describe("the owner's computer", () => {
+  const device = "mcp__remote-devices__device_bash";
+  test("commands that only mention a commit pass", () => passes(["git log --grep commit"], work, device));
+  test("appending to a file the command has checked exists", () => {
+    passes(["[ -f old.mjs ] && echo x >> old.mjs", "test -e old.mjs && cd . && echo x | tee -a old.mjs"], work, device);
+  });
+  test("an unchecked one is refused, and the agent is told the form that passes", () => {
+    const r = bashIn("echo x >> old.mjs", work, device);
+    assert.equal(r.status, 2);
+    assert.match(r.err, /\[ -f old\.mjs \] &&/);
+    refused(
+      [
+        "[ -f a.js ]; echo x > a.js",
+        "[ -f a.js ] || echo x > a.js",
+        "true || [ -f a.js ] && echo x > a.js",
+        "[ ! -f a.js ] && echo x > a.js",
+        "[ -f b.js ] && echo x > a.js",
+      ],
+      work,
+      device,
+    );
+  });
+});
+
+describe("with Node missing or too old", () => {
+  /** A PATH with the shell's own tools and, optionally, a Node that cannot run TypeScript. */
+  function without(oldNode: boolean): NodeJS.ProcessEnv {
+    const bin = mkdtempSync(join(work, "bin-"));
+    for (const tool of ["grep", "sed", "cat"]) {
+      const found = ["/usr/bin", "/bin"].map((d) => join(d, tool)).find((p) => existsSync(p));
+      symlinkSync(found!, join(bin, tool));
+    }
+    if (oldNode) writeFileSync(join(bin, "node"), "#!/bin/sh\nexit 1\n", { mode: 0o755 });
+    return { PATH: bin };
+  }
+  const call = (env: NodeJS.ProcessEnv, tool_name: string, tool_input: object, hook_event_name = "PreToolUse") =>
+    run({ hook_event_name, tool_name, tool_input, cwd: work }, plugin, env);
+
+  for (const [name, oldNode] of [["missing", false], ["too old", true]] as const) {
+    test(`Node ${name}: Node can be installed and other work goes on`, () => {
+      const env = without(oldNode);
+      for (const command of [
+        "curl -fsSL https://nodejs.org/dist/latest/SHASUMS256.txt",
+        "brew install node",
+        "apt-get install -y nodejs && node --version",
+        "tar -xzf node.tar.gz -C ~/.local --strip-components=1",
+        "cat package.json",
+      ]) {
+        for (const event of ["PreToolUse", "PostToolUse", "PostToolUseFailure"]) {
+          const r = call(env, "Bash", { command, description: "install Node.js, then commit" }, event);
+          assert.equal(r.status, 0, `${event} ${command}\n${r.err}`);
+        }
+      }
+      assert.equal(call(env, "Write", { file_path: "/x/a.ts", content: 'see Node.js and "path": "a.js"' }).status, 0);
+    });
+    test(`Node ${name}: anything naming JavaScript, a commit or a push is refused`, () => {
+      const env = without(oldNode);
+      const calls: [string, object][] = [
+        ["Write", { file_path: "/x/a.js", content: "" }],
+        ["Edit", { file_path: "/x/a.MJS" }],
+        ["mcp__Github__create_or_update_file", { path: "a.cjs" }],
+        ["mcp__Github__push_files", { files: [{ path: "a.ts" }, { path: "b.jsx" }] }],
+        ["mcp__remote-devices__device_commit_files", { files: [{ devicePath: "/a.js" }] }],
+        ["Bash", { command: "touch a.js" }],
+        ["Bash", { command: 'echo x > "a.js"' }],
+        ["Bash", { command: "git commit -m x" }],
+        ["Bash", { command: "git push" }],
+        ["Bash", { cmd: "ls" }],
+        ["apply_patch", { command: "*** Add File: a.js\n+x" }],
+      ];
+      for (const [tool, input] of calls) {
+        const r = call(env, tool, input);
+        assert.equal(r.status, 2, `${tool} ${JSON.stringify(input)}`);
+        assert.match(r.err, /latest stable Node/);
+      }
+    });
+  }
+  test("the session is told", () => {
+    const r = run({ hook_event_name: "SessionStart" }, plugin, without(false));
+    assert.match(r.out, /Node/);
+    assert.match(r.out, /refused/);
+  });
+  test("the fallback names the same extensions as the rule", () => {
+    const { extensions } = JSON.parse(readFileSync(join(plugin, "rule.json"), "utf8")) as { extensions: string[] };
+    const script = readFileSync(join(plugin, "hooks", "run.sh"), "utf8");
+    assert.equal(/^extensions='([a-z|]+)'$/m.exec(script)?.[1], extensions.join("|"));
+  });
 });

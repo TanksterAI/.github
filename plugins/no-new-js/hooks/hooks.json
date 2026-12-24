@@ -6,28 +6,28 @@
         "hooks": [
           {
             "type": "command",
-            "command": "node \"${CLAUDE_PLUGIN_ROOT}/hooks/no-new-js.ts\" || echo \"no-new-js cannot run here, so its hooks refuse writes and commands. New code is TypeScript (.ts); tell the user.\""
+            "command": "node \"${CLAUDE_PLUGIN_ROOT}/hooks/no-new-js.ts\" || echo \"no-new-js cannot run here. Until the latest stable Node is installed and working, a call that names a JavaScript file, commits or pushes is refused (if Node runs but the plugin is broken, every write and command is). New code is TypeScript (.ts); tell the user.\""
           }
         ]
       }
     ],
     "PreToolUse": [
       {
-        "matcher": "Write|Edit|apply_patch|mcp__.*__(create_or_update_file|push_files|device_commit_files)",
+        "matcher": "Write|Edit|apply_patch|mcp__.*__(create_or_update_file|push_files|device_commit_files|write_file|edit_file)",
         "hooks": [
           {
             "type": "command",
-            "command": "node \"${CLAUDE_PLUGIN_ROOT}/hooks/no-new-js.ts\"; s=$?; [ \"$s\" = 0 ] && exit 0; [ \"$s\" = 2 ] || echo \"no-new-js could not run, so this call is refused. Report it; the plugin needs the latest stable Node.\" >&2; exit 2",
+            "command": "f=\"${CLAUDE_PLUGIN_ROOT}/hooks/run.sh\"; [ -r \"$f\" ] && . \"$f\"; echo \"no-new-js could not run, so this call is refused. Report it; the plugin needs the latest stable Node.\" >&2; exit 2",
             "onFailure": "block"
           }
         ]
       },
       {
-        "matcher": "Bash|mcp__.*__device_bash",
+        "matcher": "Bash|Monitor|mcp__.*__device_bash",
         "hooks": [
           {
             "type": "command",
-            "command": "node \"${CLAUDE_PLUGIN_ROOT}/hooks/no-new-js.ts\"; s=$?; [ \"$s\" = 0 ] && exit 0; [ \"$s\" = 2 ] || echo \"no-new-js could not run, so this call is refused. Report it; the plugin needs the latest stable Node.\" >&2; exit 2",
+            "command": "f=\"${CLAUDE_PLUGIN_ROOT}/hooks/run.sh\"; [ -r \"$f\" ] && . \"$f\"; echo \"no-new-js could not run, so this call is refused. Report it; the plugin needs the latest stable Node.\" >&2; exit 2",
             "onFailure": "block"
           }
         ]
@@ -39,7 +39,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "node \"${CLAUDE_PLUGIN_ROOT}/hooks/no-new-js.ts\"; s=$?; [ \"$s\" = 0 ] && exit 0; [ \"$s\" = 2 ] || echo \"no-new-js could not run, so this call is refused. Report it; the plugin needs the latest stable Node.\" >&2; exit 2"
+            "command": "f=\"${CLAUDE_PLUGIN_ROOT}/hooks/run.sh\"; [ -r \"$f\" ] && . \"$f\"; echo \"no-new-js could not run, so this call is refused. Report it; the plugin needs the latest stable Node.\" >&2; exit 2"
           }
         ]
       }
@@ -50,7 +50,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "node \"${CLAUDE_PLUGIN_ROOT}/hooks/no-new-js.ts\"; s=$?; [ \"$s\" = 0 ] && exit 0; [ \"$s\" = 2 ] || echo \"no-new-js could not run, so this call is refused. Report it; the plugin needs the latest stable Node.\" >&2; exit 2"
+            "command": "f=\"${CLAUDE_PLUGIN_ROOT}/hooks/run.sh\"; [ -r \"$f\" ] && . \"$f\"; echo \"no-new-js could not run, so this call is refused. Report it; the plugin needs the latest stable Node.\" >&2; exit 2"
           }
         ]
       }

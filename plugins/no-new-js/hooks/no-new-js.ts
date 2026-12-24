@@ -5,6 +5,7 @@
 import { spawnSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { dirname, join, relative, resolve } from "node:path";
+import { actions } from "./actions.ts";
 
 type Rule = { extensions: string[]; owners: string[]; message: string };
 type ToolInput = {
@@ -16,116 +17,179 @@ type ToolInput = {
   files?: { path?: string; devicePath?: string }[];
 };
 type Input = { hook_event_name: string; tool_name?: string; tool_input?: ToolInput; cwd?: string };
+/** Where Git is asked: a folder, and any GIT_DIR or GIT_WORK_TREE the command sets. */
+type Repo = { dir: string; env: Record<string, string> };
 
 const rule = JSON.parse(readFileSync(join(import.meta.dirname, "..", "rule.json"), "utf8")) as Rule;
-const extension = `(?:${rule.extensions.join("|")})`;
-const isJavaScript = new RegExp(`\\.${extension}$`, "i");
+const isJavaScript = new RegExp(`\\.(?:${rule.extensions.join("|")})$`, "i");
 const owners = rule.owners.map((o) => o.toLowerCase());
 
+const at = (dir: string, env: Record<string, string> = {}): Repo => ({ dir, env });
+
 /** Git's answer. Throws when it has none, so the call is refused. */
-function git(cwd: string, ...args: string[]): string {
-  const r = spawnSync("git", ["-C", cwd, ...args], { encoding: "utf8" });
-  if (r.status !== 0) throw new Error(`git ${args[0]} failed in ${cwd}: ${r.error?.message ?? r.stderr.trim()}`);
-  return r.stdout.trim();
+function git({ dir, env }: Repo, ...args: string[]): string {
+  const r = spawnSync("git", ["-C", dir, ...args], {
+    encoding: "utf8",
+    env: { ...process.env, ...env },
+    maxBuffer: 1 << 28,
+  });
+  if (r.status !== 0) throw new Error(`git ${args[0]} failed in ${dir}: ${r.error?.message ?? r.stderr.trim()}`);
+  return r.stdout.replace(/\n$/, "");
 }
 
 /** For questions where "no" is an answer (exit 1, or a missing ref, object or remote). */
-function ask(cwd: string, ...args: string[]): string | null {
+function ask(repo: Repo, ...args: string[]): string | null {
   try {
-    return git(cwd, ...args);
+    return git(repo, ...args);
   } catch {
     return null;
   }
 }
 
-/** The top of the repository holding `dir`, or null outside one. */
-function top(dir: string): string | null {
+/** The top of the repository, or null outside one. */
+function top(repo: Repo): Repo | null {
   try {
-    return git(dir, "rev-parse", "--show-toplevel");
+    return { ...repo, dir: git(repo, "rev-parse", "--show-toplevel") };
   } catch (e) {
     if (e instanceof Error && /not a git repository|must be run in a work tree/i.test(e.message)) return null;
     throw e;
   }
 }
 
+/** The owner a remote address names, whatever its form. */
+function ownerOf(url: string): string | undefined {
+  const github = /^(?:(?:ssh|https?|git):\/\/)?(?:[^@/]+@)?(?:ssh\.|www\.)?github\.com(?::\d+\/|[:/])\/?([^/]+)\//i;
+  return github.exec(url)?.[1] ?? /\/git\/([^/]+)\/[^/]+$/.exec(url)?.[1];
+}
+
 /** A repository with another owner's remote keeps its own rules. */
-function ours(dir: string): boolean {
-  const url = ask(dir, "remote", "get-url", "origin");
-  const owner = url?.match(/github\.com[:/]([^/]+)\//i)?.[1] ?? url?.match(/\/git\/([^/]+)\/[^/]+$/)?.[1];
+function ours(repo: Repo): boolean {
+  const url = ask(repo, "remote", "get-url", "origin");
+  const owner = url === null ? undefined : ownerOf(url);
   return !owner || owners.includes(owner.toLowerCase());
 }
 
-/** What a pull request from here would be compared with. With no main to compare, every file is new. */
-function base(dir: string): string {
+/**
+ * The commits whose files are already there, so are not being added:
+ * - the remote's main, and where this branch left it;
+ * - a merge in progress, if what it brings in was fetched from a remote;
+ * - with no remote at all, HEAD;
+ * - in a shallow clone with no common commit, the commits the clone starts at.
+ * A repository with a remote but nothing above has no such commit: all is new.
+ */
+function bases(repo: Repo): string[] {
+  const commit = (ref: string) => ask(repo, "rev-parse", "-q", "--verify", `${ref}^{commit}`);
+  const head = commit("HEAD");
+  const remotes = git(repo, "remote").split("\n").filter(Boolean);
+  const found: string[] = [];
+  let joined = false;
   for (const ref of ["origin/HEAD", "origin/main", "origin/master"]) {
-    const found = ask(dir, "merge-base", "HEAD", ref);
-    if (found) return found;
+    const tip = commit(ref);
+    if (!tip) continue;
+    found.push(tip);
+    const fork = head && ask(repo, "merge-base", head, tip);
+    if (fork) {
+      found.push(fork);
+      joined = true;
+    }
   }
-  return git(dir, "hash-object", "-t", "tree", "/dev/null");
+  if (remotes.length === 0 && head) found.push(head);
+  const merging = commit("MERGE_HEAD");
+  if (merging) {
+    const fetched = () => {
+      const file = resolve(repo.dir, git(repo, "rev-parse", "--git-path", "FETCH_HEAD"));
+      return existsSync(file) && readFileSync(file, "utf8").includes(merging);
+    };
+    const published = () => git(repo, "for-each-ref", "--contains", merging, "refs/remotes") !== "";
+    if (remotes.length === 0 || published() || fetched()) found.push(merging);
+  }
+  if (!joined && head && remotes.length > 0) {
+    const shallow = resolve(repo.dir, git(repo, "rev-parse", "--git-path", "shallow"));
+    if (existsSync(shallow)) {
+      for (const start of readFileSync(shallow, "utf8").split("\n").filter(Boolean)) {
+        if (ask(repo, "merge-base", "--is-ancestor", start, head) !== null) found.push(start);
+      }
+    }
+  }
+  return [...new Set(found)];
 }
 
 function addsFile(path: string): boolean {
   if (!isJavaScript.test(path)) return false;
   let dir = dirname(path);
   while (!existsSync(dir)) dir = dirname(dir);
-  const root = top(dir);
-  if (!root) return !existsSync(path);
-  if (!ours(dir)) return false;
-  const inRepo = join(relative(root, dir), relative(dir, path));
-  if (ask(root, "cat-file", "-e", `${base(root)}:${inRepo}`) !== null) return false;
-  return ask(root, "check-ignore", "-q", inRepo) === null;
+  const repo = top(at(dir));
+  if (!repo) return !existsSync(path);
+  if (!ours(repo)) return false;
+  const inRepo = join(git(at(dir), "rev-parse", "--show-prefix"), relative(dir, path));
+  if (bases(repo).some((base) => ask(repo, "cat-file", "-e", `${base}:${inRepo}`) !== null)) return false;
+  return ask(repo, "check-ignore", "-q", inRepo) === null;
 }
 
 /** JavaScript files this working tree would add: committed, staged or untracked. */
-function addedIn(dir: string): string[] {
-  const root = top(dir);
-  if (!root || !ours(root)) return [];
-  const paths = rule.extensions.map((e) => `:(icase,glob)**/*.${e}`);
-  const tracked = git(root, "diff", "--no-renames", "--diff-filter=A", "--name-only", base(root), "--", ...paths);
-  const untracked = git(root, "ls-files", "--others", "--exclude-standard", "--", ...paths);
-  return [...new Set(`${tracked}\n${untracked}`.split("\n").filter(Boolean))];
-}
-
-/** One shell word: quoted parts, substitutions and bare characters run together. */
-const word = `((?:"[^"]*"|'[^']*'|\\$\\([^)]*\\)|\\$\\{[^}]*\\}|[^\\s;&|()<>"'])+)`;
-
-/** The words that follow each match of `before`, with their quotes removed. */
-function wordsAfter(code: string, before: string): { at: string; value: string }[] {
-  const found = code.matchAll(new RegExp(`(${before})${word}`, "g"));
-  return [...found].map((m) => ({ at: m[1] ?? "", value: (m[2] ?? "").replace(/["']/g, "") }));
-}
-
-/** The command without the text of its here-documents, which is data. */
-function withoutHereDocuments(command: string): string {
-  return command.replace(/(<<-?\s*["']?(\w+)["']?[^\n]*)\n[\s\S]*?\n\s*\2(?=\n|$)/g, "$1");
-}
-
-/** `cwd`, then each folder the command names with `cd` or `git -C`, in the order the shell reaches them. */
-function folders(command: string, cwd: string): { dirs: string[]; unknown: string | undefined } {
-  const dirs = [cwd];
-  let here = cwd;
-  let unknown: string | undefined;
-  for (const { at, value } of wordsAfter(withoutHereDocuments(command), "(?:^|[;&|\\n(])\\s*cd\\s+|\\bgit\\s+-C\\s+")) {
-    const dir = resolve(here, value.replace(/^~(?=\/|$)/, process.env["HOME"] ?? "~"));
-    if (/[$`]/.test(value) || !existsSync(dir)) unknown ??= value;
-    else dirs.push(dir);
-    if (at.includes("cd")) here = dir;
-  }
-  return { dirs, unknown };
-}
-
-/** JavaScript targets of `>`, `>>`, `tee` and `touch`. */
-function writeTargets(command: string): string[] {
-  const targets = wordsAfter(withoutHereDocuments(command), "(?:>>?|\\btee(?:\\s+-a)?|\\btouch)\\s*")
-    .map((t) => t.value)
-    .filter((t) => isJavaScript.test(t));
-  const hidden = targets.find((t) => /[$`]/.test(t));
-  if (hidden) throw new Error(`Cannot check ${hidden}: name the file in full.`);
-  return targets;
+function addedIn(dir: string, env: Record<string, string> = {}): string[] {
+  const repo = top(at(dir, env));
+  if (!repo || !ours(repo)) return [];
+  const javaScript = (...args: string[]) => git(repo, ...args).split("\0").filter((p) => isJavaScript.test(p));
+  const here = javaScript("ls-files", "-z", "--cached", "--others", "--exclude-standard");
+  if (here.length === 0) return [];
+  const there = new Set(bases(repo).flatMap((base) => javaScript("ls-tree", "-r", "-z", "--name-only", base)));
+  return [...new Set(here.filter((p) => !there.has(p)))];
 }
 
 function patchTargets(patch: string): string[] {
   return [...patch.matchAll(/^\*\*\* (?:Add File|Move to): (.+)$/gm)].map((m) => (m[1] ?? "").trim());
+}
+
+/** What the shell command would write or publish that it must not. */
+function inShell(command: string, cwd: string, device: boolean): string[] {
+  const alias = (dir: string, env: Record<string, string>, name: string) =>
+    device ? null : ask(at(dir, env), "config", "--get", `alias.${name}`);
+  let found;
+  try {
+    found = actions(command, cwd, alias);
+  } catch (e) {
+    // The shell may still run what this hook cannot read, so refuse only what could matter.
+    const risky = new RegExp(`\\.(?:${rule.extensions.join("|")})\\b|\\b(?:commit|push)\\b`, "i");
+    if (risky.test(command)) throw e;
+    return [];
+  }
+  const added: string[] = [];
+  for (const { name, path, dynamic, checkedFirst } of found.writes) {
+    if (!isJavaScript.test(name)) continue;
+    if (dynamic) throw new Error(`Cannot check ${name}: name the file in full.`);
+    if (device) {
+      if (checkedFirst) continue;
+      throw new Error(
+        `This hook cannot see the owner's computer, so cannot tell whether ${name} exists. ` +
+          `To change a file that does, write: [ -f ${name} ] && … >> ${name}`,
+      );
+    }
+    if (path === null) throw new Error(`Cannot check ${name}: its folder is not known. Name the file in full.`);
+    if (addsFile(path)) added.push(name);
+  }
+  added.push(...found.patches.flatMap(patchTargets).filter((p) => addsFile(resolve(cwd, p))));
+  for (const { named, dir, env } of found.publishes) {
+    if (device) {
+      throw new Error("Cannot check a commit or push on the owner's computer: this hook cannot read its files.");
+    }
+    if (dir === null || !existsSync(dir)) {
+      throw new Error(`Cannot check ${named}: name a folder that exists, in full, then commit or push.`);
+    }
+    added.push(...addedIn(dir, env));
+  }
+  return added;
+}
+
+/** Every folder the command works in, checked once it has run. */
+function afterwards(command: string, cwd: string): string[] {
+  let dirs = [cwd];
+  try {
+    dirs = actions(command, cwd, () => null).dirs;
+  } catch {
+    // Unreadable: the folder it started in is still worth a look.
+  }
+  return dirs.filter((dir) => existsSync(dir)).flatMap((dir) => addedIn(dir));
 }
 
 /** A field this hook has to read. A call without it has a shape the hook cannot check. */
@@ -142,7 +206,7 @@ function each(files: ToolInput["files"], name: "path" | "devicePath"): string[] 
 /** What this call would add, or has just added. */
 function offending({ hook_event_name, tool_name = "", tool_input = {}, cwd = process.cwd() }: Input): string[] {
   const { command = "", path, sha, owner, files } = tool_input;
-  if (hook_event_name.startsWith("PostToolUse")) return folders(command, cwd).dirs.flatMap(addedIn);
+  if (hook_event_name.startsWith("PostToolUse")) return afterwards(command, cwd);
   if (/__(create_or_update_file|push_files)$/.test(tool_name)) {
     if (owner && !owners.includes(owner.toLowerCase())) return [];
     // A sha means the file exists. push_files cannot say, so any JavaScript in it is refused.
@@ -154,20 +218,15 @@ function offending({ hook_event_name, tool_name = "", tool_input = {}, cwd = pro
   if (tool_name.endsWith("__device_commit_files")) {
     return each(files, "devicePath").filter((p) => isJavaScript.test(p));
   }
-  if (tool_name === "Write" || tool_name === "Edit") {
-    const file = text(tool_input.file_path, "file_path");
+  if (tool_name === "Write" || tool_name === "Edit" || /__(write_file|edit_file)$/.test(tool_name)) {
+    const file = text(tool_input.file_path ?? path, "file_path");
     return addsFile(resolve(cwd, file)) ? [file] : [];
   }
+  // A monitor that listens to a socket runs no command.
+  if (tool_name === "Monitor" && tool_input.command === undefined) return [];
   const shell = text(tool_input.command, "command");
   if (tool_name === "apply_patch") return patchTargets(shell).filter((p) => addsFile(resolve(cwd, p)));
-  const { dirs, unknown } = folders(shell, cwd);
-  const written = writeTargets(shell).filter((p) => addsFile(resolve(dirs.at(-1) ?? cwd, p)));
-  if (!/\bgit\b[^\n;&|]*\s(commit|push)(?=$|[\s;&|)])/.test(shell)) return written;
-  if (tool_name.endsWith("__device_bash")) {
-    throw new Error("Cannot check a commit or push on the owner's computer: this hook cannot read its files.");
-  }
-  if (unknown) throw new Error(`Cannot check ${unknown}: name a folder that exists, in full, then commit or push.`);
-  return [...written, ...dirs.flatMap(addedIn)];
+  return inShell(shell, cwd, tool_name.endsWith("__device_bash"));
 }
 
 const input = JSON.parse(readFileSync(0, "utf8")) as Input;
@@ -177,11 +236,12 @@ if (input.hook_event_name === "SessionStart") {
   try {
     const found = [...new Set(offending(input))];
     if (found.length > 0) {
-      console.error(`JavaScript would be added: ${found.join(", ")}\n${rule.message}`);
-      process.exit(2);
+      const more = found.length > 10 ? ` and ${found.length - 10} more` : "";
+      console.error(`JavaScript would be added: ${found.slice(0, 10).join(", ")}${more}\n${rule.message}`);
+      process.exitCode = 2;
     }
   } catch (e) {
     console.error(`Refused: this call could not be checked. ${e instanceof Error ? e.message : e}\n${rule.message}`);
-    process.exit(2);
+    process.exitCode = 2;
   }
 }
