@@ -874,6 +874,26 @@ function shadowing(e, targetRoot) {
 }
 
 /**
+ * A table that moved from the standard's block to its repo-owned part would vanish from a repository synced
+ * before the move, and any gate it sets with it. Its old text (the block is intact, so the standard's) is put
+ * back at the end of the repo-owned region, or after the new block (`at`) when there is no region.
+ */
+function keepMovedTables(after, { old, seed, marker, at, eol }) {
+  const tables = (text) => scanToml(text).headers.filter((h) => !h.array).map((h) => h.key);
+  const owned = new Set(tables(seed));
+  const present = new Set(tables(after));
+  const moved = lf(old).split(`\n# end ${marker}`)[0].split(/^(?=\[)/m)
+    .filter((part) => tables(part.split("\n")[0]).some((key) => owned.has(key) && !present.has(key)))
+    .map((part) => `${part.trimEnd()}\n`.replace(/\n/g, eol));
+  if (moved.length === 0) return after;
+  const region = repoRegion(after, marker, scanToml(after));
+  const to = region && !region.broken ? after.lastIndexOf(`# end ${marker} repo-owned`, region.to) : null;
+  return to === null
+    ? `${after.slice(0, at)}${eol}${eol}${moved.join(eol)}${after.slice(at)}`
+    : `${after.slice(0, to)}${eol}${moved.join(eol)}${after.slice(to)}`;
+}
+
+/**
  * The state of an append-if-absent file: ok, append-pending, append-outdated or blocked (with the reason),
  * plus the bytes to write for the two pending states. Nothing is written here. The file is handled one byte
  * per character (latin1), so what is outside the markers is carried through byte for byte.
@@ -896,8 +916,11 @@ function appendState(e, content, cur, targetRoot) {
     if (scan.uncertain) return blocked("the file could not be read as TOML, so the block cannot be checked safely; fix the file by hand");
     if (!found.intact) return blocked(`the block was edited or emptied after it was written (its text no longer matches the version v${found.version} in its marker), and the sync never rewrites an edit; ${HOW_TO_RESTORE}`);
     if (found.version === version) return { state: "ok" };
-    const after = text.slice(0, found.from) + blockText(e.marker, body, found.eol) + text.slice(found.to);
-    return guard(after) ?? { state: "append-outdated", detail: `block v${found.version} is replaced by v${version}; nothing outside the markers changes`, data: Buffer.from(after, "latin1") };
+    const block = blockText(e.marker, body, found.eol);
+    const replaced = text.slice(0, found.from) + block + text.slice(found.to);
+    const after = seed === null ? replaced : keepMovedTables(replaced, { old: text.slice(found.from, found.to), seed, marker: e.marker, at: found.from + block.length, eol: found.eol });
+    const outside = after === replaced ? "nothing outside the markers changes" : "a table that is now the repository's own is kept, as it was, outside the markers";
+    return guard(after) ?? { state: "append-outdated", detail: `block v${found.version} is replaced by v${version}; ${outside}`, data: Buffer.from(after, "latin1") };
   }
   if (scan.uncertain) return blocked("the file could not be read as TOML (a line the scanner does not understand), so nothing is appended; fix the file or merge the block by hand");
   const region = seed === null ? null : repoRegion(text, e.marker, scan);

@@ -22,7 +22,7 @@ Every pin, with the date it was checked against PyPI, is in `versions.toml`.
 | File | Purpose |
 | --- | --- |
 | `pyproject.fragment.toml` | the standard tables, identical in every repo, which repos do not edit |
-| `pyproject.repo.toml` | the repo-owned tables (paths, package names, the mutmut block): a seed a repo copies once and then owns |
+| `pyproject.repo.toml` | the repo-owned tables (paths, package names, the coverage floor, the mutmut block): a seed a repo copies once and then owns |
 | `ruff.toml` | the Ruff tables of both files merged, for a repo with no `pyproject.toml` |
 | `ruff-ratchet.toml` | the complexity rules, counted and never allowed to rise |
 | `commands.toml` | the commands every repo exposes, exactly |
@@ -68,9 +68,9 @@ Every pin, with the date it was checked against PyPI, is in `versions.toml`.
    `commands.md`. If `mutation` later exits 2 because the managed block holds another key,
    uv has put its dependency group inside the markers: `versions.toml` says how that
    happens and how to fix it.
-8. **Set the coverage floor to today's number**, not the 80 in the fragment, if the
-   repo is below it. The floor only goes up. Known gap: `fail_under` sits in the managed
-   block, so the sync reports the block as edited (exit 3) once it is changed there.
+8. **Set the coverage floor to today's number** if the repo is below the one the sync wrote:
+   `fail_under` in `[tool.coverage.report]` is a repo-owned table, so the sync never changes
+   it or reports it. The floor only goes up.
 
 ### Existing repos: strict typing without a big bang
 
