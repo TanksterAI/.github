@@ -68,9 +68,11 @@ Every pin, with the date it was checked against PyPI, is in `versions.toml`.
    `commands.md`. If `mutation` later exits 2 because the managed block holds another key,
    uv has put its dependency group inside the markers: `versions.toml` says how that
    happens and how to fix it.
-8. **Set the coverage floor to today's number** if the repo is below the one the sync wrote:
-   `fail_under` in `[tool.coverage.report]` is a repo-owned table, so the sync never changes
-   it or reports it. The floor only goes up.
+8. **Set the coverage floor** in `.github/quality.json`: `floors.coverage_lines`, which the
+   sync seeds. The check script enforces it and refuses a change that lowers or removes it.
+   A repo below the seeded value sets today's number in the same change that adds the file.
+   A repo that already has the file adds the key. Keep `fail_under` in
+   `[tool.coverage.report]`, a repo-owned table, at the same number for plain test runs.
 
 ### Existing repos: strict typing without a big bang
 

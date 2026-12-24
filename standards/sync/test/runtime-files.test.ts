@@ -156,3 +156,33 @@ for (const [name, edit] of [
     assert.equal(sync(REAL_STANDARDS, target, "--check").code, 0);
   });
 }
+
+test("python: a block deleted to be restored does not take the coverage floor with it", () => {
+  const target = tmp("std-runtime-deleted-");
+  put(target, "pyproject.toml", MANIFESTS.python["pyproject.toml"]);
+  assert.equal(sync(standardsWithManagedFloor(), target, "--write").code, 0);
+  const text = read(target, "pyproject.toml");
+  const from = text.indexOf("# tankster-standards: python tools v");
+  const end = "# end tankster-standards: python tools\n";
+  put(target, "pyproject.toml", text.slice(0, from) + text.slice(text.indexOf(end) + end.length));
+  assert.equal(sync(REAL_STANDARDS, target, "--write").code, 0);
+  const after = read(target, "pyproject.toml");
+  assert.equal(after.split(FLOOR).length, 2, "the table is there exactly once");
+  assert.match(after, /^fail_under = 80$/m);
+  assert.equal(sync(REAL_STANDARDS, target, "--check").code, 0);
+});
+
+test("python: an update that moves the floor says where it put it", () => {
+  const target = tmp("std-runtime-detail-");
+  put(target, "pyproject.toml", MANIFESTS.python["pyproject.toml"]);
+  assert.equal(sync(standardsWithManagedFloor(), target, "--write").code, 0);
+  const result = sync(REAL_STANDARDS, target);
+  assert.match(result.stdout, /added to the repo-owned tables/);
+  assert.doesNotMatch(result.stdout, /outside the markers/);
+});
+
+test("a new repository starts with a coverage floor that cannot be lowered, and the steps say where it is", () => {
+  const quality = JSON.parse(read(synced("python"), ".github/quality.json"));
+  assert.equal(quality.floors.coverage_lines, 80);
+  assert.match(adoption(), /floors\.coverage_lines/);
+});
