@@ -250,7 +250,7 @@ test("a tree that takes a split pair from the fixtures does not call itself buil
 });
 
 test("the README runs the tests the way CI does", () => {
-  const command = /node --test standards\/sync\/test\/\S*/;
+  const command = /node --test "standards\/sync\/test\/[^"]*"/;
   const workflow = read(REAL_STANDARDS, "../.github/workflows/standards-sync.yml").match(command)[0];
   assert.equal(read(REAL_STANDARDS, "sync/README.md").match(command)[0], workflow);
 });
