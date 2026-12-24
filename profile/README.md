@@ -14,7 +14,7 @@ The tools that make agents safe to run are public. The products built on them ar
 |---|---|---|
 | [`grit`](https://github.com/TanksterAI/grit) | Policy gateway for MCP tool calls: undeclared tools denied, every path resolved before it is checked, snapshot-and-rollback before anything mutates, AES-256-GCM credential store. | Kernel sandboxing. It checks arguments, not syscalls. |
 | [`adlc`](https://github.com/TanksterAI/adlc) | Adversarial verification for tool calls, judged by filesystem state diffs — never by what the tool said it did. Containment cases probe one directory above the workspace. | A correctness verifier. It judges which paths changed, not whether their content is right. |
-| [`agent-egress-proxy`](https://github.com/TanksterAI/agent-egress-proxy-clean) | Fail-closed perimeter for outbound model traffic: PII redaction, per-request token and cost ceilings, circuit breaker, structured decision logs. Rust. | A guarantee. Redaction is pattern-based. |
+| [`agent-egress-proxy`](https://github.com/TanksterAI/agent-egress-proxy) | Fail-closed perimeter for outbound model traffic: PII redaction, per-request token and cost ceilings, circuit breaker, structured decision logs. Rust. | A guarantee. Redaction is pattern-based. |
 | [`stratum`](https://github.com/TanksterAI/stratum) | Extraction half of an agentic data lake: permissively-licensed sources only, exact dedup, size-bounded, JSONL manifest. | A crawler. One source, fetched by explicit title, per its published etiquette. |
 | [`docket`](https://github.com/TanksterAI/docket) | Human-review half: resumable approve / relabel / reject queue, append-only decisions. | A web UI, or a preference-pair constructor. |
 
