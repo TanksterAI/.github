@@ -172,6 +172,12 @@ jobs:
         if: ${{ !cancelled() }}
         run: python3 -m unittest discover -s tests/verification -v
 
+      # claude-address-feedback's own step scripts, against a stand-in for gh:
+      # who it trusts, what Claude is given to read, and what it may post.
+      - name: Test the feedback trust check
+        if: ${{ !cancelled() }}
+        run: python3 -m unittest discover -s tests/feedback-trust -v
+
   # The whole reusable workflow, as consumers get it, over this repository.
   workflows-lint:
     name: workflows-lint
