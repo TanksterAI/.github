@@ -1,5 +1,6 @@
 {
   "version": 1,
+  "floors": { "coverage_lines": 80 },
   "lint_profile": "repo",
   "lint_scope": "all",
   "trunk": true
