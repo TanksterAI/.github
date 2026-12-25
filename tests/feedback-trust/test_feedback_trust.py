@@ -303,6 +303,38 @@ class Feedback(unittest.TestCase):
         self.write({".claude-pr/CLAUDE.md": "head"})
         self.assertEqual(self.resolved(), ["T1", "T3"])
 
+    def test_a_restored_path_must_match_in_mode_and_type_too(self):
+        self.commit({"CLAUDE.md": "base"})
+        self.git("update-ref", "refs/remotes/origin/main", "HEAD")
+        self.commit({"CLAUDE.md": "head"})
+        self.threads()
+        path = self.dir / "CLAUDE.md"
+        self.write({"CLAUDE.md": "base"})
+        path.chmod(0o755)
+        self.assert_left_open()
+        path.unlink()
+        path.symlink_to("base")
+        self.assert_left_open()
+
+    def test_a_restored_executable_that_matches_the_base_is_accepted(self):
+        (self.dir / ".husky").mkdir()
+        script = self.dir / ".husky" / "pre-commit"
+        self.write({".husky/pre-commit": "base"})
+        script.chmod(0o755)
+        self.commit({".husky/pre-commit": "base"})
+        self.git("update-ref", "refs/remotes/origin/main", "HEAD")
+        self.commit({".husky/pre-commit": "head"})
+        self.threads()
+        self.write({".husky/pre-commit": "base"})
+        self.assertEqual(self.resolved(), ["T1", "T3"])
+
+    def test_an_uncommitted_agents_file_leaves_threads_open(self):
+        self.commit({"AGENTS.md": "base"})
+        self.git("update-ref", "refs/remotes/origin/main", "HEAD")
+        self.threads()
+        self.write({"AGENTS.md": "edited, not committed"})
+        self.assert_left_open()
+
     def test_restored_paths_suit_the_pinned_action(self):
         # v1.0.247 does not restore AGENTS.md; v1.0.298 does.
         restores_agents = {"2dca132ff0e0c4094ce6048b422c6915a071210b": False,
