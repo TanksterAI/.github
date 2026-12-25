@@ -18,7 +18,8 @@ on:
           Rust toolchain. Use the MSRV from Cargo.toml rather than `stable` if
           the crate declares one, otherwise CI is not testing what you ship.
           Cargo older than 1.100 cannot fail a workspace member that inherits
-          no [workspace.lints]; the Clippy step warns when it is.
+          no [workspace.lints]; the Clippy step warns when it is. That step
+          fails on any warning, whether or not clippy-args has -D warnings.
         type: string
         default: stable
       runs-on:

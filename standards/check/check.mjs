@@ -358,6 +358,12 @@ const NEVER = new Set(["PYTHONSTARTUP", "NODE_OPTIONS"]);
 // A URL with user[:password]@ in it carries a credential whatever the variable is called.
 const URL_CREDENTIALS = /:\/\/[^/\s@]*@/;
 
+// Under --enforce, the only uv variables passed on: where to fetch, cache and find Python. Any other could choose the
+// project that is read or switch a check off (UV_PROJECT, UV_WORKING_DIR, UV_NO_SYNC, and whatever a later uv adds).
+const UV_ENFORCED =
+  /^UV_(CACHE_DIR|NO_CACHE|OFFLINE|DEFAULT_INDEX|INDEX(_.*)?|EXTRA_INDEX_URL|FIND_LINKS|KEYRING_PROVIDER|SYSTEM_CERTS|NATIVE_TLS|TLS_CA_STORE|HTTP_TIMEOUT|CONCURRENT_.*|LINK_MODE|COMPILE_BYTECODE|PYTHON(_.*)?|MANAGED_PYTHON|NO_MANAGED_PYTHON|PROJECT_ENVIRONMENT)$/;
+let enforced = false; // set once from --enforce, for the probes as well as the steps
+
 /** What a command gets: a short allow-list, never anything that looks like a secret. */
 export function childEnv(source, extra = {}, refused = null) {
   const out = {};
@@ -373,6 +379,7 @@ export function childEnv(source, extra = {}, refused = null) {
       if (refused && named.has(k)) refused.push(k);
       continue;
     }
+    if (enforced && k.startsWith("UV_") && !UV_ENFORCED.test(k)) continue;
     if (ENV_EXACT.has(k) || ENV_PREFIX.some((p) => k.startsWith(p)) || named.has(k)) out[k] = v;
   }
   return { ...out, ...extra };
@@ -792,6 +799,21 @@ function withTrustedScripts(command, ctx) {
 
 /** Plans one step for one language: a command to run, or a reason not to. */
 function plan(lang, step, ctx) {
+  const planned = planStep(lang, step, ctx);
+  // Asked of uv itself, once, before any enforced Python step. `uv run --locked` exits 0 over an outdated lock when the
+  // project says `managed = false`, and a lock uv cannot read sends the tool lookup to PATH. The step is then this check.
+  if (
+    ctx.enforce &&
+    lang === "python" &&
+    (planned.cmd || planned.shell || planned.status === "missing") &&
+    existsSync(join(ctx.cwd, "uv.lock")) &&
+    !probe(ctx.cwd, ["uv", "lock"], ["--check"])
+  )
+    return { cmd: ["uv", "lock", "--check"] };
+  return planned;
+}
+
+function planStep(lang, step, ctx) {
   const { cwd, scope, base } = ctx;
   const files = scope ? scope.filter((f) => EXT[lang].test(f)) : null;
   const scoped = step === "format" || step === "lint";
@@ -845,8 +867,7 @@ function plan(lang, step, ctx) {
   }
 
   if (lang === "python") {
-    // Tools are found and probed without judging the lock, so that an outdated one fails the step itself: it neither
-    // falls back to a tool on PATH nor reads as a tool or plugin that is not installed.
+    // Tools are found and probed without judging the lock: plan() judges it, and the command runs with --locked.
     const locked = (found) =>
       found && ctx.enforce && found[0] === "uv"
         ? ["uv", "run", "--locked", ...found.slice(3)]
@@ -2399,6 +2420,8 @@ export function main(argv, cwd = process.cwd(), env = process.env) {
 
 function mainRun(argv, cwd, env, cleanups) {
   const { o, bad } = parseArgs(argv);
+  enforced = Boolean(o.enforce);
+  probed.clear();
   if (bad.length) {
     console.error(`check: ${bad.join("; ")}\n\n${HELP}`);
     return 2;
@@ -2515,8 +2538,6 @@ function mainRun(argv, cwd, env, cleanups) {
   }
   const refusedEnv = [];
   const env2 = childEnv(env, extra, refusedEnv);
-  // Either one makes `uv run --locked` run an outdated lock and exit 0.
-  if (o.enforce) for (const k of ["UV_NO_SYNC", "UV_NO_PROJECT"]) delete env2[k];
   for (const k of new Set(refusedEnv))
     say(
       `note: CHECK_PASS_ENV names ${k.slice(0, 60)}, which looks like a secret: it is not passed to the commands`,

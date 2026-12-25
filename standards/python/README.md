@@ -87,8 +87,8 @@ shows. Moving to uv later changes only the runner. If a repo wants only Ruff, us
 
 ### uv repos
 
-Under `--enforce` the check runs `uv run --locked`, which fails when the lock file is
-out of date; `--frozen`, used otherwise, runs an outdated lock as it is. To upgrade
+Under `--enforce` the check first asks uv whether the lock is current, then runs `uv run --locked`; both fail
+when the lock file is out of date; `--frozen`, used otherwise, runs an outdated lock as it is. To upgrade
 a tool, change its pin, run `uv lock`, and commit both.
 
 ## Mutation testing on the diff

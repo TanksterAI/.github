@@ -3,8 +3,8 @@
 # explains it. Run each through a POSIX shell from the repo root.
 #
 # {run} is the runner for a tool that runs as a module: `uv run --frozen` in a
-# uv repo, `python -m` in a pip repo. {bin} is the runner for a tool that is an
-# executable only: `uv run --frozen` in a uv repo, nothing in a pip repo (the
+# uv repo (`--locked` under check.mjs --enforce), `python -m` in a pip repo. {bin} is the runner for a tool that is an
+# executable only: the same runner in a uv repo, nothing in a pip repo (the
 # virtual environment's bin directory is on PATH).
 #
 # AST_GREP_CONFIG is the sgconfig.yml of this language's rules; the sync puts it
@@ -17,7 +17,7 @@ typecheck = "{run} mypy"
 test = "{run} pytest"
 coverage = "{run} pytest --cov --cov-report=term-missing"
 # Mutation tests only the diff against BASE (see mutmut-diff.py for the exit codes).
-# {script} runs a script: `uv run --frozen python` in a uv repo, `python` in a pip repo.
+# {script} runs a script: the same runner and `python` in a uv repo, `python` in a pip repo.
 mutation = "{script} scripts/mutmut-diff.py --base origin/main --run"
 # Architecture contracts in [tool.importlinter]; the source root is on the path.
 imports = "PYTHONPATH=src {bin} lint-imports"

@@ -48,6 +48,13 @@ jobs:
         with:
           python-version: "3.x"
 
+      # The lock tests run the real uv: a shim cannot show what uv itself lets through.
+      - name: Install the pinned uv
+        run: |
+          set -euo pipefail
+          v=$(python -c "import tomllib; print(tomllib.load(open('standards/python/versions.toml','rb'))['tools']['uv'])")
+          python -m pip install --quiet "uv==$v"
+
       - name: Run the tests
         env:
           REQUIRE_REAL: "1"
