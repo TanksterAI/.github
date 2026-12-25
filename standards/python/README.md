@@ -22,7 +22,7 @@ Every pin, with the date it was checked against PyPI, is in `versions.toml`.
 | File | Purpose |
 | --- | --- |
 | `pyproject.fragment.toml` | the standard tables, identical in every repo, which repos do not edit |
-| `pyproject.repo.toml` | the repo-owned tables (paths, package names, the mutmut block): a seed a repo copies once and then owns |
+| `pyproject.repo.toml` | the repo-owned tables (paths, package names, the coverage floor, the mutmut block): a seed a repo copies once and then owns |
 | `ruff.toml` | the Ruff tables of both files merged, for a repo with no `pyproject.toml` |
 | `ruff-ratchet.toml` | the complexity rules, counted and never allowed to rise |
 | `commands.toml` | the commands every repo exposes, exactly |
@@ -39,17 +39,20 @@ Every pin, with the date it was checked against PyPI, is in `versions.toml`.
 
    Set `requires-python` to the floor in `versions.toml`, commit `uv.lock`, and add a
    `.python-version` file naming a version at or above that floor, so every machine and CI use the same interpreter.
-2. **Merge the tables.** Copy every table from `pyproject.fragment.toml` into
-   `pyproject.toml` and leave them as they are. Copy every table from
-   `pyproject.repo.toml` once, then set its paths and package names for the repo:
-   from then on the repo owns them. Every table is in exactly one of the two
-   files. Keep the `# >>> mutmut-diff` / `# <<< mutmut-diff` markers, which sit
-   inside the `[tool.mutmut]` table of the repo file.
-3. **Know what the sync places.** It writes, and owns, `standards/python/commands.toml`
-   and `versions.toml` (the check script reads them), `scripts/mutmut-diff.py`,
-   `scripts/ratchet.py`, `ruff-ratchet.toml` and `.ast-grep/python/`. Do not edit
-   them: a change goes into the standards repository. The synced `ruff-ratchet.toml`
-   extends `pyproject.toml`, so the Ruff tables live there.
+2. **Run the sync.** From a checkout of this repository, run
+   `node standards/sync/sync.mjs --target ../your-repo --write` (the flags and exit codes are in
+   [the sync procedure](../sync/README.md)). Do not copy tables by hand first or afterwards:
+   the sync appends the managed tables of `pyproject.fragment.toml` and, after them, the
+   repo-owned tables of `pyproject.repo.toml`, and creates `pyproject.toml` if there is none.
+   Where the repo already defines one of those tables, or has a config file that would shadow
+   them, the sync writes nothing to `pyproject.toml` and exits 3: move those settings out, run
+   it again, then set your values in the repo-owned tables.
+3. **Know what the sync placed.** It owns the managed block in `pyproject.toml` (leave it as
+   it is), `standards/python/commands.toml` and `versions.toml` (the check script reads them),
+   `scripts/mutmut-diff.py`, `scripts/ratchet.py`, `ruff-ratchet.toml` and `.ast-grep/python/`.
+   Do not edit them: a change goes into the standards repository. The repo-owned tables are
+   yours. Keep the `# >>> mutmut-diff` / `# <<< mutmut-diff` markers inside `[tool.mutmut]`.
+   The synced `ruff-ratchet.toml` extends `pyproject.toml`, so the Ruff tables live there.
 4. **Copy the test files.** `hypothesis_conftest.py` to `tests/conftest.py`, and
    `hypothesis_example_test.py` to `tests/test_properties.py` (then replace the
    example function with your own code). Add `mutants/`, `*.mutmut-diff.lock`,
@@ -65,8 +68,11 @@ Every pin, with the date it was checked against PyPI, is in `versions.toml`.
    `commands.md`. If `mutation` later exits 2 because the managed block holds another key,
    uv has put its dependency group inside the markers: `versions.toml` says how that
    happens and how to fix it.
-8. **Set the coverage floor to today's number**, not the 80 in the fragment, if the
-   repo is below it. The floor only goes up.
+8. **Set the coverage floor** in `.github/quality.json`: `floors.coverage_lines`, which the
+   sync seeds. The check script enforces it and refuses a change that lowers or removes it.
+   A repo below the seeded value sets today's number in the same change that adds the file.
+   A repo that already has the file adds the key. Keep `fail_under` in
+   `[tool.coverage.report]`, a repo-owned table, at the same number for plain test runs.
 
 9. **Install the Git hooks.** The dev group brings lefthook: run `uv run lefthook install`
    (in a pip repo, `lefthook install` inside its virtual environment) once in every clone.
@@ -83,8 +89,8 @@ Each entry is a visible debt line in review. Do not add an entry for new code.
 
 ### pip repos (a `requirements.txt` and no `pyproject.toml`)
 
-The tool tables work in a pyproject.toml that has no `[project]` table, so create
-one with just the tables from the two files (this is tested). Put the pinned tools
+The tool tables work in a pyproject.toml that has no `[project]` table, so the sync
+creates one holding only the tables (this is tested). Put the pinned tools
 in `requirements-dev.txt` and run the commands with `python -m`, as `commands.md`
 shows. Moving to uv later changes only the runner. If a repo wants only Ruff, use
 `ruff.toml`, which Ruff finds in the directory it runs from.

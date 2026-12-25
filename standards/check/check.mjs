@@ -672,7 +672,8 @@ function tomlPlan(lang, step, ctx) {
     if (lang === "python" && T.error.startsWith("not found")) {
       return ["format", "lint", "typecheck", "test"].includes(step)
         ? null
-        : { status: "skip", detail: `no ${T.file} next to check.mjs` };
+        : // Nothing was checked: where the check is enforced that is a check that could not run, not a skip.
+          { status: ctx.enforce ? "missing" : "skip", detail: `no ${T.file} next to check.mjs` };
     }
     return { status: "missing", detail: `${T.file} ${T.error}` };
   }
@@ -2556,6 +2557,7 @@ function mainRun(argv, cwd, env, cleanups) {
       base,
       mb,
       mode,
+      enforce: o.enforce,
       env: env2,
       cleanups,
       toml: LANG_DIR[lang] ? loadLang(scriptDir, lang) : null,
