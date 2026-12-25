@@ -1,29 +1,44 @@
 // biome-ignore-all lint/suspicious/noExplicitAny: ESLint's syntax nodes have no types of their own here
 // House ESLint rules for branching with ts-pattern. Node runs this TypeScript file as it is.
 //
+// .otherwise() and catch-alls are refused on closed input only: one object with a union property,
+// as in { type: 'go' | 'stop' }, counts as open.
+//
 // What they cannot see: .exhaustive() trusts type guards and class shapes, so a lying guard or two
 // classes of one shape pass it. A chain of early returns is not an else if chain, a pattern or a
-// constant held in a variable is not looked into, and only Upper-case names are read as constants.
+// constant held in a variable is not looked into, only Upper-case names are read as constants, and
+// ts-pattern reached through require() or import() is not followed.
 import ts from 'typescript';
 
 type Node = any;
-interface Link {
-  readonly name: string;
-  readonly call: Node;
-}
+type Link = { readonly name: string; readonly call: Node };
 
-const WRAPPERS = new Set(['TSAsExpression', 'TSNonNullExpression', 'TSSatisfiesExpression']);
+/** Syntax around an expression that leaves its value as it is: `x as const`, `x!`, `x satisfies T`. */
+const WRAPPERS = new Set([
+  'ChainExpression',
+  'TSAsExpression',
+  'TSInstantiationExpression',
+  'TSNonNullExpression',
+  'TSSatisfiesExpression',
+  'TSTypeAssertion',
+]);
+const unwrap = (node: Node): Node => (WRAPPERS.has(node?.type) ? unwrap(node.expression) : node);
+/** The outermost wrapper around an expression, or the expression itself. */
+const outwards = (node: Node): Node =>
+  WRAPPERS.has(node.parent.type) ? outwards(node.parent) : node;
 const keyOf = (node: Node): string => node.name ?? node.value;
 const memberName = ({ computed, property }: Node): string =>
   computed ? property.value : property.name;
 
+type Message = 'found' | 'held';
+
 const rule = (
-  message: string,
-  visitor: (report: (node: Node) => void, context: Node) => object,
+  messages: { readonly found: string; readonly held?: string },
+  visitor: (report: (node: Node, messageId?: Message) => void, context: Node) => object,
 ) => ({
-  meta: { type: 'problem', schema: [], messages: { found: message } },
+  meta: { type: 'problem', schema: [], messages },
   create: (context: Node) =>
-    visitor((node) => context.report({ node, messageId: 'found' }), context),
+    visitor((node, messageId: Message = 'found') => context.report({ node, messageId }), context),
 });
 
 /** The import of ts-pattern a name is bound to, by the name the package exports; '*' for all of it. */
@@ -40,7 +55,8 @@ const importedName = (context: Node, node: Node): string | undefined => {
 };
 
 /** What of ts-pattern an expression names: `when` imported as match, or `tp.match`. */
-const patternExport = (context: Node, node: Node): string | undefined => {
+const patternExport = (context: Node, given: Node): string | undefined => {
+  const node = unwrap(given);
   if (node.type === 'Identifier') return importedName(context, node);
   return node.type === 'MemberExpression' && patternExport(context, node.object) === '*'
     ? memberName(node)
@@ -49,7 +65,7 @@ const patternExport = (context: Node, node: Node): string | undefined => {
 
 /** The method calls chained on a call, in order: match(x).with(...).exhaustive(). */
 const chained = (node: Node): readonly Link[] => {
-  const outer = WRAPPERS.has(node.parent.type) ? node.parent : node;
+  const outer = outwards(node);
   const { parent } = outer;
   const call = parent.parent;
   const isMethod = parent.type === 'MemberExpression' && parent.object === outer;
@@ -66,17 +82,60 @@ const builder = (chain: readonly Link[]): readonly Link[] => {
 };
 
 /** Calls `judge` for every chain that starts at ts-pattern's match(). */
-interface Found {
-  readonly node: Node;
-  readonly chain: readonly Link[];
-}
-
-const onMatch = (context: Node, judge: (found: Found) => void) => ({
+const onMatch = (context: Node, judge: (node: Node, chain: readonly Link[]) => void) => ({
   CallExpression: (node: Node): void => {
     if (patternExport(context, node.callee) !== 'match') return;
-    judge({ node, chain: builder(chained(node)) });
+    judge(node, builder(chained(node)));
   },
 });
+
+/** Exports of ts-pattern that the rules know only by their import from it. */
+const FOLLOWED = new Set(['match', 'P', 'Pattern']);
+
+const isCalled = (node: Node): boolean => {
+  const outer = outwards(node);
+  return outer.parent.type === 'CallExpression' && outer.parent.callee === outer;
+};
+
+const isExported = ({ parent }: Node): boolean =>
+  parent.type === 'ExportDefaultDeclaration' ||
+  (parent.type === 'ExportSpecifier' &&
+    parent.exportKind !== 'type' &&
+    parent.parent.exportKind !== 'type');
+
+/** Whether a use of a name from ts-pattern takes match(), or P, where the rules do not look. */
+const isLost = (context: Node, id: Node): boolean => {
+  const imported = importedName(context, id) ?? '';
+  if (isExported(id)) return imported === '*' || FOLLOWED.has(imported);
+  if (['TSTypeQuery', 'TSQualifiedName'].includes(id.parent.type)) return false;
+  if (imported !== '*') return imported === 'match' && !isCalled(id);
+  // All of ts-pattern stays in sight only as `tp.match(x)`, `tp.P` and the like.
+  const outer = outwards(id);
+  const { parent } = outer;
+  if (parent.type !== 'MemberExpression' || parent.object !== outer) return true;
+  return memberName(parent) === 'match' && !isCalled(parent);
+};
+
+/** Reports every way match() or P leaves the file that imports it from ts-pattern, or its name. */
+const onHeld = (context: Node, report: (node: Node) => void) => {
+  const reExport = (node: Node): void => {
+    if (node.source?.value === 'ts-pattern' && node.exportKind !== 'type') report(node);
+  };
+  return {
+    ExportAllDeclaration: reExport,
+    ExportNamedDeclaration: (node: Node): void => {
+      const followed = (one: Node) => one.exportKind !== 'type' && FOLLOWED.has(keyOf(one.local));
+      if (node.specifiers.some(followed)) reExport(node);
+    },
+    ImportDeclaration: (node: Node): void => {
+      if (node.source.value !== 'ts-pattern') return;
+      const variables = context.sourceCode.getDeclaredVariables(node);
+      for (const { identifier } of variables.flatMap(({ references }: Node) => references)) {
+        if (isLost(context, identifier)) report(identifier);
+      }
+    },
+  };
+};
 
 const CONSTANT_NAME = /^[A-Z][A-Z0-9_]+$/;
 const TYPE_NAME = /^[A-Z]/;
@@ -192,8 +251,9 @@ const isClosed = (checker: ts.TypeChecker, type: ts.Type): boolean =>
 /** The P member a pattern is built from, and what it was given: P.string.minLength(2) is `string`. */
 const patternUse = (
   context: Node,
-  node: Node,
+  given: Node,
 ): { readonly name: string; readonly args: readonly Node[] } | undefined => {
+  const node = unwrap(given);
   if (node.type === 'MemberExpression') {
     const root = patternExport(context, node.object);
     return root === 'P' || root === 'Pattern'
@@ -210,25 +270,55 @@ const patternUse = (
   );
 };
 
+/** A string written in place: what P.select() reads as a name rather than a pattern. */
+const isName = (given: Node): boolean => {
+  const node = unwrap(given);
+  if (node.type === 'TemplateLiteral') return node.expressions.length === 0;
+  return node.type === 'Literal' && typeof node.value === 'string';
+};
+
+type Takes = (item: Node) => boolean;
+
+/** How much a member of P takes, given what it was built from. One not listed takes anything. */
+const MEMBERS: Record<string, (args: readonly Node[], is: Takes) => boolean> = {
+  nullish: () => false,
+  union: (args, is) => args.some(is),
+  shape: (args, is) => args.every(is),
+  intersection: (args, is) => args.every(is),
+  select: (args, is) => (args[0] && isName(args[0]) ? args.slice(1) : args).every(is),
+};
+
+/** What `.or()`, `.and()`, `.optional()` or `.select()` called on a pattern makes of it. */
+const chainedUse = (context: Node, node: Node): boolean | undefined => {
+  const callee = node.type === 'CallExpression' ? unwrap(node.callee) : node;
+  if (callee.type !== 'MemberExpression' || !patternUse(context, callee.object)) return undefined;
+  const method = memberName(callee);
+  const is: Takes = (item) => isCatchAll(context, item);
+  if (method === 'or') return is(callee.object) || node.arguments.some(is);
+  if (method === 'and') return is(callee.object) && node.arguments.every(is);
+  return ['optional', 'select'].includes(method) ? is(callee.object) : undefined;
+};
+
 /**
  * Whether a pattern takes values nobody wrote down: a wildcard, a guard or a type test, alone or in
- * every place of a tuple or an object. P.union of written values and P.nullish name theirs.
+ * every place of a tuple or an object. P.union of written values and P.nullish name theirs, and
+ * P.shape and P.intersection take no more than what they are given.
  */
-const isCatchAll = (context: Node, node: Node): boolean => {
-  const every = (items: readonly Node[]) => items.every((item) => isCatchAll(context, item));
-  if (node.type === 'ArrayExpression') return node.elements.length > 0 && every(node.elements);
+const isCatchAll = (context: Node, given: Node): boolean => {
+  if (!given) return false;
+  const node = unwrap(given);
+  const is: Takes = (item) => isCatchAll(context, item);
+  if (node.type === 'ArrayExpression') return node.elements.length > 0 && node.elements.every(is);
   if (node.type === 'ObjectExpression') {
     return node.properties.every(
-      (property: Node) => property.type === 'Property' && isCatchAll(context, property.value),
+      (property: Node) => property.type === 'Property' && is(property.value),
     );
   }
+  const onPattern = chainedUse(context, node);
+  if (onPattern !== undefined) return onPattern;
   const use = patternUse(context, node);
   if (!use) return false;
-  if (use.name === 'nullish') return false;
-  if (use.name === 'union') return use.args.some((arg) => isCatchAll(context, arg));
-  if (use.name !== 'select') return true;
-  const inner = use.args.filter((arg) => arg.type !== 'Literal');
-  return inner.length === 0 || every(inner);
+  return Object.hasOwn(MEMBERS, use.name) ? MEMBERS[use.name]?.(use.args, is) === true : true;
 };
 
 const catchAllOnClosed = {
@@ -244,11 +334,22 @@ const catchAllOnClosed = {
     const services = context.sourceCode.parserServices;
     const checker = services.program.getTypeChecker();
     // match([state, event]) is read as a tuple by ts-pattern, though the checker says array.
-    const closedValue = (node: Node): boolean =>
-      node.type === 'ArrayExpression'
-        ? node.elements.every(closedValue)
+    const closedValue = (node: Node): boolean => {
+      if (node.type === 'TSSatisfiesExpression') return closedValue(node.expression);
+      return node.type === 'ArrayExpression'
+        ? node.elements.every(closedItem)
         : isClosed(checker, services.getTypeAtLocation(node));
-    return onMatch(context, ({ node, chain }) => {
+    };
+    // A spread adds places only when what it spreads is a tuple; a list is of any length.
+    const closedItem = (node: Node): boolean => {
+      if (!node) return true;
+      if (node.type !== 'SpreadElement') return closedValue(node);
+      const spread = unwrap(node.argument);
+      if (spread.type === 'ArrayExpression') return closedValue(spread);
+      const type = services.getTypeAtLocation(spread);
+      return checker.isTupleType(type) && isClosed(checker, type);
+    };
+    return onMatch(context, (node, chain) => {
       const written = node.typeArguments?.params[0];
       const [input] = node.arguments;
       const closed = written
@@ -269,11 +370,14 @@ const catchAllOnClosed = {
 
 export const matchRules = {
   'no-switch': rule(
-    'Use match() from ts-pattern, ending in .exhaustive(), instead of switch.',
+    { found: 'Use match() from ts-pattern, ending in .exhaustive(), instead of switch.' },
     (report) => ({ SwitchStatement: report }),
   ),
   'match-over-else-if': rule(
-    'An if / else if chain over one value: use match() from ts-pattern, ending in .exhaustive().',
+    {
+      found:
+        'An if / else if chain over one value: use match() from ts-pattern, ending in .exhaustive().',
+    },
     (report, context) => ({
       IfStatement: (node: Node) => {
         if (node.parent.type === 'IfStatement' && node.parent.alternate === node) return;
@@ -283,11 +387,17 @@ export const matchRules = {
     }),
   ),
   'exhaustive-match': rule(
-    'End match() with .exhaustive(), or .otherwise() on open input. .run() checks nothing.',
-    (report, context) =>
-      onMatch(context, ({ node, chain }) => {
+    {
+      found:
+        'End match() with .exhaustive(), or .otherwise() on open input. .run() checks nothing.',
+      held: 'Call match() where it is imported from ts-pattern: held in a name or re-exported, its chains go unchecked.',
+    },
+    (report, context) => ({
+      ...onHeld(context, (node) => report(node, 'held')),
+      ...onMatch(context, (node, chain) => {
         if (!['exhaustive', 'otherwise'].includes(chain.at(-1)?.name ?? '')) report(node);
       }),
+    }),
   ),
   'no-catch-all-on-closed': catchAllOnClosed,
 };

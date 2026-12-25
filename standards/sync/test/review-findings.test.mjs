@@ -85,6 +85,67 @@ test("hooks are not written when check.mjs changes between the plan and the writ
   assert.equal(read(t, CHECK), "// appeared after the plan\n");
 });
 
+const ESLINT = "eslint.shared.mjs";
+const RULES = "standards/lint/match-rules.ts";
+
+/** The fixture standards with the ESLint config and the rule file it loads, as the real manifest has them. */
+function withRules() {
+  const std = makeStandards();
+  put(std, "lint/eslint.shared.mjs", "// the standard's config\n");
+  put(std, "lint/match-rules.ts", "// the standard's rules\n");
+  rewriteManifest(std, (m) => {
+    for (const [path, source] of [[ESLINT, "lint/eslint.shared.mjs"], [RULES, "lint/match-rules.ts"]]) {
+      m.files.push({ path, source, root: "standards", mode: "managed", languages: "all" });
+    }
+  });
+  return std;
+}
+
+test("the ESLint config is not installed while another match-rules.ts is in the way, and is once it is settled", () => {
+  const std = withRules();
+  const t = makeTarget("node");
+  put(t, RULES, "// the repository's own\n");
+  const first = sync(std, t, "--write");
+  assert.equal(first.code, 3, first.stderr);
+  assert.equal(state(first, ESLINT), "blocked");
+  assert.match(first.json.files.find((f) => f.path === ESLINT).detail, /loads standards\/lint\/match-rules\.ts/);
+  assert.ok(!exists(t, ESLINT), "nothing to load the repository's rules");
+  assert.ok(!(ESLINT in JSON.parse(read(t, LOCK)).files));
+  rmSync(join(t, RULES));
+  assert.equal(sync(std, t, "--write").code, 0);
+  assert.ok(exists(t, ESLINT));
+});
+
+test("an ESLint config already in place beside a kept match-rules.ts is reported, stays, and stays tracked", () => {
+  const std = withRules();
+  const t = makeTarget("node");
+  sync(std, t, "--write");
+  const tracked = JSON.parse(read(t, LOCK)).files[ESLINT];
+  put(t, RULES, "// edited here\n");
+  const kept = sync(std, t, "--write", "--keep-local");
+  assert.equal(kept.code, 3);
+  assert.equal(state(kept, ESLINT), "blocked");
+  assert.match(kept.json.files.find((f) => f.path === ESLINT).detail, /never removes it/);
+  assert.equal(JSON.parse(read(t, LOCK)).files[ESLINT], tracked);
+});
+
+test("the ESLint config is not written when match-rules.ts changes between the plan and the write", () => {
+  const std = withRules();
+  const t = makeTarget("node");
+  const p = planFor(std, t);
+  put(t, RULES, "// appeared after the plan\n");
+  const changed = apply(p);
+  assert.ok(!changed.includes(ESLINT) && !exists(t, ESLINT));
+  assert.deepEqual(blockedOf(p, changed), [ESLINT, RULES]);
+});
+
+test("a first adoption writes match-rules.ts and then the ESLint config that loads it", () => {
+  const std = withRules();
+  const t = makeTarget("node");
+  const changed = apply(planFor(std, t));
+  assert.ok(changed.indexOf(RULES) >= 0 && changed.indexOf(RULES) < changed.indexOf(ESLINT), changed.join());
+});
+
 test("a managed file edited after the plan is not overwritten, and the lock does not claim it was", () => {
   const std = makeStandards();
   const t = makeTarget("node");
