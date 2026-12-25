@@ -195,7 +195,9 @@ for (const [lang, manifest, source] of [
     assert.deepEqual([row?.language, row?.status], [lang, "missing"], result.output);
     assert.equal(result.code, 1, result.output);
     rmSync(join(dir, source));
-    assert.ok(!enforce(dir, tools(other)).rows.some((r) => r.step === "manifest"));
+    const after = enforce(dir, tools(other));
+    assert.ok(after.rows.length > 0, after.output);
+    assert.ok(!after.rows.some((r) => r.step === "manifest"), after.output);
   });
 }
 
@@ -209,5 +211,6 @@ test("rust: the Python files the sync ships do not count as the repository's own
   rmSync(join(dir, "pyproject.toml"));
   rmSync(join(dir, "app.py"));
   const result = enforce(dir, tools("rust"));
+  assert.ok(result.rows.length > 0, result.output);
   assert.ok(!result.rows.some((row) => row.step === "manifest"), result.output);
 });
