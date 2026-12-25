@@ -3,7 +3,6 @@
 //
 // .otherwise() and catch-alls are refused on closed input only: one object with a union property,
 // as in { type: 'go' | 'stop' }, counts as open.
-//
 // What they cannot see: .exhaustive() trusts type guards and class shapes, so a lying guard or two
 // classes of one shape pass it. A chain of early returns is not an else if chain, a pattern or a
 // constant held in a variable is not looked into, only Upper-case names are read as constants, and
@@ -23,7 +22,6 @@ const WRAPPERS = new Set([
   'TSTypeAssertion',
 ]);
 const unwrap = (node: Node): Node => (WRAPPERS.has(node?.type) ? unwrap(node.expression) : node);
-/** The outermost wrapper around an expression, or the expression itself. */
 const outwards = (node: Node): Node =>
   WRAPPERS.has(node.parent.type) ? outwards(node.parent) : node;
 const keyOf = (node: Node): string => node.name ?? node.value;
@@ -47,7 +45,8 @@ const importedName = (context: Node, node: Node): string | undefined => {
     const variable = scope.set.get(node.name);
     if (!variable) continue;
     const [def] = variable.defs;
-    if (def?.type !== 'ImportBinding' || def.parent.source.value !== 'ts-pattern') return undefined;
+    if (def?.type !== 'ImportBinding' || def.parent.source?.value !== 'ts-pattern')
+      return undefined;
     if (def.node.type === 'ImportNamespaceSpecifier') return '*';
     return def.node.type === 'ImportSpecifier' ? keyOf(def.node.imported) : undefined;
   }
@@ -97,23 +96,28 @@ const isCalled = (node: Node): boolean => {
   return outer.parent.type === 'CallExpression' && outer.parent.callee === outer;
 };
 
-const isExported = ({ parent }: Node): boolean =>
-  parent.type === 'ExportDefaultDeclaration' ||
-  (parent.type === 'ExportSpecifier' &&
-    parent.exportKind !== 'type' &&
-    parent.parent.exportKind !== 'type');
+/** Whether match() or P goes on from here under another name, or out of the file. */
+const isPassedOn = (node: Node): boolean => {
+  const { parent } = outwards(node);
+  if (parent.type === 'VariableDeclarator') return parent.id.type === 'Identifier';
+  if (parent.type !== 'ExportSpecifier') return parent.type === 'ExportDefaultDeclaration';
+  return parent.exportKind !== 'type' && parent.parent.exportKind !== 'type';
+};
 
 /** Whether a use of a name from ts-pattern takes match(), or P, where the rules do not look. */
 const isLost = (context: Node, id: Node): boolean => {
   const imported = importedName(context, id) ?? '';
-  if (isExported(id)) return imported === '*' || FOLLOWED.has(imported);
-  if (['TSTypeQuery', 'TSQualifiedName'].includes(id.parent.type)) return false;
-  if (imported !== '*') return imported === 'match' && !isCalled(id);
-  // All of ts-pattern stays in sight only as `tp.match(x)`, `tp.P` and the like.
+  // In a type nothing is lost, except by `import m = tp.match`, which makes a value of it.
+  if (['TSTypeQuery', 'TSQualifiedName'].includes(id.parent.type)) {
+    return id.parent.parent.type === 'TSImportEqualsDeclaration';
+  }
+  if (imported === 'match') return !isCalled(id);
+  if (imported !== '*') return FOLLOWED.has(imported) && isPassedOn(id);
   const outer = outwards(id);
   const { parent } = outer;
   if (parent.type !== 'MemberExpression' || parent.object !== outer) return true;
-  return memberName(parent) === 'match' && !isCalled(parent);
+  const name = memberName(parent);
+  return name === 'match' ? !isCalled(parent) : FOLLOWED.has(name) && isPassedOn(parent);
 };
 
 /** Reports every way match() or P leaves the file that imports it from ts-pattern, or its name. */
@@ -390,7 +394,7 @@ export const matchRules = {
     {
       found:
         'End match() with .exhaustive(), or .otherwise() on open input. .run() checks nothing.',
-      held: 'Call match() where it is imported from ts-pattern: held in a name or re-exported, its chains go unchecked.',
+      held: 'Use match() and P by their import from ts-pattern: held in another name or re-exported, they go unchecked.',
     },
     (report, context) => ({
       ...onHeld(context, (node) => report(node, 'held')),

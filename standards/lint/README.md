@@ -48,13 +48,14 @@ value (`P.union` of written values and `P.nullish` name theirs; `P.shape` and `P
 as what they are given). Closed means written values, tuples of them and discriminated unions. A
 single object with a union property, such as `{ type: 'go' | 'stop' }`, is not one, so
 `.otherwise()` is allowed on it; match `value.type` to have every case checked. Call `match()` in
-the file that imports it from `ts-pattern`: holding it in another name, or re-exporting it or `P`,
-is refused. The rules read the source as written: a pattern or constant held in a variable is not
-looked into, an `else if` chain is seen only when it compares with a literal or an Upper-case name
-(`Kind.A`, `KIND_A`), and `.when()` is not judged. `ts-pattern` reached through `require()` or
-`import()` is not followed. `.exhaustive()` trusts type guards and class shapes. Give a generic
-value its union,
-`match<State>(value)`.
+the file that imports it from `ts-pattern`: holding `match` or `P` in another name, or re-exporting
+either, is refused. The rules read the source as written: a pattern or constant held in a variable
+is not looked into, an `else if` chain is seen only when it compares with a literal or an Upper-case
+name (`Kind.A`, `KIND_A`), and `.when()` is not judged. `ts-pattern` reached through `require()` or
+`import()` is not followed. Nor are contortions that hide what is written: a wildcard in a spread
+object, behind `?:` or `??`, or in `P.select(KEY)` with the name in a constant, and `tp[name]` on a
+namespace import. `.exhaustive()` trusts type guards and class shapes. Give a generic value its
+union, `match<State>(value)`.
 
 ## Adopting with a backlog
 
