@@ -28,8 +28,12 @@ body = sys.stdin.read() if "--input" in args else None
 if body is not None or any("resolveReviewThread" in a for a in args):
     with open(os.environ["POSTS"], "a") as log:
         log.write(json.dumps({"path": path, "args": args, "body": body}) + "\\n")
-    sys.exit(0)
-if path.endswith("/permission"):
+    sys.exit(1 if any(f in path or "id=" + f in args for f in data.get("fail", [])) else 0)
+if "/compare/" in path:
+    if data.get("compare") is None:
+        sys.exit(1)
+    payload = {"status": data["compare"]}
+elif path.endswith("/permission"):
     login = path.split("/")[-2]
     if login not in data["permissions"]:
         sys.exit(1)
@@ -76,18 +80,24 @@ class Feedback(unittest.TestCase):
         (self.dir / "gh").write_text(FAKE_GH)
         (self.dir / "gh").chmod(0o755)
         self.fixture = {"issue_comments": [], "review_comments": [], "reviews": [],
-                        "threads": [], "permissions": {}}
+                        "threads": [], "permissions": {}, "compare": "identical"}
+        (self.dir / ".gitignore").write_text("*\n")
+        for args in (["init", "-q"], ["add", "-f", ".gitignore"],
+                     ["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "start"]):
+            subprocess.run(["git", *args], cwd=self.dir, check=True)
 
-    def run_step(self, name):
+    def run_step(self, name, status=0):
         (self.dir / "fixture.json").write_text(json.dumps(self.fixture))
         env = dict(os.environ, PATH=f"{self.dir}:{os.environ['PATH']}",
                    FIXTURE=str(self.dir / "fixture.json"), POSTS=str(self.dir / "posts"),
-                   RUNNER_TEMP=str(self.dir), REPO="o/r", PR="1",
+                   RUNNER_TEMP=str(self.dir), REPO="o/r", PR="1", HEAD_REF="topic",
                    GITHUB_OUTPUT=str(self.dir / "output"),
                    GITHUB_STEP_SUMMARY=str(self.dir / "summary"))
         (self.dir / "output").write_text("")
-        subprocess.run(["bash", "-c", step(name)], cwd=self.dir, env=env,
-                       check=True, capture_output=True)
+        done = subprocess.run(["bash", "-c", step(name)], cwd=self.dir, env=env,
+                              capture_output=True, text=True)
+        self.assertEqual(done.returncode, status, done.stdout + done.stderr)
+        self.log = done.stdout
         return (self.dir / "output").read_text()
 
     def trusted(self):
@@ -117,7 +127,7 @@ class Feedback(unittest.TestCase):
         self.fixture["review_comments"] = [comment(1, "me", "OWNER", "edited"),
                                            comment(2, "late", "NONE", "later")]
         (self.dir / "fixture.json").write_text(json.dumps(self.fixture))
-        (self.dir / ".git/info").mkdir(parents=True)
+        (self.dir / ".git/info").mkdir(parents=True, exist_ok=True)
         self.run_step("Hand Claude the snapshot")
         snapshot = json.loads((self.dir / ".claude-feedback/feedback.json").read_text())
         self.assertEqual([c["body"] for c in snapshot["review_comments"]], ["vetted\nbody"])
@@ -144,6 +154,75 @@ class Feedback(unittest.TestCase):
                           "repos/o/r/issues/1/comments"])
         self.assertEqual(json.loads(posts[0]["body"]), {"body": "@/etc/passwd"})
         self.assertIn("id=T1", posts[1]["args"])
+
+    def apply(self, actions, status=0):
+        (self.dir / ".claude-feedback").mkdir(exist_ok=True)
+        (self.dir / ".claude-feedback/actions.json").write_text(json.dumps(actions))
+        (self.dir / "posts").write_text("")
+        self.run_step("Reply to and resolve the threads", status)
+        return [json.loads(line) for line in (self.dir / "posts").read_text().splitlines()]
+
+    def threads(self):
+        self.fixture["review_comments"] = [
+            comment(1, "me", "OWNER"), dict(comment(2, "me", "OWNER"), in_reply_to_id=1),
+            comment(3, "me", "OWNER")]
+        self.fixture["issue_comments"] = [comment(7, "me", "OWNER")]
+        self.fixture["threads"] = [{"id": "T1", "comment_id": 1}, {"id": "T3", "comment_id": 3}]
+        self.assertTrue(self.trusted())
+
+    ACTIONS = {"replies": [{"comment_id": 2, "body": "a"}, {"comment_id": 3, "body": "b"}],
+               "resolve": ["T1", "T3"], "comment": "c"}
+    ALL = ["repos/o/r/pulls/1/comments/1/replies", "repos/o/r/pulls/1/comments/3/replies",
+           "graphql", "graphql", "repos/o/r/issues/1/comments"]
+
+    def test_a_reply_to_a_reply_goes_to_the_top_comment(self):
+        self.threads()
+        self.assertEqual([p["path"] for p in self.apply(self.ACTIONS)], self.ALL)
+
+    def test_one_failure_does_not_stop_the_rest(self):
+        self.threads()
+        for failing in ("comments/1/replies", "T1", "issues/1/comments"):
+            with self.subTest(failing=failing):
+                self.fixture["fail"] = [failing]
+                self.assertEqual([p["path"] for p in self.apply(self.ACTIONS, status=1)], self.ALL)
+
+    def test_threads_stay_open_unless_the_branch_has_the_work(self):
+        self.threads()
+        open_ = [p for p in self.ALL if p != "graphql"]
+        for state in ("behind", "diverged", None):
+            with self.subTest(state=state):
+                self.fixture["compare"] = state
+                self.assertEqual([p["path"] for p in self.apply(self.ACTIONS, status=1)], open_)
+        self.fixture["compare"] = "ahead"
+        self.assertEqual([p["path"] for p in self.apply(self.ACTIONS)], self.ALL)
+        (self.dir / ".gitignore").write_text("*\nnot committed\n")
+        self.assertEqual([p["path"] for p in self.apply(self.ACTIONS, status=1)], open_)
+
+    def test_restored_config_does_not_count_as_uncommitted(self):
+        self.threads()
+        (self.dir / "CLAUDE.md").write_text("head")
+        subprocess.run(["git", "add", "-f", "CLAUDE.md"], cwd=self.dir, check=True)
+        subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "c"],
+                       cwd=self.dir, check=True)
+        (self.dir / "CLAUDE.md").write_text("base")
+        self.assertEqual([p["path"] for p in self.apply(self.ACTIONS)], self.ALL)
+
+    def test_ignored_entries_are_reported(self):
+        self.threads()
+        posts = self.apply({"replies": [{"comment_id": 7, "body": "x"}], "resolve": ["T9"]})
+        self.assertEqual(posts, [])
+        self.assertIn("::warning title=Entries ignored::2 ", self.log)
+
+    def test_actions_are_asked_for_even_with_nothing_to_push(self):
+        text = " ".join(WORKFLOW.read_text().split())
+        self.assertIn("Write it even when you fix and push nothing", text)
+        self.assertNotIn("just stop", text)
+
+    def test_git_is_allowed_by_subcommand_only(self):
+        allowed = WORKFLOW.read_text().split("--allowedTools")[1].split("--disallowedTools")[0]
+        self.assertNotIn("Bash(git:*)", allowed)
+        self.assertEqual(re.findall(r"Bash\(git (\w+):\*\)", allowed),
+                         "status diff log show add rm mv commit push".split())
 
 
 if __name__ == "__main__":
