@@ -65,7 +65,10 @@ check: osv-scanner covers those). All are free and open source.
    `proptest_example.rs`. Commit `proptest-regressions/`.
 5. Install the cargo tools with `cargo install --locked NAME@VERSION`, taking
    each name and version from the `[tools]` table of `versions.toml`.
-6. Run every command in `commands.toml`. They cover every workspace member
+6. Run every command in `commands.toml`. The sync places it, and owns it, at
+   `standards/rust/`, with `versions.toml` beside it, `scripts/ratchet.py`,
+   `scripts/unsafe-allowlist.py` and `.ast-grep/rust/`. The commands cover every
+   workspace member
    and every feature; a repo where that cannot work sets the scope variable
    described at the top of that file.
 7. Expose the commands under the repo's own task runner (`just`, `make`, or the
