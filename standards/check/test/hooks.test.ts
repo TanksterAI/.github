@@ -59,6 +59,7 @@ test('stop hook: the second time round it says so and lets the agent stop, so it
 
 test('stop hook: a passing check exits 0 and still gives the size line', () => {
   const dir = makeRepo(FILES);
+  git(dir, 'checkout', '-q', '-b', 'topic');
   write(dir, 'a.ts', 'a2');
   const r = hook(dir, '--stop-hook', {});
   assert.equal(r.code, 0, r.out + r.err);
@@ -225,6 +226,7 @@ test('edit hook: a quality.json that is null is reported as invalid, with exit 2
 
 test('stop hook: an advisory failure is said on stdout and does not block', () => {
   const dir = makeRepo({ ...FILES, '.github/quality.json': { version: 1, advisory: ['mutation', 'lint'] } });
+  git(dir, 'checkout', '-q', '-b', 'topic');
   write(dir, 'a.ts', 'a2');
   const r = hook(dir, '--stop-hook', {}, failing());
   assert.equal(r.code, 0, r.out + r.err);
@@ -242,4 +244,35 @@ test('stop hook: a ratchet that could not be verified in Git is said on stdout, 
     if (code === 0) assert.match(JSON.parse(r.out).systemMessage, /not checked: the ratchet \(.*is invalid/);
     else assert.match(r.err, /the ratchet could not be verified/);
   }
+});
+
+/** A repository whose work, breaking lint, is all committed, on `branch` with no remote to compare it with. */
+function committed(branch: 'topic' | 'main', files: Record<string, unknown> = FILES) {
+  const dir = makeRepo(files);
+  if (branch === 'topic') {
+    git(dir, 'branch', '-m', 'main', 'trunk');
+    git(dir, 'checkout', '-q', '-b', 'topic');
+  }
+  write(dir, 'a.ts', 'a2');
+  git(dir, 'commit', '-qam', 'edit');
+  return dir;
+}
+
+test('stop hook: committed work with no base ref passes, and says it was not checked', () => {
+  const r = hook(committed('topic'), '--stop-hook', {}, failing());
+  assert.equal(r.code, 0, r.out + r.err);
+  assert.match(JSON.parse(r.out).systemMessage, /not checked: committed work \(no base to compare with\)/);
+});
+
+test('stop hook: commits on a local main with no remote pass, and it says they were not checked', () => {
+  const r = hook(committed('main'), '--stop-hook', {}, failing());
+  assert.equal(r.code, 0, r.out + r.err);
+  assert.match(JSON.parse(r.out).systemMessage, /not checked: commits already on main \(.*no remote/);
+});
+
+test('stop hook: strict_missing with no base ref blocks on a clean tree, as it does on a changed one', () => {
+  const dir = committed('topic', { ...FILES, '.github/quality.json': { version: 1, strict_missing: true } });
+  const r = hook(dir, '--stop-hook', {});
+  assert.equal(r.code, 2, r.out + r.err);
+  assert.match(r.err, /the ratchet could not be verified/);
 });

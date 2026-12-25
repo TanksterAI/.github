@@ -2349,6 +2349,18 @@ function sessionChanges(cwd, baseArg, env) {
     : null;
 }
 
+/** What a session committed that no base can show: null when the base is there to compare with. */
+function unseenCommits(cwd, baseArg, env) {
+  const base = resolveBase(cwd, baseArg, env);
+  if (!base || !mergeBase(cwd, base))
+    return { base, what: "committed work (no base to compare with)" };
+  if (git(cwd, "symbolic-ref", "-q", "HEAD").stdout.trim() !== `refs/heads/${base}`) return null;
+  return {
+    base,
+    what: `commits already on ${base} (it is the branch checked out, with no remote copy to compare with)`,
+  };
+}
+
 /** A hook that exits 0 has its stderr dropped, so what was not checked is said where the person sees it. */
 function hookReport(unchecked, warned, size = "") {
   const said = [
@@ -2374,8 +2386,11 @@ function stopHook(o, cwd, env, cleanups) {
   const size = sizeAlarm(cwd, o.base, env);
   const unchecked = [];
   const warned = [];
+  const unseen = changes && unseenCommits(cwd, o.base, env);
+  // With no base the ratchet cannot be verified, which strict_missing fails on a clean tree as on a changed one.
+  const strictAndBaseless = unseen && !unseen.base && loadConfig(cwd).raw?.strict_missing === true;
   const code =
-    changes && !changes.files.length && !changes.deleted.length
+    changes && !changes.files.length && !changes.deleted.length && !strictAndBaseless
       ? 0
       : mainRun(
           { ...o, mode: "fast", hook: { scope: changes?.files ?? null, unchecked, warned } },
@@ -2383,6 +2398,7 @@ function stopHook(o, cwd, env, cleanups) {
           env,
           cleanups,
         );
+  if (unseen) unchecked.push(unseen.what);
   if (code === 0) hookReport(unchecked, warned, size);
   else if (again) {
     console.log(
