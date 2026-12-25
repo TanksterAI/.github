@@ -168,7 +168,7 @@ export function actions(command: string, cwd: string, ask: Ask): Actions {
         const sure = state.cwd !== null && state.also.size === 0 ? state.cwd : null;
         const answer =
           sure === null ? null : inside === "pwd" ? sure : inside === "git rev-parse --show-toplevel" ? ask.top(sure) : null;
-        append([{ text: answer ?? part.unknown, dynamic: answer === null, glob: false }]);
+        append([{ text: answer ?? part.fallback ?? part.unknown, dynamic: answer === null, glob: false }]);
       }
       else if ("name" in part) {
         const known = state.vars.get(part.name) ?? (part.name === "HOME" ? literal(home)[0] : undefined);
@@ -369,7 +369,7 @@ export function actions(command: string, cwd: string, ask: Ask): Actions {
     const local = name.text.includes("/") && !/^\/(usr\/)?(local\/)?s?bin\//.test(name.text);
     const known =
       program === "git" ||
-      (!local &&
+      (!local && !name.dynamic &&
       (harmless.has(program) ||
         program === "eval" ||
         (program === "sed" && !flags.some((f) => /^(--in-place|-[a-zA-Z]*[iI])/.test(f))) ||
@@ -471,7 +471,9 @@ export function actions(command: string, cwd: string, ask: Ask): Actions {
     } else if (program === "apply_patch") {
       found.patches.push(...input, ...flags);
     } else if (program === "gh") {
-      if (flags[0] === "pr" && flags[1] === "create") {
+      // `-R owner/repo` may stand before or between the words.
+      const said = flags.filter((f, at) => !f.startsWith("-") && !/^(-R|--repo)$/.test(flags[at - 1] ?? ""));
+      if (said[0] === "pr" && (said[1] === "create" || said[1] === "new")) {
         for (const dir of folders(state)) publish(dir, env, "gh pr create", ["HEAD"]);
       }
     } else if (program === "git") {
@@ -558,7 +560,7 @@ export function actions(command: string, cwd: string, ask: Ask): Actions {
         named = next?.text ?? named;
         env[flag === "--git-dir" ? "GIT_DIR" : "GIT_WORK_TREE"] = path ?? "";
         if (path && flag === "--work-tree") found.dirs.push(path);
-      } else if (flag === "--namespace" || flag === "--config-env" || flag === "--super-prefix") {
+      } else if (flag === "--namespace" || flag === "--config-env" || flag === "--super-prefix" || flag === "--attr-source") {
         if (attached === undefined) at++;
       }
     }

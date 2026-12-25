@@ -2,8 +2,11 @@
 // a shell: it splits the text into simple commands, keeps quoting, and follows
 // `$(…)`, backticks and `<(…)` into the commands inside them.
 
-/** `name` is a variable to look up; `unknown` is a value only the shell can know. */
-export type Part = { text: string; quoted: boolean } | { name: string } | { unknown: string; source?: string };
+/**
+ * `name` is a variable to look up; `unknown` is a value only the shell can know.
+ * `fallback` is the text `${x:-…}` and its relatives may put in its place.
+ */
+export type Part = { text: string; quoted: boolean } | { name: string } | { unknown: string; source?: string; fallback?: string };
 export type Word = Part[];
 export type Command = {
   words: Word[];
@@ -23,6 +26,14 @@ const escapes: Record<string, string> = {
   a: "\x07", b: "\b", e: "\x1b", E: "\x1b", f: "\f", n: "\n", r: "\r", t: "\t", v: "\v",
   "\\": "\\", "'": "'", '"': '"', "?": "?",
 };
+
+/** The text a `${x:-word}` expansion may give, from what stands between its braces. */
+function fallbackOf(inside: string): string | undefined {
+  const word = /^(?:[A-Za-z_]\w*|\d+|[@*])(?:\[[^\]]*\])?:?[-=+]([\s\S]*)$/.exec(inside)?.[1];
+  if (word === undefined) return undefined;
+  const plain = word.replace(/["']/g, "");
+  return /^\$\{[\s\S]*\}$/.test(plain) ? (fallbackOf(plain.slice(2, -1)) ?? plain) : plain.replace(/\$\{[^{}]*?:?[-=+]([^{}]*)\}/g, "$1");
+}
 
 /** The body of `$'…'` as the shell decodes it. A NUL ends it. */
 function ansi(body: string): string {
@@ -137,9 +148,10 @@ export function read(text: string): Item[] {
     } else if (rest.startsWith("{")) {
       // Bash 5.3 runs `${ …; }` and `${| …; }` as commands.
       if (/^\{[\s|]/.test(rest)) throw new Error("The command has a `${ …; }` substitution, which the hook does not read.");
-      i++;
+      const start = ++i;
       nested("{", "}", { quoted });
-      word.push({ unknown: "${…}" });
+      const fallback = fallbackOf(source.slice(start, i - 1));
+      word.push(fallback === undefined ? { unknown: "${…}" } : { unknown: "${…}", fallback });
     } else if (/^[0-9@*#?$!-]/.test(rest)) {
       i++;
       word.push({ unknown: `$${rest[0]}` });
@@ -197,10 +209,22 @@ export function read(text: string): Item[] {
     let redirect: "write" | "read" | "string" | "heredoc" | "heredoc-tabs" | undefined;
     const heredocs: { delimiter: string; tabs: boolean; quoted: boolean; command: Command }[] = [];
     let depth = 0;
-    /** The bracket depth at which each open `case` began. */
-    const cases: number[] = [];
+    /**
+     * Each open `case`: the bracket depth it began at, and what comes next: its
+     * subject, `in`, a pattern (perhaps opened by `(`) or an arm's commands.
+     */
+    const cases: { depth: number; at: "subject" | "in" | "pattern" | "body"; paren: boolean }[] = [];
+    const pattern = () => {
+      const open = cases.at(-1);
+      return open?.depth === depth && open.at === "pattern" ? open : undefined;
+    };
     const bare = (w: Word) => (w.every((p) => "text" in p && !p.quoted) ? w.map((p) => ("text" in p ? p.text : "")).join("") : "");
 
+    /** Drops the words of a pattern, which are matched and never run. */
+    const discard = () => {
+      command.words = [];
+      command.join = ";";
+    };
     const endWord = () => {
       if (!started) return;
       const plain = word.map((p) => ("text" in p ? p.text : "")).join("");
@@ -211,16 +235,32 @@ export function read(text: string): Item[] {
         heredocs.push({ delimiter: plain, tabs: redirect === "heredoc-tabs", quoted, command });
       } else if (redirect !== "read") {
         const keyword = bare(word);
-        if ((keyword === "case" || keyword === "esac") && command.words.every((w) => leading.has(bare(w)))) {
-          if (keyword === "case") cases.push(depth);
-          else cases.pop();
+        const open = cases.at(-1);
+        const arm = pattern();
+        const first = command.words.every((w) => leading.has(bare(w)));
+        if (arm) {
+          // In pattern position only a bare `esac`, with no `(` before it, ends the `case`.
+          if (keyword === "esac" && !arm.paren && command.words.length === 0) cases.pop();
+        } else if (keyword === "case" && first) cases.push({ depth, at: "subject", paren: false });
+        else if (keyword === "esac" && first) cases.pop();
+        else if (open?.at === "subject") open.at = "in";
+        else if (open?.at === "in" && keyword === "in") {
+          open.at = "pattern";
+          ends = true;
         }
         command.words.push(word);
       }
       redirect = undefined;
       word = [];
       started = false;
+      // `case x in` is complete: what follows are patterns.
+      if (ends) {
+        ends = false;
+        if (command.words.length === 1) discard(); // An `in` on its own line runs nothing.
+        endCommand(";");
+      }
     };
+    let ends = false;
     const endCommand = (join: string) => {
       endWord();
       if (command.words.length || command.writes.length || command.input.length) {
@@ -305,10 +345,21 @@ export function read(text: string): Item[] {
         else if (op === "<<") redirect = "heredoc";
         else if (op === "<<-") redirect = "heredoc-tabs";
         else redirect = op === "<" || op === "<&" ? "read" : "write";
+      } else if (/^(;;&|;;|;&)/.test(rest) && cases.at(-1)?.depth === depth && (endWord(), cases.at(-1)?.at === "body")) {
+        i += /^(;;&|;;|;&)/.exec(rest)![0].length;
+        endCommand(";");
+        Object.assign(cases.at(-1)!, { at: "pattern", paren: false });
+      } else if (c === "|" && source[i + 1] !== "|" && pattern()) {
+        i++;
+        endWord();
+        discard();
       } else if (/^(&&|\|\||\|&|;;|;|\||&)/.test(rest)) {
         const op = /^(&&|\|\||\|&|;;|;|\||&)/.exec(rest)![0];
         i += op.length;
         endCommand(op === "|&" ? "|" : op === ";;" ? ";" : op);
+      } else if (c === "(" && !started && !command.words.length && pattern()?.paren === false) {
+        i++;
+        pattern()!.paren = true;
       } else if (c === "(") {
         i++;
         if (started && word.some((p) => "text" in p && p.text.endsWith("="))) {
@@ -328,8 +379,15 @@ export function read(text: string): Item[] {
         }
       } else if (c === ")") {
         i++;
+        endWord();
+        const arm = pattern();
+        if (arm) {
+          discard();
+          arm.at = "body";
+          continue;
+        }
         endCommand(";");
-        if (cases.at(-1) === depth) continue; // The `)` of a `case` pattern.
+        if (cases.at(-1)?.depth === depth) continue; // The `)` of an extended pattern.
         if (depth > 0) {
           depth--;
           items.push("close");

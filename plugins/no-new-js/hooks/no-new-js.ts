@@ -64,16 +64,28 @@ function ownerOf(url: string): string | undefined {
   return github.exec(url)?.[1] ?? /\/git\/([^/]+)\/[^/]+$/.exec(url)?.[1];
 }
 
+/** The remotes that speak for the repository: `origin`, or every remote when none is called that. */
+function remotesOf(repo: Repo): string[] {
+  const names = git(repo, "remote").split("\n").filter(Boolean);
+  return names.length === 0 || names.includes("origin") ? ["origin"] : names;
+}
+
+/** Where each of those remotes keeps its main branch. */
+const mains = (repo: Repo): string[] => remotesOf(repo).flatMap((r) => [`${r}/HEAD`, `${r}/main`, `${r}/master`]);
+
 /** A repository with another owner's remote keeps its own rules. */
 function ours(repo: Repo): boolean {
-  const url = ask(repo, "remote", "get-url", "origin");
-  const owner = url === null ? undefined : ownerOf(url);
-  return !owner || owners.includes(owner.toLowerCase());
+  return remotesOf(repo).some((remote) => {
+    const url = ask(repo, "remote", "get-url", remote);
+    const owner = url === null ? undefined : ownerOf(url);
+    return !owner || owners.includes(owner.toLowerCase());
+  });
 }
 
 /**
  * The commits whose files are already there, so are not being added:
- * - the remote's main, and where the branch checked (`of`) left it;
+ * - the remote's main (`origin`, or each remote when none is called that), and
+ *   where the branch checked (`of`) left it;
  * - a merge in progress, if what it brings in was fetched from a remote;
  * - with no remote at all, HEAD;
  * - in a shallow clone with no common commit, the commits the clone starts at.
@@ -85,7 +97,7 @@ function bases(repo: Repo, of = "HEAD"): string[] {
   const remotes = git(repo, "remote").split("\n").filter(Boolean);
   const found: string[] = [];
   let joined = false;
-  for (const ref of ["origin/HEAD", "origin/main", "origin/master"]) {
+  for (const ref of mains(repo)) {
     const tip = commit(ref);
     if (!tip) continue;
     found.push(tip);
@@ -133,7 +145,7 @@ function addsFile(path: string): boolean {
 /** The exception list as each main branch of the remote has it: one not yet reviewed counts for nothing. */
 function declaredIn(repo: Repo): string[] {
   const remote = git(repo, "remote") !== "";
-  const refs = remote ? ["origin/HEAD", "origin/main", "origin/master"] : ["HEAD"];
+  const refs = remote ? mains(repo) : ["HEAD"];
   return refs.flatMap((ref) => ask(repo, "show", `${ref}:.github/javascript-exceptions.json`) ?? []);
 }
 
@@ -150,10 +162,16 @@ function addedIn(dir: string, env: Record<string, string> = {}, commit?: string)
   const added = [...new Set(here.filter((p) => !there.has(p)))];
   if (added.length === 0) return added;
   const declared = excepted(declaredIn(repo));
+  // The loader is read from what is checked: the working tree, or the commit.
+  const content = (path: string): string | null => {
+    if (commit) return ask(repo, "show", `${commit}:${path}`);
+    const file = join(repo.dir, path);
+    return existsSync(file) ? readFileSync(file, "utf8") : null;
+  };
   for (const path of added) {
     const entry = declared.get(path);
-    if (entry && !commit) {
-      const missing = unloaded(repo.dir, entry);
+    if (entry) {
+      const missing = unloaded(content, entry);
       if (missing) throw new Error(missing);
     }
   }
@@ -195,7 +213,7 @@ const answers: Ask = {
 const deaf: Ask = { alias: () => null, top: () => null };
 
 function patchTargets(patch: string): string[] {
-  return [...patch.matchAll(/^\*\*\* (?:Add File|Move to): (.+)$/gm)].map((m) => (m[1] ?? "").trim());
+  return [...patch.matchAll(/^\s*\*\*\* (?:Add File|Move to): (.+)$/gm)].map((m) => (m[1] ?? "").trim());
 }
 
 const within = (dir: string, parent: string) => dir === parent || dir.startsWith(`${parent}/`);

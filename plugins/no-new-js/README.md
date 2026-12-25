@@ -41,7 +41,8 @@ files only, and a new worktree is checked against the commit it checks out. A
 clone of a local folder is refused. `$(pwd)` and
 `$(git rev-parse --show-toplevel)` are read; other substitutions are not.
 
-A file counts as already there if it is on the remote's main, was on it where
+A file counts as already there if it is on the remote's main (`origin`, or each
+remote when none is called that), was on it where
 the branch left it, or is coming in through a merge of something fetched. With
 no remote, what is committed is there. In a shallow clone with no common commit,
 what the clone started with is there.

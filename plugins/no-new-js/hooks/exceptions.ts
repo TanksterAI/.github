@@ -1,8 +1,7 @@
 // The standing exceptions: JavaScript a browser loads directly, or a package
 // ships. A repository lists each file in `.github/javascript-exceptions.json`,
 // which counts only once it is on the remote's main.
-import { existsSync, readFileSync } from "node:fs";
-import { basename, join, posix } from "node:path";
+import { basename, posix } from "node:path";
 
 export type Exception = { path: string; kind: "browser" | "package"; loadedBy: string; reason: string };
 
@@ -33,11 +32,10 @@ export function excepted(lists: string[]): Map<string, Exception> {
 }
 
 /** Why the file that should load or ship this one does not, or null if it does. */
-export function unloaded(top: string, { path, kind, loadedBy }: Exception): string | null {
+export function unloaded(content: (path: string) => string | null, { path, kind, loadedBy }: Exception): string | null {
   const no = `.github/javascript-exceptions.json says ${loadedBy} loads or ships ${path}, but it does not.`;
-  const file = join(top, loadedBy);
-  if (!existsSync(file)) return no;
-  const text = readFileSync(file, "utf8");
+  const text = content(loadedBy);
+  if (text === null) return no;
   const from = posix.relative(posix.dirname(loadedBy), path);
   const same = (value: string) => value.replace(/^(\.?\/)+/, "") === from;
   if (kind === "browser") {
@@ -45,7 +43,7 @@ export function unloaded(top: string, { path, kind, loadedBy }: Exception): stri
     return quoted.some(same) ? null : no;
   }
   const manifest = JSON.parse(text) as Record<string, unknown>;
-  if (manifest["private"] === true || basename(file) !== "package.json") return no;
+  if (manifest["private"] === true || basename(loadedBy) !== "package.json") return no;
   const strings = (value: unknown): string[] =>
     typeof value === "string" ? [value] : value && typeof value === "object" ? Object.values(value).flatMap(strings) : [];
   const shipped = strings([manifest["main"], manifest["bin"], manifest["exports"], manifest["files"]]);

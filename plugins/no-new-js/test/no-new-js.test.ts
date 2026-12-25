@@ -1360,3 +1360,107 @@ describe("BSD sed takes the backup suffix as its own argument", () => {
     }
   });
 });
+
+test("apply_patch: a header may be indented, as Codex reads it", () => {
+  const patch = (body: string) => pre("apply_patch", { command: `*** Begin Patch\n${body}\n*** End Patch` }, repo());
+  for (const body of ["  *** Add File: n.js\n+x", "\t*** Add File: n.js  \n+x", "*** Update File: a.ts\n   *** Move to: a.mjs"]) {
+    assert.equal(patch(body).status, 2, body);
+  }
+  refused(["apply_patch <<'EOF'\n*** Begin Patch\n  *** Add File: n.js\n+x\n*** End Patch\nEOF"], repo());
+});
+
+describe("a remote that is not called `origin`", () => {
+  function upstream(owner = "TanksterAI"): string {
+    const dir = repo(owner);
+    git(dir, "remote", "rename", "origin", "upstream");
+    return dir;
+  }
+  test("what is on its main is already there", () => {
+    const dir = upstream();
+    assert.equal(pre("Edit", { file_path: join(dir, "old.mjs") }).status, 0);
+    passes(["echo x >> old.mjs", "git commit -am x", "git push"], dir);
+    writeFileSync(join(dir, "n.js"), "");
+    refused(["git commit -m x"], dir);
+  });
+  test("another owner's repository is left alone", () => {
+    const dir = upstream("someone-else");
+    assert.equal(pre("Write", { file_path: join(dir, "a.js") }).status, 0);
+    git(dir, "remote", "add", "mine", "https://github.com/TanksterAI/thing.git");
+    assert.equal(pre("Write", { file_path: join(dir, "a.js") }).status, 2);
+  });
+});
+
+describe("`case` patterns are not commands", () => {
+  test("ordinary ones may lead to a push", () => {
+    passes(
+      [
+        "case x in (a) git push;; esac",
+        "case x in a|b) git push;; esac",
+        "case $1 in\n  a) echo ;;\n  *.txt|make) echo ;;\nesac\ngit push",
+        "case x\nin\n  (cp) echo ;&\n  mv) echo ;;&\n  *) git commit -m x\nesac && git push",
+        "case x in esac; git push",
+        "case x in a) case y in b|c) echo;; esac;; d) echo;; esac; git push",
+        'echo "$(case x in a|b) echo;; esac)" && git push',
+      ],
+      repo(),
+    );
+  });
+  test("what an arm runs is still read", () => {
+    refused(
+      [
+        "case x in a|b) touch a.js;; esac",
+        "case x in\n (a) echo;;\n b) echo x > a.js\nesac",
+        "case x in a) echo;; esac; touch a.js",
+        "case x in (esac) touch a.js;; esac",
+        "case x in $(touch a.js)) ;; esac",
+        "case x in a) echo;& b) touch a.js;; esac",
+      ],
+      repo(),
+    );
+    refused(["case x in a|b) git push;; esac"], dirtyRepo());
+    const r = bashIn("case x in a|b) make;; esac; git push", repo());
+    assert.match(r.err, /`make` runs first/);
+  });
+});
+
+test("a pushed branch's exception needs its loader too", () => {
+  const dir = repo();
+  mkdirSync(join(dir, ".github"));
+  const entry = { path: "web/sw.js", kind: "browser", loadedBy: "web/index.html", reason: "service worker" };
+  writeFileSync(join(dir, ".github/javascript-exceptions.json"), JSON.stringify({ exceptions: [entry] }));
+  git(dir, "add", "-A");
+  git(dir, "commit", "-q", "-m", "declare");
+  git(dir, "update-ref", "refs/remotes/origin/main", "HEAD");
+  git(dir, "checkout", "-q", "-b", "side");
+  mkdirSync(join(dir, "web"));
+  add(dir, "web/sw.js");
+  git(dir, "checkout", "-q", "feature");
+  const r = bashIn("git push origin side", dir);
+  assert.equal(r.status, 2);
+  assert.match(r.err, /web\/index\.html/);
+  git(dir, "checkout", "-q", "side");
+  writeFileSync(join(dir, "web/index.html"), '<script src="./sw.js"></script>');
+  git(dir, "add", "-A");
+  git(dir, "commit", "-q", "-m", "load");
+  git(dir, "checkout", "-q", "feature");
+  passes(["git push origin side"], dir);
+});
+
+describe("other spellings of publishing and writing", () => {
+  test("`gh pr new`, flags before `pr`, and Git's `--attr-source`", () => {
+    refused(
+      ["gh pr new -f", "gh -R TanksterAI/x pr create -f", "gh pr --repo TanksterAI/x new", "git --attr-source HEAD commit -m x"],
+      dirtyRepo(),
+    );
+    passes(["gh -R TanksterAI/x pr view", "gh issue create -t new"], dirtyRepo());
+  });
+  test("a name taken from a default in `${…}`", () => {
+    refused(
+      ["echo x > ${F:-n.js}", "echo x > n.${E:-js}", 'touch "${F-n.js}"', "echo x > ${F:=${G:-n.js}}", "echo x | tee ${1:-n.js}", 'echo x > "${D:-.}/n.js"'],
+      repo(),
+    );
+    passes(["echo x > ${F:-out.txt}", "echo x > ${F:-/dev/null}", "echo x > n.${E:-ts}", "${GIT:-git} status"], repo());
+    refused(["${GIT:-git} commit -m x"], dirtyRepo());
+    refused(["${RUN:-echo} && git push"], repo());
+  });
+});
