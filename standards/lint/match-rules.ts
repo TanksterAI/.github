@@ -2,11 +2,11 @@
 // House ESLint rules for branching with ts-pattern. Node runs this TypeScript file as it is.
 //
 // What they cannot see: .exhaustive() trusts type guards and class shapes, so a lying guard or two
-// classes of one shape pass it. A chain of early returns is not an else if chain.
+// classes of one shape pass it. A chain of early returns is not an else if chain, a pattern or a
+// constant held in a variable is not looked into, and only Upper-case names are read as constants.
 import ts from 'typescript';
 
 type Node = any;
-type Imports = ReadonlyMap<string, string>;
 interface Link {
   readonly name: string;
   readonly call: Node;
@@ -26,17 +26,26 @@ const rule = (
     visitor((node) => context.report({ node, messageId: 'found' }), context),
 });
 
-/** The local names a file imports from ts-pattern, by the name the package exports. */
-const patternImports = (program: Node): Imports =>
-  new Map(
-    program.body
-      .filter(
-        (node: Node) => node.type === 'ImportDeclaration' && node.source.value === 'ts-pattern',
-      )
-      .flatMap((node: Node) => node.specifiers)
-      .filter((specifier: Node) => specifier.type === 'ImportSpecifier')
-      .map((specifier: Node) => [specifier.local.name, keyOf(specifier.imported)]),
-  );
+/** The import of ts-pattern a name is bound to, by the name the package exports; '*' for all of it. */
+const importedName = (context: Node, node: Node): string | undefined => {
+  for (let scope = context.sourceCode.getScope(node); scope; scope = scope.upper) {
+    const variable = scope.set.get(node.name);
+    if (!variable) continue;
+    const [def] = variable.defs;
+    if (def?.type !== 'ImportBinding' || def.parent.source.value !== 'ts-pattern') return undefined;
+    if (def.node.type === 'ImportNamespaceSpecifier') return '*';
+    return def.node.type === 'ImportSpecifier' ? keyOf(def.node.imported) : undefined;
+  }
+  return undefined;
+};
+
+/** What of ts-pattern an expression names: `when` imported as match, or `tp.match`. */
+const patternExport = (context: Node, node: Node): string | undefined => {
+  if (node.type === 'Identifier') return importedName(context, node);
+  return node.type === 'MemberExpression' && patternExport(context, node.object) === '*'
+    ? memberName(node)
+    : undefined;
+};
 
 /** The method calls chained on a call, in order: match(x).with(...).exhaustive(). */
 const chained = (node: Node): readonly Link[] => {
@@ -48,24 +57,42 @@ const chained = (node: Node): readonly Link[] => {
   return [{ name: memberName(parent), call }, ...chained(call)];
 };
 
+const TERMINALS = new Set(['exhaustive', 'otherwise', 'run']);
+
+/** The builder's own calls: whatever follows the call that ends it is done to the result. */
+const builder = (chain: readonly Link[]): readonly Link[] => {
+  const end = chain.findIndex(({ name }) => TERMINALS.has(name));
+  return end < 0 ? chain : chain.slice(0, end + 1);
+};
+
 /** Calls `judge` for every chain that starts at ts-pattern's match(). */
 interface Found {
   readonly node: Node;
   readonly chain: readonly Link[];
-  readonly imports: Imports;
 }
 
-const onMatch = (judge: (found: Found) => void) => {
-  const imports = new Map<string, string>();
-  return {
-    Program: (program: Node): void => {
-      for (const [local, imported] of patternImports(program)) imports.set(local, imported);
-    },
-    CallExpression: (node: Node): void => {
-      if (imports.get(node.callee.name) !== 'match') return;
-      judge({ node, chain: chained(node), imports });
-    },
-  };
+const onMatch = (context: Node, judge: (found: Found) => void) => ({
+  CallExpression: (node: Node): void => {
+    if (patternExport(context, node.callee) !== 'match') return;
+    judge({ node, chain: builder(chained(node)) });
+  },
+});
+
+const CONSTANT_NAME = /^[A-Z][A-Z0-9_]+$/;
+const TYPE_NAME = /^[A-Z]/;
+
+/** A value written in place, or named as a constant: 'a', -1, `a`, Kind.A, KIND_A. */
+const isWritten = (node: Node): boolean => {
+  if (node.type === 'Literal') return true;
+  if (node.type === 'TemplateLiteral') return node.expressions.length === 0;
+  if (node.type === 'UnaryExpression') return node.operator === '-' && isWritten(node.argument);
+  if (node.type === 'Identifier') return CONSTANT_NAME.test(node.name);
+  return (
+    node.type === 'MemberExpression' &&
+    !node.computed &&
+    node.object.type === 'Identifier' &&
+    TYPE_NAME.test(node.object.name)
+  );
 };
 
 /** What a test compares with a written value: `kind` in `kind === 'a' || kind === 'b'`. */
@@ -76,7 +103,9 @@ const discriminant = (context: Node, test: Node): string | undefined => {
   }
   if (test.type !== 'BinaryExpression' || !['===', '=='].includes(test.operator)) return undefined;
   const sides = [test.left, test.right];
-  const written = sides.findIndex((side: Node) => side.type === 'Literal');
+  // A literal wins over a name, so that `Settings.mode === 'a'` compares Settings.mode.
+  const literal = sides.findIndex((side: Node) => side.type === 'Literal');
+  const written = literal < 0 ? sides.findLastIndex(isWritten) : literal;
   return written < 0 ? undefined : context.sourceCode.getText(sides[1 - written]);
 };
 
@@ -86,6 +115,8 @@ const chainTests = (node: Node): readonly Node[] =>
 
 const UNIT =
   ts.TypeFlags.Literal | ts.TypeFlags.UniqueESSymbol | ts.TypeFlags.Null | ts.TypeFlags.Undefined;
+
+const TAG = ts.TypeFlags.StringLiteral | ts.TypeFlags.NumberLiteral;
 
 const isUnit = (type: ts.Type): boolean => (type.flags & UNIT) !== 0;
 
@@ -101,38 +132,103 @@ const isDiscriminated = (checker: ts.TypeChecker, objects: readonly ts.Type[]): 
     }),
   );
 
+/** A written string or number beside one object, as in 'idle' | { type: 'error' }, is a union too. */
+const isTaggedObject = (
+  checker: ts.TypeChecker,
+  { units, objects }: { units: readonly ts.Type[]; objects: readonly ts.Type[] },
+): boolean => {
+  const [only] = objects;
+  if (objects.length !== 1 || !only) return false;
+  const named = units.some((unit) => (unit.flags & TAG) !== 0);
+  return (
+    named &&
+    checker.getPropertiesOfType(only).some((property) => isUnit(checker.getTypeOfSymbol(property)))
+  );
+};
+
+/** A tuple with no rest element, whose every place can be written out. */
+interface Walk {
+  readonly checker: ts.TypeChecker;
+  /** The types already being judged: a recursive tuple would otherwise never end. */
+  readonly seen: Set<ts.Type>;
+}
+
+const isClosedTuple = (walk: Walk, tuple: ts.Type): boolean => {
+  const reference = tuple as ts.TypeReference;
+  const { combinedFlags } = reference.target as ts.TupleType;
+  return (
+    (combinedFlags & ts.ElementFlags.Variable) === 0 &&
+    walk.checker.getTypeArguments(reference).every((item) => isClosedIn(walk, item))
+  );
+};
+
 /**
  * Whether every value of a type can be written out as a pattern: written values, tuples of such,
  * and discriminated unions. Anything else is open input, where a catch-all is needed.
  */
-const isClosed = (checker: ts.TypeChecker, given: ts.Type): boolean => {
+const isClosedIn = (walk: Walk, given: ts.Type): boolean => {
+  const { checker, seen } = walk;
+  if (seen.has(given)) return true;
+  seen.add(given);
   const type =
     given.flags & ts.TypeFlags.TypeParameter ? checker.getBaseConstraintOfType(given) : given;
   if (!type) return false;
   const parts = type.isUnion() ? type.types : [type];
+  const units = parts.filter(isUnit);
   const rest = parts.filter((part) => !isUnit(part));
   const tuples = rest.filter((part) => checker.isTupleType(part));
   const objects = rest.filter((part) => !checker.isTupleType(part));
   return (
-    tuples.every((tuple) =>
-      checker.getTypeArguments(tuple as ts.TypeReference).every((item) => isClosed(checker, item)),
-    ) &&
-    (objects.length === 0 || isDiscriminated(checker, objects))
+    tuples.every((tuple) => isClosedTuple(walk, tuple)) &&
+    (objects.length === 0 ||
+      isDiscriminated(checker, objects) ||
+      isTaggedObject(checker, { units, objects }))
   );
 };
 
-/** P._ or P.any, alone or in every place of a tuple. */
-const isCatchAll = (node: Node, imports: Imports): boolean => {
-  if (node.type === 'ArrayExpression') {
-    return (
-      node.elements.length > 0 && node.elements.every((item: Node) => isCatchAll(item, imports))
+const isClosed = (checker: ts.TypeChecker, type: ts.Type): boolean =>
+  isClosedIn({ checker, seen: new Set() }, type);
+
+/** The P member a pattern is built from, and what it was given: P.string.minLength(2) is `string`. */
+const patternUse = (
+  context: Node,
+  node: Node,
+): { readonly name: string; readonly args: readonly Node[] } | undefined => {
+  if (node.type === 'MemberExpression') {
+    const root = patternExport(context, node.object);
+    return root === 'P' || root === 'Pattern'
+      ? { name: memberName(node), args: [] }
+      : patternUse(context, node.object);
+  }
+  if (node.type !== 'CallExpression') return undefined;
+  const called = patternUse(context, node.callee);
+  return (
+    called && {
+      ...called,
+      args: called.args.length > 0 ? called.args : node.arguments,
+    }
+  );
+};
+
+/**
+ * Whether a pattern takes values nobody wrote down: a wildcard, a guard or a type test, alone or in
+ * every place of a tuple or an object. P.union of written values and P.nullish name theirs.
+ */
+const isCatchAll = (context: Node, node: Node): boolean => {
+  const every = (items: readonly Node[]) => items.every((item) => isCatchAll(context, item));
+  if (node.type === 'ArrayExpression') return node.elements.length > 0 && every(node.elements);
+  if (node.type === 'ObjectExpression') {
+    return node.properties.every(
+      (property: Node) => property.type === 'Property' && isCatchAll(context, property.value),
     );
   }
-  return (
-    node.type === 'MemberExpression' &&
-    imports.get(node.object.name) === 'P' &&
-    ['_', 'any'].includes(memberName(node))
-  );
+  const use = patternUse(context, node);
+  if (!use) return false;
+  if (use.name === 'nullish') return false;
+  if (use.name === 'union') return use.args.some((arg) => isCatchAll(context, arg));
+  if (use.name !== 'select') return true;
+  const inner = use.args.filter((arg) => arg.type !== 'Literal');
+  return inner.length === 0 || every(inner);
 };
 
 const catchAllOnClosed = {
@@ -152,7 +248,7 @@ const catchAllOnClosed = {
       node.type === 'ArrayExpression'
         ? node.elements.every(closedValue)
         : isClosed(checker, services.getTypeAtLocation(node));
-    return onMatch(({ node, chain, imports }) => {
+    return onMatch(context, ({ node, chain }) => {
       const written = node.typeArguments?.params[0];
       const [input] = node.arguments;
       const closed = written
@@ -162,7 +258,7 @@ const catchAllOnClosed = {
       for (const { name, call } of chain) {
         const isCaught =
           name === 'with' &&
-          call.arguments.slice(0, -1).some((arg: Node) => isCatchAll(arg, imports));
+          call.arguments.slice(0, -1).some((arg: Node) => isCatchAll(context, arg));
         if (name === 'otherwise' || isCaught) {
           context.report({ node: call.callee.property, messageId: 'found' });
         }
@@ -188,8 +284,8 @@ export const matchRules = {
   ),
   'exhaustive-match': rule(
     'End match() with .exhaustive(), or .otherwise() on open input. .run() checks nothing.',
-    (report) =>
-      onMatch(({ node, chain }) => {
+    (report, context) =>
+      onMatch(context, ({ node, chain }) => {
         if (!['exhaustive', 'otherwise'].includes(chain.at(-1)?.name ?? '')) report(node);
       }),
   ),

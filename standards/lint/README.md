@@ -43,7 +43,11 @@ const next = (state: 'idle' | 'busy', event: 'start' | 'stop') =>
 
 The compiler checks every combination, and that cost multiplies: keep a tuple to a few small unions
 (a few hundred combinations can take minutes and gigabytes), and split larger state machines by
-state. `.exhaustive()` trusts type guards and class shapes. Give a generic value its union,
+state. On a closed union every wildcard or guard of `P` is refused unless it sits beside a written value
+(`P.union` of written values and `P.nullish` name theirs). The rules read the source as written: a
+pattern or constant held in a variable is not looked into, an `else if` chain is seen only when it
+compares with a literal or an Upper-case name (`Kind.A`, `KIND_A`), and `.when()` is not judged.
+`.exhaustive()` trusts type guards and class shapes. Give a generic value its union,
 `match<State>(value)`.
 
 ## Adopting with a backlog

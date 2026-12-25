@@ -21,6 +21,37 @@ export const untyped = [
     good: 'const match = (s) => s.match(/a/);\nexport const a = match(mode);\n',
   },
   {
+    rule: 'house/exhaustive-match',
+    bad: "import * as tp from 'ts-pattern';\n\nexport const a = tp.match(mode).with('a', () => 1).run();\n",
+    good: "import * as tp from 'ts-pattern';\n\nexport const a = tp.match(mode).with('a', () => 1).exhaustive();\n",
+  },
+  {
+    rule: 'house/exhaustive-match',
+    bad: "import { match } from 'ts-pattern';\n\nexport const a = match(mode).with('a', () => 1).run().toFixed(2);\n",
+    good: "import { match } from 'ts-pattern';\n\nexport const a = match(mode).with('a', () => 1).exhaustive().toFixed(2);\nexport const b = (match: (text: string) => number): number => match('text');\n",
+  },
+  {
+    rule: 'house/match-over-else-if',
+    bad: 'if (k === Kind.A) run(1);\nelse if (k === Kind.B) run(2);\n',
+    good: 'if (a.id === b.id) run(1);\nelse if (a.id === c.id) run(2);\n',
+  },
+  {
+    rule: 'house/match-over-else-if',
+    bad: 'if (sign === -1) run(1);\nelse if (sign === -2) run(2);\n',
+    good: 'if (sign === -one) run(1);\nelse if (sign === -two) run(2);\n',
+  },
+  {
+    rule: 'house/match-over-else-if',
+    bad: 'if (mode === `a`) run(1);\nelse if (mode === `b`) run(2);\n',
+    // biome-ignore lint/suspicious/noTemplateCurlyInString: the case is source text with a template in it
+    good: 'if (mode === `a${x}`) run(1);\nelse if (mode === `b${x}`) run(2);\n',
+  },
+  {
+    rule: 'house/match-over-else-if',
+    bad: 'if (KIND_A === k) run(1);\nelse if (KIND_B === k) run(2);\n',
+    good: 'if (k === first) run(1);\nelse if (k === second) run(2);\n',
+  },
+  {
     rule: 'unicorn/no-new-buffer',
     bad: 'export const a = new Buffer(4);\n',
     good: 'export const a = Buffer.alloc(4);\n',
@@ -97,6 +128,56 @@ export const typed = [
     rule: 'house/no-catch-all-on-closed',
     bad: "import { match, P } from 'ts-pattern';\n\ntype State = 'idle' | 'busy';\ntype Event = { type: 'go' } | { type: 'stop' };\nexport const a = <T extends State>(s: T): number => match<State>(s).with('idle', () => 1).otherwise(() => 2);\n",
     good: "import { match, P } from 'ts-pattern';\n\nexport const a = (s: 'a' | (string & {})): number => match(s).with('a', () => 1).otherwise(() => 2);\n",
+  },
+  {
+    rule: 'house/no-catch-all-on-closed',
+    bad: "import { match, P, Pattern } from 'ts-pattern';\n\ntype State = 'idle' | 'busy';\ntype Event = { type: 'go' } | { type: 'stop'; why: string };\nexport const a = (s: State): number => match(s).with('idle', () => 1).with(Pattern._, () => 2).exhaustive();\n",
+    good: "import { match, P, Pattern } from 'ts-pattern';\n\ntype State = 'idle' | 'busy';\ntype Event = { type: 'go' } | { type: 'stop'; why: string };\nexport const a = (s: State): number => match(s).with('idle', () => 1).with('busy', () => 2).exhaustive();\n",
+  },
+  {
+    rule: 'house/no-catch-all-on-closed',
+    bad: "import { match, P, Pattern } from 'ts-pattern';\n\ntype State = 'idle' | 'busy';\ntype Event = { type: 'go' } | { type: 'stop'; why: string };\nexport const a = (s: State): number => match(s).with('idle', () => 1).with(P.string, () => 2).exhaustive();\n",
+    good: "import { match, P, Pattern } from 'ts-pattern';\n\ntype State = 'idle' | 'busy';\ntype Event = { type: 'go' } | { type: 'stop'; why: string };\nexport const a = (s: State): number => match(s).with('idle', () => 1).with(P.union('busy'), () => 2).exhaustive();\n",
+  },
+  {
+    rule: 'house/no-catch-all-on-closed',
+    bad: "import { match, P, Pattern } from 'ts-pattern';\n\ntype State = 'idle' | 'busy';\ntype Event = { type: 'go' } | { type: 'stop'; why: string };\nexport const a = (s: State): number => match(s).with('idle', () => 1).with(P.not('idle'), () => 2).exhaustive();\n",
+    good: "import { match, P, Pattern } from 'ts-pattern';\n\ntype State = 'idle' | 'busy';\ntype Event = { type: 'go' } | { type: 'stop'; why: string };\nexport const a = (s: State): number => match(s).with('idle', () => 1).with('busy', () => 2).exhaustive();\n",
+  },
+  {
+    rule: 'house/no-catch-all-on-closed',
+    bad: "import { match, P, Pattern } from 'ts-pattern';\n\ntype State = 'idle' | 'busy';\ntype Event = { type: 'go' } | { type: 'stop'; why: string };\nexport const a = (s: State): number => match(s).with('idle', () => 1).with(P.select(), () => 2).exhaustive();\n",
+    good: "import { match, P, Pattern } from 'ts-pattern';\n\ntype State = 'idle' | 'busy';\ntype Event = { type: 'go' } | { type: 'stop'; why: string };\nexport const a = (s: State): number => match(s).with('idle', () => 1).with('busy', () => 2).exhaustive();\n",
+  },
+  {
+    rule: 'house/no-catch-all-on-closed',
+    bad: "import { match, P, Pattern } from 'ts-pattern';\n\ntype State = 'idle' | 'busy';\ntype Event = { type: 'go' } | { type: 'stop'; why: string };\nexport const a = (e: Event): number => match(e).with({ type: 'go' }, () => 1).with({}, () => 2).exhaustive();\n",
+    good: "import { match, P, Pattern } from 'ts-pattern';\n\ntype State = 'idle' | 'busy';\ntype Event = { type: 'go' } | { type: 'stop'; why: string };\nexport const a = (e: Event): number => match(e).with({ type: 'go' }, () => 1).with({ type: 'stop', why: P.string }, () => 2).exhaustive();\n",
+  },
+  {
+    rule: 'house/no-catch-all-on-closed',
+    bad: "import { match, P, Pattern } from 'ts-pattern';\n\ntype State = 'idle' | 'busy';\ntype Event = { type: 'go' } | { type: 'stop'; why: string };\nexport const a = (e: Event): number => match(e).with({ type: 'go' }, () => 1).with({ type: P._ }, () => 2).exhaustive();\n",
+    good: "import { match, P, Pattern } from 'ts-pattern';\n\ntype State = 'idle' | 'busy';\ntype Event = { type: 'go' } | { type: 'stop'; why: string };\nexport const a = (e: Event): number => match(e).with({ type: 'go' }, () => 1).with({ type: 'stop' }, () => 2).exhaustive();\n",
+  },
+  {
+    rule: 'house/no-catch-all-on-closed',
+    bad: "import { match, P, Pattern } from 'ts-pattern';\n\ntype State = 'idle' | 'busy';\ntype Event = { type: 'go' } | { type: 'stop'; why: string };\nexport const a = (s: 'idle' | { type: 'error' }): number => match(s).with('idle', () => 1).otherwise(() => 2);\n",
+    good: "import { match, P, Pattern } from 'ts-pattern';\n\ntype State = 'idle' | 'busy';\ntype Event = { type: 'go' } | { type: 'stop'; why: string };\nexport const a = (s: null | { id: 'x'; n: number }): number => match(s).with(null, () => 1).otherwise(() => 2);\n",
+  },
+  {
+    rule: 'house/no-catch-all-on-closed',
+    bad: "import * as tp from 'ts-pattern';\n\ntype State = 'idle' | 'busy';\nexport const a = (s: State): number => tp.match(s).with('idle', () => 1).with(tp.P._, () => 2).exhaustive();\n",
+    good: "import { match, P, Pattern } from 'ts-pattern';\n\ntype State = 'idle' | 'busy';\ntype Event = { type: 'go' } | { type: 'stop'; why: string };\nexport const a = (s: State, e: State): number => match([s, e]).with(['idle', P._], () => 1).with(['busy', 'idle'], () => 2).with(['busy', 'busy'], () => 3).exhaustive();\n",
+  },
+  {
+    rule: 'house/no-catch-all-on-closed',
+    bad: "import { match, P, Pattern } from 'ts-pattern';\n\ntype State = 'idle' | 'busy';\ntype Event = { type: 'go' } | { type: 'stop'; why: string };\nexport const a = (s: readonly ['head', State]): number => match(s).with(['head', 'idle'], () => 1).otherwise(() => 2);\n",
+    good: "import { match, P, Pattern } from 'ts-pattern';\n\ntype State = 'idle' | 'busy';\ntype Event = { type: 'go' } | { type: 'stop'; why: string };\nexport const a = (s: readonly ['head', ...State[]]): number => match(s).with(['head'], () => 1).otherwise(() => 2);\n",
+  },
+  {
+    rule: 'house/no-catch-all-on-closed',
+    bad: "import { match, P, Pattern } from 'ts-pattern';\n\ntype State = 'idle' | 'busy';\ntype Event = { type: 'go' } | { type: 'stop'; why: string };\ntype Tree = 'leaf' | readonly [Tree, Tree];\nexport const a = (s: Tree): number => match(s).with('leaf', () => 1).otherwise(() => 2);\n",
+    good: "import { match, P, Pattern } from 'ts-pattern';\n\ntype State = 'idle' | 'busy';\ntype Event = { type: 'go' } | { type: 'stop'; why: string };\ntype Tree = 'leaf' | readonly [Tree, Tree];\nexport const a = (s: Tree): number => match(s).with('leaf', () => 1).with([P._, 'leaf'], () => 2).exhaustive();\n",
   },
 ];
 

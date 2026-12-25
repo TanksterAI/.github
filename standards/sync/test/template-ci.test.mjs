@@ -62,6 +62,18 @@ const nothingToCommit = (repo, except = []) => {
 const PENDING = upstreamEntries().filter((e) => e.source && !existsSync(join(REAL_STANDARDS, e.source))).map((e) => e.path);
 
 for (const profile of ["node", "workers", "astro"]) {
+  test(`a new ${profile} repository keeps the profile's own dependencies`, async () => {
+    const out = join(tmp("std-deps-"), "repo");
+    const made = spawnSync(process.execPath, [join(HEADS.dir, "template", "assemble.mjs"), "--lang", "node", "--profile", profile, "--out", out], { encoding: "utf8" });
+    assert.equal(made.status, 0, made.stderr);
+    const { fragment } = await import(join(HEADS.dir, "typescript", "package-fragment.mjs"));
+    const { dependencies } = JSON.parse(read(out, "package.json"));
+    assert.ok(dependencies?.["ts-pattern"], JSON.stringify(dependencies));
+    for (const [name, version] of Object.entries(fragment(profile).dependencies)) assert.equal(dependencies[name], version, name);
+  });
+}
+
+for (const profile of ["node", "workers", "astro"]) {
   test(`a new ${profile} repository passes its own CI and the baseline's gate`, (ctx) => {
     const repo = assembled("node", profile);
     if (!installed(ctx, repo, "npm install --no-audit --no-fund")) return;
