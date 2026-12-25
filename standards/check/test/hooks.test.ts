@@ -214,3 +214,32 @@ test('edit hook: turning it off again loosens the bar, and the ratchet says so',
   assert.equal(r.status, 1, r.stdout + r.stderr);
   assert.match(r.stdout, /ratchet: edit_hook was turned off/);
 });
+
+test('edit hook: a quality.json that is null is reported as invalid, with exit 2', () => {
+  const dir = makeRepo({ ...FILES, '.github/quality.json': ON });
+  write(dir, '.github/quality.json', 'null');
+  const r = hook(dir, '--edit-hook', edit(dir, 'a.ts'));
+  assert.equal(r.code, 2, r.out + r.err);
+  assert.match(r.err, /quality\.json is invalid/);
+});
+
+test('stop hook: an advisory failure is said on stdout and does not block', () => {
+  const dir = makeRepo({ ...FILES, '.github/quality.json': { version: 1, advisory: ['mutation', 'lint'] } });
+  write(dir, 'a.ts', 'a2');
+  const r = hook(dir, '--stop-hook', {}, failing());
+  assert.equal(r.code, 0, r.out + r.err);
+  const { systemMessage } = JSON.parse(r.out);
+  assert.match(systemMessage, /advisory checks failed: typescript lint/);
+  assert.doesNotMatch(systemMessage, /not checked/);
+});
+
+test('stop hook: a ratchet that could not be verified in Git is said on stdout, and strict_missing still fails', () => {
+  for (const [head, code] of [[{ version: 1 }, 0], [{ version: 1, strict_missing: true }, 2]] as const) {
+    const dir = makeRepo({ ...FILES, '.github/quality.json': { version: 1, unknown: true } });
+    write(dir, '.github/quality.json', head);
+    const r = hook(dir, '--stop-hook', {});
+    assert.equal(r.code, code, r.out + r.err);
+    if (code === 0) assert.match(JSON.parse(r.out).systemMessage, /not checked: the ratchet \(.*is invalid/);
+    else assert.match(r.err, /the ratchet could not be verified/);
+  }
+});

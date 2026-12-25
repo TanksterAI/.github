@@ -1072,9 +1072,10 @@ function parseLock(targetRoot) {
   return { exists: true, text, files: doc.files, leftBehind: doc.left_behind ?? {}, profiles: doc.profiles ?? {} };
 }
 
-// An existing settings file is only ever replaced when it already is the approved hooks-only
-// content (same JSON, whatever the formatting). Anything else, including a hooks-only file with
-// different hooks, belongs to the repository and is reported as blocked, never overwritten.
+// An existing settings file is only ever replaced when it is byte for byte what the lock says the sync wrote (an
+// earlier standard's hooks included), or already is the approved hooks-only content (same JSON, whatever the
+// formatting). Anything else, including a hooks-only file with different hooks, belongs to the repository and is
+// reported as blocked, never overwritten.
 const settingsBlocked = (cur, approved) => {
   try {
     const a = JSON.parse(cur.toString("utf8"));
@@ -1146,7 +1147,7 @@ export function plan({ standardsDir, targetDir, langs, keepLocal = false, profil
       if (own.length) detail = `the repository already has ${own.join(", ")} for the same tool, and a second config would shadow it or be ignored; ${e.mode === "seed" ? "extend the shared file from it by hand" : "remove it, then run the sync again"}`;
     } else if (e.mode === "seed") state = "seed-present";
     else if (C === v.hash) state = "ok";
-    else if (e.path === SETTINGS_PATH && settingsBlocked(cur, v.content)) state = "blocked";
+    else if (e.path === SETTINGS_PATH && L !== C && settingsBlocked(cur, v.content)) state = "blocked";
     else if (L === null && e.path !== SETTINGS_PATH) {
       state = "blocked";
       detail = "the repository's own file: it differs from the standard and the lock does not track it, so it is never replaced; to accept the standard, move what you need elsewhere, delete the file and run the sync again";

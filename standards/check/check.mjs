@@ -2350,12 +2350,16 @@ function sessionChanges(cwd, baseArg, env) {
 }
 
 /** A hook that exits 0 has its stderr dropped, so what was not checked is said where the person sees it. */
-function hookReport(unchecked, size = "") {
-  if (!unchecked.length) {
+function hookReport(unchecked, warned, size = "") {
+  const said = [
+    warned.length && `these advisory checks failed: ${warned.join(", ")}`,
+    unchecked.length && `these were not checked: ${unchecked.join(", ")}`,
+  ].filter(Boolean);
+  if (!said.length) {
     if (size) console.log(size);
     return;
   }
-  const what = `The hook passed, but these were not checked: ${unchecked.join(", ")}. Run: node standards/check/check.mjs --fast (--full for typecheck).`;
+  const what = `The hook passed, but ${said.join("; and ")}. Run: node standards/check/check.mjs --fast (--full for typecheck).`;
   console.log(JSON.stringify({ systemMessage: size ? `${what} ${size}` : what }));
 }
 
@@ -2369,16 +2373,17 @@ function stopHook(o, cwd, env, cleanups) {
   const changes = isRepo(cwd) ? sessionChanges(cwd, o.base, env) : null;
   const size = sizeAlarm(cwd, o.base, env);
   const unchecked = [];
+  const warned = [];
   const code =
     changes && !changes.files.length && !changes.deleted.length
       ? 0
       : mainRun(
-          { ...o, mode: "fast", hook: { scope: changes?.files ?? null, unchecked } },
+          { ...o, mode: "fast", hook: { scope: changes?.files ?? null, unchecked, warned } },
           cwd,
           env,
           cleanups,
         );
-  if (code === 0) hookReport(unchecked, size);
+  if (code === 0) hookReport(unchecked, warned, size);
   else if (again) {
     console.log(
       JSON.stringify({
@@ -2402,7 +2407,7 @@ function editHook(o, cwd, env, cleanups) {
   const cfg = loadConfig(cwd);
   if (typeof path !== "string") return 0;
   // On in the working tree or where the branch left the base: an edit to quality.json must not switch this off without a word.
-  if (cfg.raw.edit_hook !== true && !editHookAtBase(cwd, o.base, env)) return 0;
+  if (cfg.raw?.edit_hook !== true && !editHookAtBase(cwd, o.base, env)) return 0;
   let file;
   try {
     file = relative(realpathSync(cwd), realpathSync(isAbsolute(path) ? path : join(cwd, path)));
@@ -2415,22 +2420,24 @@ function editHook(o, cwd, env, cleanups) {
   if (!lang) {
     hookReport(
       unmanifested([file], langs).map((l) => `${l} (no manifest for it in this directory)`),
+      [],
     );
     return 0;
   }
   const unchecked = [];
+  const warned = [];
   const code = mainRun(
     {
       ...o,
       mode: "fast",
       only: ["lint", "typecheck"],
-      hook: { scope: [file.split(sep).join("/")], lang, unchecked },
+      hook: { scope: [file.split(sep).join("/")], lang, unchecked, warned },
     },
     cwd,
     env,
     cleanups,
   );
-  if (code === 0) hookReport(unchecked);
+  if (code === 0) hookReport(unchecked, warned);
   return code === 0 ? 0 : 2;
 }
 
@@ -2843,6 +2850,10 @@ function mainRun(o, cwd, env, cleanups) {
       : ["every file (no supported language manifest in this directory)"]),
   );
 
+  o.hook?.warned.push(
+    ...rows.filter((r) => r.status === "warn").map((r) => `${r.language} ${r.step}`),
+  );
+
   // ---- summary
   const label = {
     delegated: "DELEGATED",
@@ -2862,6 +2873,7 @@ function mainRun(o, cwd, env, cleanups) {
   if (o.hook && !repo) o.hook.unchecked.push("the ratchet (not a Git repository)");
   else if (unverified && cfgFile.raw && cfgFile.raw.strict_missing === true)
     problems.push(`strict_missing: the ratchet could not be verified (${unverified})`);
+  else if (o.hook && unverified) o.hook.unchecked.push(`the ratchet (${unverified})`);
   if (!langs.length) {
     say(
       "check: no supported language found (looked in this directory for package.json, pyproject.toml/setup.py/setup.cfg/requirements.txt, Cargo.toml, go.mod)",

@@ -74,7 +74,8 @@ on stderr goes back to the agent. Claude Code says on the next stop that it is
 already continuing because of a hook (`stop_hook_active`); the check runs again,
 and if it still fails the hook reports that and lets the agent stop. A step that
 could not run (a missing script or tool) does not block, but is named in the same
-kind of message, so a pass is never silent about what it left out. The size line
+kind of message, as are an advisory check that failed and a ratchet that could
+not be verified, so a pass is never silent about what it left out. The size line
 is printed too.
 
 ```json
