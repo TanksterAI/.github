@@ -1,0 +1,64 @@
+{
+  "raw-content": {
+    "path": "/context/0",
+    "keyword": "additionalProperties",
+    "property": "content"
+  },
+  "personal-data-id": {
+    "path": "/approval/signer",
+    "keyword": "pattern"
+  },
+  "no-acceptance-criteria-hash": {
+    "path": "/goal",
+    "keyword": "required",
+    "property": "acceptance_criteria_sha256"
+  },
+  "proceed-on-timeout": {
+    "path": "/approval/safe_default",
+    "keyword": "enum"
+  },
+  "no-deadline": {
+    "path": "/approval",
+    "keyword": "required",
+    "property": "deadline"
+  },
+  "approved-unsigned": {
+    "path": "/approval/signatures",
+    "keyword": "minItems"
+  },
+  "approved-no-signer": {
+    "path": "/approval",
+    "keyword": "required",
+    "property": "signer"
+  },
+  "pending-with-signature": {
+    "path": "/approval/signatures",
+    "keyword": "maxItems"
+  },
+  "bitl-without-approval": {
+    "path": "/approval/status",
+    "keyword": "enum"
+  },
+  "bitl-friction-skipped": {
+    "path": "/friction/evidence_viewed",
+    "keyword": "const"
+  },
+  "irreversible-below-bitl": {
+    "path": "/permission_tier",
+    "keyword": "const"
+  },
+  "reversible-no-handle": {
+    "path": "/reversibility",
+    "keyword": "required",
+    "property": "handle"
+  },
+  "rejected-no-missing-input": {
+    "path": "/approval",
+    "keyword": "required",
+    "property": "missing_input"
+  },
+  "unknown-version": {
+    "path": "/schema_version",
+    "keyword": "const"
+  }
+}
