@@ -29,7 +29,18 @@ if body is not None or any("resolveReviewThread" in a for a in args):
     with open(os.environ["POSTS"], "a") as log:
         log.write(json.dumps({"path": path, "args": args, "body": body}) + "\\n")
     sys.exit(1 if any(f in path or "id=" + f in args for f in data.get("fail", [])) else 0)
-if path.endswith("/permission"):
+if path.endswith("/pulls/1"):
+    head = data.get("remote", "job")
+    if head is None:
+        sys.exit(1)
+    if head == "job":
+        head = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
+    payload = {"head": {"sha": head}}
+elif "/compare/" in path:
+    if data.get("compare") is None:
+        sys.exit(1)
+    payload = {"status": data["compare"]}
+elif path.endswith("/permission"):
     login = path.split("/")[-2]
     if login not in data["permissions"]:
         sys.exit(1)
@@ -79,6 +90,7 @@ class Feedback(unittest.TestCase):
         (self.temp / "gh").chmod(0o755)
         self.fixture = {"issue_comments": [], "review_comments": [], "reviews": [],
                         "threads": [], "permissions": {}}
+        self.start = ""
         self.git("init", "-q")
         self.commit({"a.py": "start", "b.py": "start", ".gitignore": "*.log\n"})
 
@@ -100,7 +112,7 @@ class Feedback(unittest.TestCase):
         (self.temp / "fixture.json").write_text(json.dumps(self.fixture))
         env = dict(os.environ, PATH=f"{self.temp}:{os.environ['PATH']}",
                    FIXTURE=str(self.temp / "fixture.json"), POSTS=str(self.temp / "posts"),
-                   RUNNER_TEMP=str(self.temp), REPO="o/r", PR="1",
+                   RUNNER_TEMP=str(self.temp), REPO="o/r", PR="1", START=self.start,
                    GITHUB_OUTPUT=str(self.temp / "output"),
                    GITHUB_STEP_SUMMARY=str(self.temp / "summary"))
         (self.temp / "output").write_text("")
@@ -111,7 +123,7 @@ class Feedback(unittest.TestCase):
         return (self.temp / "output").read_text()
 
     def hand_over(self):
-        self.run_step("Hand Claude the snapshot")
+        self.start = self.run_step("Hand Claude the snapshot").strip().removeprefix("start=")
 
     def posts(self):
         log = self.temp / "posts"
@@ -151,7 +163,11 @@ class Feedback(unittest.TestCase):
     def test_claude_cannot_read_comments_live(self):
         text = WORKFLOW.read_text()
         allowed = text.split("--allowedTools")[1].split("--disallowedTools")[0]
-        self.assertNotIn("Bash(gh", allowed)
+        for tool in ("WebFetch", "WebSearch"):
+            self.assertNotIn(tool, allowed)
+        # No allowed command names gh, behind an environment prefix or not.
+        for command in re.findall(r"Bash\(([^)]*)\)", allowed):
+            self.assertNotRegex(command, r"(^|[\s/])gh([\s:]|$)")
         self.assertIn('"Bash(gh:*),WebFetch,WebSearch"', text.split("--disallowedTools")[1])
 
     def apply(self, actions, status=0):
@@ -206,6 +222,38 @@ class Feedback(unittest.TestCase):
             with self.subTest(failing=failing):
                 self.fixture["fail"] = [failing]
                 self.assertEqual([p["path"] for p in self.apply(self.ACTIONS, status=1)], self.ALL)
+
+    def test_a_fix_that_was_not_pushed_fails_the_run(self):
+        self.threads()
+        self.commit({"a.py": "fixed"})
+        for remote, compare in ((self.start, "behind"), ("0" * 40, "diverged"),
+                                ("0" * 40, None), (None, None)):
+            with self.subTest(remote=remote, compare=compare):
+                self.fixture.update(remote=remote, compare=compare)
+                posts = self.apply(self.ACTIONS, status=1)
+                self.assertEqual([p["path"] for p in posts], self.ALL)
+                self.assertIn("::warning title=Fix not pushed::", self.log)
+        (self.dir / ".claude-feedback/actions.json").unlink()
+        self.run_step("Post the replies", status=1)
+
+    def test_a_pushed_or_absent_fix_passes(self):
+        self.threads()
+        self.fixture["remote"] = None
+        self.apply(self.ACTIONS)
+        self.commit({"a.py": "fixed"})
+        for remote, compare in (("job", None), ("0" * 40, "ahead")):
+            with self.subTest(remote=remote):
+                self.fixture.update(remote=remote, compare=compare)
+                self.apply(self.ACTIONS)
+
+    def test_a_comment_that_is_not_a_string_fails_the_run(self):
+        self.threads()
+        for comment_value in (True, 0, ["x"], {"a": 1}):
+            with self.subTest(comment=comment_value):
+                self.assertEqual(self.apply({"comment": comment_value}, status=1), [])
+                self.assertIn("::warning title=Comment ignored::", self.log)
+        for comment_value in (None, ""):
+            self.assertEqual(self.apply({"comment": comment_value}), [])
 
     def test_ignored_entries_are_reported(self):
         self.threads()
