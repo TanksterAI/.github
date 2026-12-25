@@ -617,8 +617,10 @@ normally as two pull requests per repository: `non-major (automerge)`
 (non-major GitHub Actions bumps, dev and test tooling, cargo patches; merged by
 Renovate on green CI inside the window) and `non-major (review)` (everything
 else non-major, Docker digests included). The scientific stack keeps its own
-group. Majors, GitHub Actions majors included, open no pull request until they
-are ticked on the Dependency Dashboard. Lockfile maintenance is quarterly.
+group, and the Rust `anthropic` crate (the Claude SDK) gets a pull request of
+its own that is never automerged. Majors, GitHub Actions majors included, open
+no pull request until they are ticked on the Dependency Dashboard. Lockfile
+maintenance is quarterly.
 Branches are not updated or rebased outside the window, so a reviewed pull
 request merged later needs "Update branch" first. Security fixes are
 unaffected: `vulnerabilityAlerts` ignores the schedule and grouping and opens

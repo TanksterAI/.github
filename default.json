@@ -89,6 +89,14 @@
       "matchManagers": ["github-actions"],
       "matchPackageNames": ["/^(tanksterai|rishitank)\\/\\.github$/i"],
       "enabled": false
+    },
+    {
+      "description": "The official Claude SDK for Rust is pre-1.0, where a minor release may break the build: its own pull request, never automerged. Keep this after every rule that groups or automerges; rust.json repeats it because its patch rule comes later.",
+      "matchManagers": ["cargo"],
+      "matchPackageNames": ["anthropic"],
+      "groupName": null,
+      "groupSlug": null,
+      "automerge": false
     }
   ]
 }
