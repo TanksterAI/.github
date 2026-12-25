@@ -76,10 +76,13 @@ and if it still fails the hook reports that and lets the agent stop. A step that
 could not run (a missing script or tool) does not block, but is named in the same
 kind of message, as are an advisory check that failed and a ratchet that could
 not be verified, so a pass is never silent about what it left out. Committed work
-is named too when there is nothing to compare it with: no base ref, or commits on
-a local `main` or `master` that has no remote copy. A check that
-itself fails to run exits 2 like a failed one, and is let through on the retry. The size line
-is printed too.
+is named too when there is nothing to compare it with: no base ref, or `HEAD`
+still inside a local `main` or `master` that has no `origin` copy. The size line
+is printed too. A check that
+itself fails to run exits 2 like a failed one, and is let through on the retry. Outside Git, the
+search for languages with no manifest here skips hidden directories,
+`node_modules`, `vendor`, `target`, `dist`, `build`, `venv`, `__pycache__` and
+links, without naming them, and stops after 20,000 entries, which it does say.
 
 ```json
 {

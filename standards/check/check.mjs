@@ -2399,17 +2399,24 @@ function sessionChanges(cwd, baseArg, env) {
 /** What a session committed that no base can show: null when the base is there to compare with. */
 function unseenCommits(cwd, baseArg, env) {
   const base = resolveBase(cwd, baseArg, env);
-  if (!base || !mergeBase(cwd, base))
-    return { comparable: false, what: "committed work (no base to compare with)" };
-  if (git(cwd, "symbolic-ref", "-q", "HEAD").stdout.trim() !== `refs/heads/${base}`) return null;
+  const from = base && mergeBase(cwd, base);
+  if (!from) return { base, comparable: false, what: "committed work (no base to compare with)" };
+  // A local base moves with the commits made on it: with HEAD still inside it, they cannot be told apart from old ones.
+  if (!hasRef(cwd, `refs/heads/${base}`) || git(cwd, "rev-parse", "HEAD").stdout.trim() !== from)
+    return null;
   return {
+    base,
     comparable: true,
-    what: `commits already on ${base} (it is the branch checked out, with no remote copy to compare with)`,
+    what: `any commits already on ${base} (a local branch, with no origin copy to compare with)`,
   };
 }
 
+/** The command that checks what a hook left out. `--fast` would not: it looks at staged files only. */
+const rerun = (unseen) =>
+  `node standards/check/check.mjs --full${unseen ? " --base <a commit from before this work>" : ""}`;
+
 /** A hook that exits 0 has its stderr dropped, so what was not checked is said where the person sees it. */
-function hookReport(unchecked, warned, size = "") {
+function hookReport(unchecked, warned, size = "", unseen = null) {
   const said = [
     warned.length && `these advisory checks failed: ${warned.join(", ")}`,
     unchecked.length && `these were not checked: ${unchecked.join(", ")}`,
@@ -2418,7 +2425,7 @@ function hookReport(unchecked, warned, size = "") {
     if (size) console.log(size);
     return;
   }
-  const what = `The hook passed, but ${said.join("; and ")}. Run: node standards/check/check.mjs --fast (--full for typecheck).`;
+  const what = `The hook passed, but ${said.join("; and ")}. Run: ${rerun(unseen)} (it includes typecheck and tests).`;
   console.log(JSON.stringify({ systemMessage: size ? `${what} ${size}` : what }));
 }
 
@@ -2434,9 +2441,13 @@ function stopHook(o, input, cwd, env, cleanups) {
   const unchecked = [];
   const warned = [];
   const unseen = changes && unseenCommits(cwd, o.base, env);
-  // With no base the ratchet cannot be verified, which strict_missing fails on a clean tree as on a changed one.
+  // With no base to compare with the ratchet cannot be verified, which strict_missing fails on a clean tree as on a
+  // changed one. A base that is there but shares no history still says whether it asked for that.
   const strictAndBaseless =
-    unseen && !unseen.comparable && loadConfig(cwd).raw?.strict_missing === true;
+    unseen &&
+    !unseen.comparable &&
+    (loadConfig(cwd).raw?.strict_missing === true ||
+      (unseen.base && setAt(cwd, unseen.base, "strict_missing")));
   const code =
     changes && !changes.files.length && !changes.deleted.length && !strictAndBaseless
       ? 0
@@ -2447,15 +2458,20 @@ function stopHook(o, input, cwd, env, cleanups) {
           cleanups,
         );
   if (unseen) unchecked.push(unseen.what);
-  if (code === 0) hookReport(unchecked, warned, size);
+  const touched = changes && (changes.files.length || changes.deleted.length);
+  if (code === 0) hookReport(unchecked, warned, size, unseen);
   else if (again) {
     console.log(
       JSON.stringify({
-        systemMessage: `The fast check still fails after one retry, so the agent was let stop. Run: node standards/check/check.mjs --fast. ${size}`,
+        systemMessage: `The fast check still fails after one retry, so the agent was let stop. Run: ${rerun(unseen)}. ${size}`,
       }),
     );
     return 0;
-  } else
+  } else if (changes && !touched)
+    console.error(
+      `${size}\nThe fast check failed, and nothing is uncommitted. Tell the person what it reports before you finish.`,
+    );
+  else
     console.error(
       `${size}\nThe fast check failed on the files changed here. Fix what it reports before you finish.`,
     );
@@ -2509,9 +2525,13 @@ function editHookAtBase(cwd, baseArg, env) {
   const base = resolveBase(cwd, baseArg, env);
   // The merge base, not the base's tip: a branch cut before the base turned the hook on has switched nothing off.
   const from = base && (mergeBase(cwd, base) || base);
-  const text = from && baseFile(cwd, from, ".github/quality.json").text;
+  return Boolean(from) && setAt(cwd, from, "edit_hook");
+}
+
+/** Whether quality.json at `ref` sets `key` to true; false when there is none or it cannot be read. */
+function setAt(cwd, ref, key) {
   try {
-    return JSON.parse(text).edit_hook === true;
+    return JSON.parse(baseFile(cwd, ref, ".github/quality.json").text)[key] === true;
   } catch {
     return false;
   }
