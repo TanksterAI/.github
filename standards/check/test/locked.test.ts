@@ -183,6 +183,8 @@ test("--enforce passes only the uv variables that say where to fetch, cache and 
     "UV_CACHE_DIR",
     "UV_INDEX_URL",
     "UV_PYTHON",
+    "UV_NO_BUILD",
+    "UV_NO_BUILD_PACKAGE",
   ];
   const shown = names.map((name) => `${name}=\${${name}-}`).join(" ");
   writeFileSync(join(tools.bin, "uv"), `#!/bin/sh\necho "$* :: ${shown}" >> "${log}"\n`);
@@ -192,7 +194,7 @@ test("--enforce passes only the uv variables that say where to fetch, cache and 
   });
   const calls = readFileSync(log, "utf8").split("\n").filter(Boolean);
   const passed =
-    "UV_PROJECT= UV_WORKING_DIR= UV_CONFIG_FILE= UV_ISOLATED= UV_SOMETHING_NEW= UV_CACHE_DIR=set UV_INDEX_URL=set UV_PYTHON=set";
+    "UV_PROJECT= UV_WORKING_DIR= UV_CONFIG_FILE= UV_ISOLATED= UV_SOMETHING_NEW= UV_CACHE_DIR=set UV_INDEX_URL=set UV_PYTHON=set UV_NO_BUILD=set UV_NO_BUILD_PACKAGE=set";
   assert.ok(calls.length > 1 && calls.every((call) => call.endsWith(passed)), calls.join("\n"));
 });
 
@@ -272,4 +274,30 @@ test("the real uv cannot be talked out of the lock check", (t) => {
   const unmanaged = stale();
   write(unmanaged, "pyproject.toml", project("1", "[tool.uv]\nmanaged = false\n"));
   assert.equal(lint(unmanaged).code, 1, lint(unmanaged).all);
+});
+
+// A network blip, or an answer slower than the probe limit: the check fails once and succeeds when asked again.
+test("a step replaced by the lock check cannot pass, even when the check then succeeds", () => {
+  const tools = makeTools(["uv"]);
+  const asked = join(tools.bin, "asked");
+  writeFileSync(
+    join(tools.bin, "uv"),
+    `#!/bin/sh\necho "$*" >> "${join(tools.bin, "calls.log")}"\ncase "$*" in\n"lock --check") [ -e "${asked}" ] && exit 0; : > "${asked}"; echo "error: Failed to fetch" >&2; exit 2;;\nesac\n`,
+  );
+  const result = run(
+    makeRepo(PYTHON),
+    ["--enforce", "--only", "format,lint,coverage", "--base", "main"],
+    { bin: tools.bin },
+  );
+  assert.equal(result.code, 1, result.all);
+  for (const step of ["format", "lint", "coverage"])
+    assert.match(result.out, new RegExp(`^FAIL +python +${step} `, "m"), result.all);
+  assert.doesNotMatch(result.out, /^PASS/m);
+  assert.match(result.all, /did not run/);
+  assert.deepEqual(
+    tools
+      .calls()
+      .filter((call: string) => call.includes("ruff check") || call.includes("--cov-branch")),
+    [],
+  );
 });

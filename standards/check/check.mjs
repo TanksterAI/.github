@@ -358,10 +358,10 @@ const NEVER = new Set(["PYTHONSTARTUP", "NODE_OPTIONS"]);
 // A URL with user[:password]@ in it carries a credential whatever the variable is called.
 const URL_CREDENTIALS = /:\/\/[^/\s@]*@/;
 
-// Under --enforce, the only uv variables passed on: where to fetch, cache and find Python. Any other could choose the
+// Under --enforce, the only uv variables passed on: where to fetch, cache and find Python, and what not to build. Any other could choose the
 // project that is read or switch a check off (UV_PROJECT, UV_WORKING_DIR, UV_NO_SYNC, and whatever a later uv adds).
 const UV_ENFORCED =
-  /^UV_(CACHE_DIR|NO_CACHE|OFFLINE|DEFAULT_INDEX|INDEX(_.*)?|EXTRA_INDEX_URL|FIND_LINKS|KEYRING_PROVIDER|SYSTEM_CERTS|NATIVE_TLS|TLS_CA_STORE|HTTP_TIMEOUT|CONCURRENT_.*|LINK_MODE|COMPILE_BYTECODE|PYTHON(_.*)?|MANAGED_PYTHON|NO_MANAGED_PYTHON|PROJECT_ENVIRONMENT)$/;
+  /^UV_(CACHE_DIR|NO_CACHE|NO_BUILD|NO_BUILD_PACKAGE|OFFLINE|DEFAULT_INDEX|INDEX(_.*)?|EXTRA_INDEX_URL|FIND_LINKS|KEYRING_PROVIDER|SYSTEM_CERTS|NATIVE_TLS|TLS_CA_STORE|HTTP_TIMEOUT|CONCURRENT_.*|LINK_MODE|COMPILE_BYTECODE|PYTHON(_.*)?|MANAGED_PYTHON|NO_MANAGED_PYTHON|PROJECT_ENVIRONMENT)$/;
 let enforced = false; // set once from --enforce, for the probes as well as the steps
 
 /** What a command gets: a short allow-list, never anything that looks like a secret. */
@@ -797,6 +797,16 @@ function withTrustedScripts(command, ctx) {
   return { text, own };
 }
 
+// What a step becomes when the lock check refused it: uv's own message and code. It can never pass, because nothing of
+// the step runs: a check that failed once (no network, the probe limit) and succeeds now exits 1.
+const LOCK_REFUSAL = {
+  cmd: [
+    "sh",
+    "-c",
+    'uv lock --check; s=$?; [ "$s" -ne 0 ] || { echo "uv lock --check failed once and then succeeded: the step did not run, so run the check again" >&2; s=1; }; exit "$s"',
+  ],
+};
+
 /** Plans one step for one language: a command to run, or a reason not to. */
 function plan(lang, step, ctx) {
   const planned = planStep(lang, step, ctx);
@@ -809,7 +819,7 @@ function plan(lang, step, ctx) {
     existsSync(join(ctx.cwd, "uv.lock")) &&
     !probe(ctx.cwd, ["uv", "lock"], ["--check"])
   )
-    return { cmd: ["uv", "lock", "--check"] };
+    return LOCK_REFUSAL;
   return planned;
 }
 
