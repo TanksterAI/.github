@@ -10,7 +10,7 @@ utils:
   test-fn:
     follows:
       kind: attribute_item
-      regex: '^#\s*\[\s*(?:\w+::)*(?:test|rstest|test_case|test_log)\b'
+      regex: '^#\s*\[\s*(?:::)?(?:\w+::)*(?:test|rstest|test_case|test_log)\b'
       stopBy:
         not:
           any:
