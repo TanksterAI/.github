@@ -17,6 +17,8 @@ on:
         description: >-
           Rust toolchain. Use the MSRV from Cargo.toml rather than `stable` if
           the crate declares one, otherwise CI is not testing what you ship.
+          Cargo older than 1.100 cannot fail a workspace member that inherits
+          no [workspace.lints]; the Clippy step warns when it is.
         type: string
         default: stable
       runs-on:
@@ -137,6 +139,11 @@ jobs:
       - name: Clippy
         run: |
           set -euo pipefail
+          read -r _ version _ <<< "$(cargo --version)"
+          IFS=. read -r major minor _ <<< "${version}"
+          if (( major == 1 && minor < 100 )); then
+            echo "::warning::Cargo ${version} cannot check [lints] inheritance: a workspace member without it passes. Cargo 1.100 or later checks it."
+          fi
           read -r -a args <<< "${CLIPPY_ARGS}"
           cargo clippy "${args[@]}"
         env:

@@ -16,6 +16,7 @@ on:
       - "standards/template/common/quality.json"
       - ".github/actions/node-stable/**"
       - ".github/actions/quality/**"
+      - ".github/workflows/rust-ci.yml"
       - ".github/workflows/standards-check.yml"
   workflow_dispatch:
 

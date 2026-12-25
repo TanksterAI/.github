@@ -697,6 +697,8 @@ function tomlPlan(lang, step, ctx) {
         .replaceAll("{bin}", bin)
         .replaceAll("{script}", script);
   }
+  // As the Clippy step in rust-ci.yml: a member that inherits no workspace lints is a Cargo warning, not a Clippy one.
+  if (lang === "rust" && step === "lint" && ctx.enforce) env.CARGO_BUILD_WARNINGS = "deny";
   if (lang === "rust") {
     if (!probe(cwd, ["cargo"])) return missing("cargo");
     const tool = {
@@ -843,11 +845,13 @@ function plan(lang, step, ctx) {
   }
 
   if (lang === "python") {
-    const need = (t) => {
-      const found = pyTool(cwd, t);
-      // Probed without judging the lock, so that an outdated one fails the step and does not fall back to a tool on PATH.
-      return found && ctx.enforce && found[0] === "uv" ? ["uv", "run", "--locked", t] : found;
-    };
+    // Tools are found and probed without judging the lock, so that an outdated one fails the step itself: it neither
+    // falls back to a tool on PATH nor reads as a tool or plugin that is not installed.
+    const locked = (found) =>
+      found && ctx.enforce && found[0] === "uv"
+        ? ["uv", "run", "--locked", ...found.slice(3)]
+        : found;
+    const need = (t) => locked(pyTool(cwd, t));
     const tgt = scoped && files ? safeNames(files) : ["."];
     if (step === "format" || step === "lint") {
       const ruff = need("ruff");
@@ -868,10 +872,11 @@ function plan(lang, step, ctx) {
       return { cmd: [...mypy, ...(/\[tool\.mypy\][^[]*\nfiles\s*=/.test(toml) ? [] : ["."])] };
     }
     if (step === "test" || step === "coverage") {
-      const py = need("pytest");
-      if (!py) return missing("pytest");
+      const found = pyTool(cwd, "pytest");
+      if (!found) return missing("pytest");
+      const py = locked(found);
       if (step === "test") return { cmd: [...py, "-q"] };
-      const help = probe(cwd, py, ["--help"]);
+      const help = probe(cwd, found, ["--help"]);
       if (!help || !/--cov\b/.test(help.stdout))
         return missing("pytest-cov", "plugin is not installed");
       const f = ctx.cfg.floors.coverage_lines;
@@ -895,7 +900,7 @@ function plan(lang, step, ctx) {
       const uv = existsSync(join(cwd, "uv.lock")) ? [["uv", "run", "--frozen", "python"]] : [];
       const py = wrapper && [...uv, ["python3"], ["python"]].find((c) => probe(cwd, c));
       if (wrapper && py && base)
-        return { cmd: [...py, wrapper, "--base", base, "--run"], skipOnExit3: true };
+        return { cmd: [...locked(py), wrapper, "--base", base, "--run"], skipOnExit3: true };
       return {
         cmd: [...m, "run"],
         note: "unscoped: no mutmut-diff.py wrapper found, so mutmut mutates everything",
@@ -2510,6 +2515,8 @@ function mainRun(argv, cwd, env, cleanups) {
   }
   const refusedEnv = [];
   const env2 = childEnv(env, extra, refusedEnv);
+  // Either one makes `uv run --locked` run an outdated lock and exit 0.
+  if (o.enforce) for (const k of ["UV_NO_SYNC", "UV_NO_PROJECT"]) delete env2[k];
   for (const k of new Set(refusedEnv))
     say(
       `note: CHECK_PASS_ENV names ${k.slice(0, 60)}, which looks like a secret: it is not passed to the commands`,
