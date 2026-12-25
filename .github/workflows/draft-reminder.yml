@@ -88,6 +88,9 @@ permissions:
 jobs:
   remind:
     name: Remind stale drafts
+    # ORG_ADMIN_TOKEN is this environment's secret; its deployment branches
+    # are limited to main, so no other branch's run can read it.
+    environment: org-admin
     runs-on: ${{ vars.CI_RUNNER || 'ubuntu-latest' }}
     timeout-minutes: 30
     permissions:
