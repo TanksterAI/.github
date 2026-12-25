@@ -276,3 +276,43 @@ test('stop hook: strict_missing with no base ref blocks on a clean tree, as it d
   assert.equal(r.code, 2, r.out + r.err);
   assert.match(r.err, /the ratchet could not be verified/);
 });
+
+test('stop hook: strict_missing with a base that shares no history blocks once on a clean tree', () => {
+  const dir = makeRepo({ ...FILES, '.github/quality.json': { version: 1, strict_missing: true } });
+  git(dir, 'checkout', '-q', '--orphan', 'topic');
+  git(dir, 'commit', '-qm', 'unrelated');
+  const r = hook(dir, '--stop-hook', {});
+  assert.equal(r.code, 2, r.out + r.err);
+  assert.match(r.err, /the ratchet could not be verified \(no merge base/);
+  const again = hook(dir, '--stop-hook', { stop_hook_active: true });
+  assert.equal(again.code, 0, again.out + again.err);
+});
+
+test('hooks: a checker that throws exits 2, never 1, and lets a second stop through', () => {
+  for (const [flag, input] of [['--stop-hook', {}], ['--edit-hook', 'edit']] as const) {
+    const dir = makeRepo({ ...FILES, '.github/quality.json': ON });
+    write(dir, 'package.json', 'null');
+    const r = hook(dir, flag, input === 'edit' ? edit(dir, 'a.ts') : input);
+    assert.equal(r.code, 2, r.out + r.err);
+    assert.match(r.err, /the check could not run/);
+  }
+  const dir = makeRepo(FILES);
+  write(dir, 'package.json', 'null');
+  const again = hook(dir, '--stop-hook', { stop_hook_active: true });
+  assert.equal(again.code, 0, again.out + again.err);
+  assert.match(JSON.parse(again.out).systemMessage, /let stop.*the check could not run/);
+});
+
+test('stop hook: outside Git a language with no manifest at the root is named, dependencies aside', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'hook-nogit-'));
+  write(dir, 'package.json', PKG);
+  write(dir, 'apps/api/pyproject.toml', '[project]\nname = "x"\n');
+  write(dir, 'apps/api/x.py', 'a');
+  write(dir, 'node_modules/dep/lib.rs', 'a');
+  const r = hook(dir, '--stop-hook', {});
+  rmSync(dir, { recursive: true });
+  assert.equal(r.code, 0, r.out + r.err);
+  const { systemMessage } = JSON.parse(r.out);
+  assert.match(systemMessage, /python files \(no manifest for them in this directory\)/);
+  assert.doesNotMatch(systemMessage, /rust/);
+});

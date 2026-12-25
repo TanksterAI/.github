@@ -77,7 +77,8 @@ could not run (a missing script or tool) does not block, but is named in the sam
 kind of message, as are an advisory check that failed and a ratchet that could
 not be verified, so a pass is never silent about what it left out. Committed work
 is named too when there is nothing to compare it with: no base ref, or commits on
-a local `main` or `master` that has no remote copy. The size line
+a local `main` or `master` that has no remote copy. A check that
+itself fails to run exits 2 like a failed one, and is let through on the retry. The size line
 is printed too.
 
 ```json

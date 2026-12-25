@@ -28,6 +28,7 @@ import {
   appendFileSync,
   existsSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   realpathSync,
   rmSync,
@@ -407,6 +408,52 @@ const unmanifested = (files, langs) =>
   Object.keys(HOOK_SOURCE).filter(
     (lang) => !langs.includes(lang) && files.some((f) => HOOK_SOURCE[lang].test(f)),
   );
+const NOT_OURS = new Set([
+  "node_modules",
+  "vendor",
+  "target",
+  "dist",
+  "build",
+  "venv",
+  "__pycache__",
+]);
+const WALK_LIMIT = 20000;
+/**
+ * The files below `cwd`, for a hook that nothing told what changed. Dependencies, build output, hidden directories and
+ * links are left out. `complete` is false when a directory could not be read or there were too many entries to go on.
+ */
+function filesBelow(cwd) {
+  const files = [];
+  const dirs = [""];
+  let seen = 0;
+  let complete = true;
+  for (let i = 0; i < dirs.length; i++) {
+    let entries;
+    try {
+      entries = readdirSync(join(cwd, dirs[i]), { withFileTypes: true });
+    } catch {
+      complete = false;
+      continue;
+    }
+    for (const x of entries) {
+      if (++seen > WALK_LIMIT) return { files, complete: false };
+      const at = join(dirs[i], x.name);
+      if (x.isFile()) files.push(at);
+      else if (x.isDirectory() && !x.name.startsWith(".") && !NOT_OURS.has(x.name)) dirs.push(at);
+    }
+  }
+  return { files, complete };
+}
+
+/** What a hook run leaves unchecked because this directory has no manifest for it; `scope` null means everything here. */
+function uncovered(cwd, scope, langs) {
+  if (!langs.length) return ["every file (no supported language manifest in this directory)"];
+  const { files, complete } = scope ? { files: scope, complete: true } : filesBelow(cwd);
+  const found = unmanifested(files, langs).map(
+    (l) => `${l} files (no manifest for them in this directory)`,
+  );
+  return complete ? found : [...found, "files in directories that could not all be looked through"];
+}
 const HINT = {
   npm: "install Node.js (it ships npm)",
   ruff: "pip install ruff, or uv tool install ruff",
@@ -2353,10 +2400,10 @@ function sessionChanges(cwd, baseArg, env) {
 function unseenCommits(cwd, baseArg, env) {
   const base = resolveBase(cwd, baseArg, env);
   if (!base || !mergeBase(cwd, base))
-    return { base, what: "committed work (no base to compare with)" };
+    return { comparable: false, what: "committed work (no base to compare with)" };
   if (git(cwd, "symbolic-ref", "-q", "HEAD").stdout.trim() !== `refs/heads/${base}`) return null;
   return {
-    base,
+    comparable: true,
     what: `commits already on ${base} (it is the branch checked out, with no remote copy to compare with)`,
   };
 }
@@ -2379,8 +2426,8 @@ function hookReport(unchecked, warned, size = "") {
  * The Stop hook: the fast check over what the session changed. Exit 2 keeps the agent working; it does so once: when
  * Claude Code says it is already continuing because of a stop hook, this reports and lets it stop.
  */
-function stopHook(o, cwd, env, cleanups) {
-  const again = hookInput().stop_hook_active === true;
+function stopHook(o, input, cwd, env, cleanups) {
+  const again = input.stop_hook_active === true;
   // Outside a repository nothing says what changed, so the whole directory is checked.
   const changes = isRepo(cwd) ? sessionChanges(cwd, o.base, env) : null;
   const size = sizeAlarm(cwd, o.base, env);
@@ -2388,7 +2435,8 @@ function stopHook(o, cwd, env, cleanups) {
   const warned = [];
   const unseen = changes && unseenCommits(cwd, o.base, env);
   // With no base the ratchet cannot be verified, which strict_missing fails on a clean tree as on a changed one.
-  const strictAndBaseless = unseen && !unseen.base && loadConfig(cwd).raw?.strict_missing === true;
+  const strictAndBaseless =
+    unseen && !unseen.comparable && loadConfig(cwd).raw?.strict_missing === true;
   const code =
     changes && !changes.files.length && !changes.deleted.length && !strictAndBaseless
       ? 0
@@ -2418,8 +2466,8 @@ function stopHook(o, cwd, env, cleanups) {
  * The hook after an edit: lint and type-check for the language of the edited file. It runs only where quality.json sets
  * "edit_hook": true, which is for a repository that already passes: elsewhere every edit would report old debt.
  */
-function editHook(o, cwd, env, cleanups) {
-  const path = hookInput().tool_input?.file_path;
+function editHook(o, input, cwd, env, cleanups) {
+  const path = input.tool_input?.file_path;
   const cfg = loadConfig(cwd);
   if (typeof path !== "string") return 0;
   // On in the working tree or where the branch left the base: an edit to quality.json must not switch this off without a word.
@@ -2466,6 +2514,27 @@ function editHookAtBase(cwd, baseArg, env) {
     return JSON.parse(text).edit_hook === true;
   } catch {
     return false;
+  }
+}
+
+/**
+ * Runs a hook to its exit contract: 0 or 2, never another code. A checker that threw has checked nothing, so it blocks,
+ * except on the retry of a stop, which is let through and told why.
+ */
+function runHook(hook, o, cwd, env, cleanups) {
+  const input = hookInput();
+  try {
+    return hook(o, input, cwd, env, cleanups);
+  } catch (e) {
+    const why = `the check could not run (${String(e?.message || e)
+      .split("\n")[0]
+      .slice(0, 120)})`;
+    if (input.stop_hook_active !== true) {
+      console.error(`${why}. Fix this before you finish.`);
+      return 2;
+    }
+    console.log(JSON.stringify({ systemMessage: `The agent was let stop, but ${why}.` }));
+    return 0;
   }
 }
 
@@ -2557,8 +2626,8 @@ export function main(argv, cwd = process.cwd(), env = process.env) {
       console.error(`check: ${bad.join("; ")}\n\n${HELP}`);
       return 2;
     }
-    if (o.stopHook) return stopHook(o, cwd, env, cleanups);
-    if (o.editHook) return editHook(o, cwd, env, cleanups);
+    if (o.stopHook) return runHook(stopHook, o, cwd, env, cleanups);
+    if (o.editHook) return runHook(editHook, o, cwd, env, cleanups);
     return mainRun(o, cwd, env, cleanups);
   } finally {
     for (const d of cleanups) {
@@ -2859,11 +2928,7 @@ function mainRun(o, cwd, env, cleanups) {
 
   o.hook?.unchecked.push(
     ...rows.filter((r) => r.status === "missing").map((r) => `${r.language} ${r.step}`),
-    ...(langs.length
-      ? unmanifested(o.hook?.scope ?? [], langs).map(
-          (l) => `${l} files (no manifest for them in this directory)`,
-        )
-      : ["every file (no supported language manifest in this directory)"]),
+    ...uncovered(cwd, o.hook.scope, langs),
   );
 
   o.hook?.warned.push(
