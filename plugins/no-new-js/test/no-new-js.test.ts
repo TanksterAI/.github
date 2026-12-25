@@ -1346,3 +1346,17 @@ test("arithmetic after a keyword writes nothing", () => {
 test("`git push` accepts its flags shortened", () => {
   refused(["git push --al", "git push --mirr origin", "git push --br origin"], sideRepo());
 });
+
+describe("BSD sed takes the backup suffix as its own argument", () => {
+  test("an empty one is not the script", () => {
+    refused(["sed -i '' 's/a/b/w new.js' old.mjs", "sed -E -i '' -e 's/a/b/w new.js' old.mjs", "sed -I '' 's/a/b/w new.js' old.mjs", "sed -i '' 'w new.js' old.mjs"], repo());
+    passes(["sed -i '' 's/a/b/' old.mjs", "sed -i.bak 's/a/b/' old.mjs"], repo());
+  });
+  test("`-I` edits files too, so it cannot share a call with a commit", () => {
+    for (const c of ["sed -I .js s/a/b/ old.mjs && git push", "sed -I '' s/a/b/ old.mjs && git commit -am x"]) {
+      const r = bashIn(c, repo());
+      assert.equal(r.status, 2, c);
+      assert.match(r.err, /call of its own/, c);
+    }
+  });
+});

@@ -372,7 +372,7 @@ export function actions(command: string, cwd: string, ask: Ask): Actions {
       (!local &&
       (harmless.has(program) ||
         program === "eval" ||
-        (program === "sed" && !flags.some((f) => /^(--in-place|-[a-zA-Z]*i)/.test(f))) ||
+        (program === "sed" && !flags.some((f) => /^(--in-place|-[a-zA-Z]*[iI])/.test(f))) ||
         (program === "find" && !flags.some((f) => /^-(exec|execdir|ok|okdir)$/.test(f))) ||
         (program === "gh" && !flags.some((f) => f === "checkout" || f === "clone" || f === "download")) ||
         // A shell given its commands as text is judged by those commands.

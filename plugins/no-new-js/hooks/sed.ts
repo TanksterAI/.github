@@ -13,6 +13,7 @@ export function sedOutputs(args: string[]): Outputs {
     if (expression) scripts.push(expression[1] || expression[2] || (args[++at] ?? ""));
     else if (/^(-[nErsuz]*f|--fi)/.test(a)) unread = true; // A script in a file.
     else if (/^(-[nErsuz]*l|--line-length)$/.test(a)) at++;
+    else if (/^-[nErsuz]*[iI]$/.test(a) && args[at + 1] === "") at++; // BSD's empty backup suffix.
     else if (!a.startsWith("-")) operands.push(a);
   }
   if (scripts.length === 0 && !unread) scripts.push(operands[0] ?? "");
