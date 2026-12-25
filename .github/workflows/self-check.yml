@@ -159,6 +159,12 @@ jobs:
         if: ${{ !cancelled() }}
         run: python3 -m unittest discover -s tests/node-current -v
 
+      # claude-address-feedback's hook, on a real repository: the files the
+      # action replaces must not reach Claude's commits.
+      - name: Test the replaced-files hook
+        if: ${{ !cancelled() }}
+        run: python3 -m unittest discover -s tests/feedback-replaced -v
+
       # A tag and a branch can share a name (v1 here does): the steps that take
       # a ref from a person resolve it by its full name or refuse it.
       - name: Test the ref lookups

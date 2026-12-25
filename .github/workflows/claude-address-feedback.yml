@@ -239,18 +239,43 @@ jobs:
           fi
           echo "trusted=true" >> "${GITHUB_OUTPUT}"
 
+      # On some pull requests the action puts the base branch's copies of files
+      # such as package.json in the working tree, uncommitted, and `git add -A`
+      # would commit them. This runs before Claude's first tool call and hides
+      # what differs by then from git.
+      - name: Write the replaced-files hook
+        if: steps.pr.outputs.same-repo == 'true' && steps.trust.outputs.trusted == 'true'
+        run: |
+          cat > "${RUNNER_TEMP}/keep-replaced.sh" <<'EOF'
+          set -euo pipefail
+          exec 9> "${RUNNER_TEMP}/keep-replaced.lock"
+          flock 9
+          [ ! -e "${RUNNER_TEMP}/keep-replaced.done" ] || exit 0
+          cd "${CLAUDE_PROJECT_DIR}"
+          git diff --name-only --no-renames -z | git update-index --skip-worktree -z --stdin
+          exclude=$(git rev-parse --git-path info/exclude)
+          echo >> "${exclude}"
+          git ls-files --others --exclude-standard -z | while IFS= read -r -d '' path; do
+            printf '/%s\n' "${path}" | sed 's/[][*?\]/\\&/g' >> "${exclude}"
+          done
+          touch "${RUNNER_TEMP}/keep-replaced.done"
+          EOF
+
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         if: steps.pr.outputs.same-repo == 'true' && steps.trust.outputs.trusted == 'true'
         with:
           ref: ${{ steps.pr.outputs.ref }}
           fetch-depth: 0
 
-      - uses: anthropics/claude-code-action@2dca132ff0e0c4094ce6048b422c6915a071210b # v1.0.247
+      - uses: anthropics/claude-code-action@bbf0250c9672175517039bce8e01e0ec1dfc7b23 # v1.0.298
         if: steps.pr.outputs.same-repo == 'true' && steps.trust.outputs.trusted == 'true'
         with:
           anthropic_api_key: ${{ secrets.anthropic-api-key }}
           claude_code_oauth_token: ${{ secrets.claude-code-oauth-token }}
           allowed_bots: ${{ inputs.allowed-bots }}
+          settings: >-
+            {"hooks":{"PreToolUse":[{"matcher":"*","hooks":[{"type":"command",
+            "command":"bash \"$RUNNER_TEMP/keep-replaced.sh\" || exit 2"}]}]}}
           prompt: |
             Read every unresolved review thread and unaddressed review comment
             on this pull request, from CodeRabbit and from your own prior
