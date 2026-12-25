@@ -2,15 +2,18 @@
 // lists what matters here: files it writes, and commits or pushes it makes.
 import { existsSync, globSync, statSync } from "node:fs";
 import { basename, join, resolve } from "node:path";
+import { sedOutputs } from "./sed.ts";
 import { read, type Command, type Item, type Word } from "./shell.ts";
 
 /** `name` is the text the command gave; `path` is null when its folder cannot be known. */
 export type Write = { name: string; path: string | null; dynamic: boolean; checkedFirst: boolean };
+/** The refs a push sends. null stands for any the hook cannot name. */
+export type Sent = (string | null)[];
 /**
  * A commit or push. `dir` is null when the folder or repository cannot be known.
  * `after` is the first step before it, in the same command, that could create files.
  */
-export type Publish = { named: string; dir: string | null; env: Record<string, string>; after: string | null };
+export type Publish = { named: string; dir: string | null; env: Record<string, string>; after: string | null; sent: Sent };
 /** A folder the command itself makes. `source` and `ref` say what a new worktree checks out. */
 export type Made = { path: string; kind: "folder" | "init" | "clone" | "worktree"; url?: string; source?: string; ref?: string };
 export type Actions = { writes: Write[]; publishes: Publish[]; patches: string[]; dirs: string[]; made: Made[] };
@@ -21,6 +24,9 @@ export type Ask = {
 };
 
 type Value = { text: string; dynamic: boolean; glob: boolean };
+type Writer = (value: Value, from?: string | null) => void;
+/** `fed` is set under `xargs`, which adds arguments the hook cannot see; `token` is what it replaces. */
+type Call = { write: Writer; fed: boolean; token?: string | undefined };
 /**
  * `also` holds the other folders the shell may be in, after a `cd` that may not
  * have happened. `block` counts the `if`, loop, `case` and `{` blocks open.
@@ -37,8 +43,8 @@ type State = {
 const shells = new Set(["sh", "bash", "zsh", "dash", "ksh"]);
 /** Commands that run the command after them. Each lists its flags that take a value. */
 const wrappers: Record<string, string[]> = {
-  sudo: ["-u", "-g", "-C", "-h", "-p"],
-  env: ["-u", "-C", "--unset", "--chdir"],
+  sudo: ["-u", "-g", "-C", "-h", "-p", "-D"],
+  env: ["-u", "-C", "-a", "--unset", "--chdir", "--argv0"],
   command: [],
   builtin: [],
   exec: ["-a"],
@@ -72,6 +78,42 @@ const harmlessGit = new Set(
   ).split(" "),
 );
 const assignment = /^([A-Za-z_]\w*)\+?=/;
+/** The flags that run the wrapped command in another folder, with any folder stuck to them. */
+const chdirs: Record<string, RegExp> = {
+  env: /^(?:-[iv0]*C(.*)|--c(?:h(?:d(?:ir?)?)?)?(?:=(.*))?)$/s,
+  sudo: /^(?:-[AbEHiknPSs]*D(.*)|--chdir(?:=(.*))?)$/s,
+};
+/** What stays harmless under `xargs`, whatever arguments it is handed. Git is judged by its subcommand. */
+const readers = new Set(
+  "git rm rmdir mkdir chmod ls cat head tail wc grep rg egrep echo printf stat du basename dirname realpath readlink cut tr diff cmp jq test true".split(" "),
+);
+const fedGit = new Set(["add", "rm", "commit", "push", "blame", "grep"]);
+/** Git commands that take `--output`, or any abbreviation of it. */
+const writingGit = new Set(["diff", "log", "show", "diff-tree", "diff-index", "diff-files", "whatchanged", "range-diff", "stash"]);
+const output = /^--ou(?:t(?:p(?:ut?)?)?)?(?:=(.*))?$/s;
+
+/** The refs `git push` would send, from its arguments. */
+function refsSent(args: Value[], fed: boolean): Sent {
+  const sent: Sent = [];
+  const operands: Value[] = [];
+  for (let at = 0; at < args.length; at++) {
+    const text = args[at]!.text;
+    if (/^(--delete|-[qvfnu46]*d[qvfnu46d]*)$/.test(text) && !fed) return [];
+    if (/^--(al|b|m|ta)/.test(text)) sent.push(null); // Git takes them shortened.
+    else if (/^(-o|--push-option|--receive-pack|--exec|--repo)$/.test(text)) at++;
+    else if (!text.startsWith("-")) operands.push(args[at]!);
+  }
+  if (fed || args.some((a) => a.dynamic)) sent.push(null);
+  // The first operand is the remote; the rest are what goes to it.
+  for (const spec of operands.slice(1)) {
+    const text = spec.text.replace(/^\+/, "");
+    const source = text.split(":")[0]!;
+    if (text === "tag") continue;
+    if (spec.glob || text === ":" || source.includes("*")) sent.push(null);
+    else if (source && !spec.dynamic) sent.push(source);
+  }
+  return operands.length > 1 || sent.length > 0 ? sent : ["HEAD"];
+}
 
 const plain = (word: Word) => word.map((p) => ("text" in p ? p.text : "$")).join("");
 
@@ -220,7 +262,7 @@ export function actions(command: string, cwd: string, ask: Ask): Actions {
     piped: string[],
     inPipe: boolean,
   ): string | undefined {
-    const write = (value: Value, from?: string | null) => {
+    const write: Writer = (value, from) => {
       for (const base of from === undefined ? folders(state) : [from]) {
         // A pattern that matches names files already there; one that matches nothing is taken as written.
         if (value.glob && !value.dynamic && base !== null && globSync(value.text, { cwd: base }).length > 0) continue;
@@ -267,24 +309,45 @@ export function actions(command: string, cwd: string, ask: Ask): Actions {
     let name = args[0]!;
     args = args.slice(1);
     let program = basename(name.text);
+    let fed = false;
+    let token: string | undefined;
     while (!name.dynamic && Object.hasOwn(wrappers, program)) {
       const takesValue = wrappers[program]!;
       let at = 0;
+      fed ||= program === "xargs";
       while (at < args.length && (args[at]!.text.startsWith("-") || assignment.test(args[at]!.text))) {
         const flag = args[at]!.text;
+        if (program === "env" && /^(-[iv0]*S|--s)/.test(flag)) {
+          throw new Error("`env -S` splits a string into a command, which the hook does not read.");
+        }
+        if (program === "xargs") {
+          const replace = /^(?:-I|-i|--replace=?)(.*)$/s.exec(flag);
+          if (replace) token = replace[1] || (flag === "-I" ? args[at + 1]?.text : "{}");
+        }
+        const chdir = chdirs[program]?.exec(flag);
+        if (chdir) {
+          const stuck = chdir[1] || chdir[2];
+          state = moved(state, stuck ? { ...args[at]!, text: stuck } : args[at + 1]);
+          at += stuck ? 1 : 2;
+          continue;
+        }
         const set = assignment.exec(flag);
         if (set) assigned.set(set[1]!, { ...args[at]!, text: flag.slice(set[0].length) });
         at += takesValue.includes(flag) ? 2 : 1;
       }
       if (program === "timeout") at++;
       if (program === "flock") {
-        at++; // The lock file.
+        const lock = args[at++];
+        if (lock) write(lock); // Made if it is not there.
         if (/^(-c|--command)$/.test(args[at]?.text ?? "")) {
           walk(read(args[at + 1]?.text ?? ""), copy(state), depth + 1);
           return undefined;
         }
       }
-      if (!args[at]) return undefined;
+      if (!args[at]) {
+        if (fed && program !== "xargs") creates(`xargs ${program}`);
+        return undefined;
+      }
       name = args[at]!;
       args = args.slice(at + 1);
       program = basename(name.text);
@@ -316,11 +379,17 @@ export function actions(command: string, cwd: string, ask: Ask): Actions {
         (shells.has(program) &&
           (flags.some((f) => /^-[a-z]*c[a-z]*$/.test(f)) || (input.length > 0 && flags.every((f) => f.startsWith("-")))))));
     if (!known && !(name.dynamic && args.some((a) => a.text === "commit" || a.text === "push"))) creates(name.text);
+    if (fed && !readers.has(program)) creates(`xargs ${name.text}`);
 
-    if (name.dynamic) {
+    if (token && name.text.includes(token)) {
+      // The program itself comes from the input.
+      for (const dir of folders(state)) publish(dir, env, "xargs …", [null]);
+    } else if (name.dynamic) {
       // `"$GIT" commit`: the program is unknown, so treat it as Git.
-      if (args.some((a) => a.text === "commit" || a.text === "push")) {
-        for (const dir of folders(state)) publish(dir, env, `${name.text} …`);
+      const push = args.findIndex((a) => a.text === "push");
+      if (push >= 0 || args.some((a) => a.text === "commit")) {
+        const sent = push < 0 ? [] : refsSent(args.slice(push + 1), fed);
+        for (const dir of folders(state)) publish(dir, env, `${name.text} …`, sent);
       }
     } else if (program === "cd" || program === "pushd") {
       const target = args.find((a) => !/^-[LPe@]+$|^--$/.test(a.text));
@@ -356,11 +425,31 @@ export function actions(command: string, cwd: string, ask: Ask): Actions {
       }
     } else if (program === "sort") {
       for (let at = 0; at < args.length; at++) {
-        const out = /^(?:--output(?:=(.*))?|-[a-zA-Z]*?o(.*))$/s.exec(flags[at]!);
+        const out = /^(?:--o(?:u(?:t(?:p(?:ut?)?)?)?)?(?:=(.*))?|-[a-zA-Z]*?o(.*))$/s.exec(flags[at]!);
         if (!out) continue;
         const attached = out[1] ?? out[2];
         const target = attached ? { ...args[at]!, text: attached } : args[++at];
         if (target) write(target);
+      }
+    } else if (program === "uniq") {
+      const files: Value[] = [];
+      for (let at = 0; at < args.length; at++) {
+        if (/^(-[cdDiuz]*[fsw]|--(skip-fields|skip-chars|check-chars))$/.test(flags[at]!)) at++;
+        else if (flags[at] === "-" || !flags[at]!.startsWith("-")) files.push(args[at]!);
+      }
+      if (files[1] && files[1].text !== "-") write(files[1]);
+    } else if (program === "find") {
+      for (let at = 0; at < args.length; at++) {
+        if (!/^-(fprint0?|fprintf|fls)$/.test(flags[at]!)) continue;
+        const target = args[++at];
+        if (target && !target.text.startsWith("/dev/")) write(target);
+      }
+    } else if (program === "sed") {
+      const { files, unread } = sedOutputs(flags);
+      if (unread) creates("sed");
+      const unknown = args.some((a) => a.dynamic);
+      for (const file of files) {
+        if (!file.startsWith("/dev/")) write({ text: file, dynamic: unknown && file.includes("$"), glob: false });
       }
     } else if (program === "install") {
       install(args, state, write);
@@ -383,17 +472,25 @@ export function actions(command: string, cwd: string, ask: Ask): Actions {
       found.patches.push(...input, ...flags);
     } else if (program === "gh") {
       if (flags[0] === "pr" && flags[1] === "create") {
-        for (const dir of folders(state)) publish(dir, env, "gh pr create");
+        for (const dir of folders(state)) publish(dir, env, "gh pr create", ["HEAD"]);
       }
     } else if (program === "git") {
-      git(args, state, env, new Map(), depth);
+      git(args, state, env, new Map(), depth, { write, fed, token });
     }
     return undefined;
   }
 
-  function publish(dir: string | null, env: Record<string, string>, named: string): void {
+  function publish(dir: string | null, env: Record<string, string>, named: string, sent: Sent): void {
     const unknown = Object.values(env).includes("");
-    found.publishes.push({ named, dir: unknown ? null : dir, env, after: unsafe });
+    found.publishes.push({ named, dir: unknown ? null : dir, env, after: unsafe, sent });
+  }
+
+  /** The state of a command run in another folder, which the shell itself does not move to. */
+  function moved(state: State, to: Value | undefined): State {
+    const from = (base: string | null) => folder({ ...state, cwd: base }, to);
+    const next = { ...copy(state), cwd: from(state.cwd), also: new Set([...state.also].map(from)) };
+    for (const dir of folders(next)) if (dir && existsSync(dir)) found.dirs.push(dir);
+    return next;
   }
 
   /** `install` copies, so its destination is a file it may create. */
@@ -425,8 +522,9 @@ export function actions(command: string, cwd: string, ask: Ask): Actions {
     env: Record<string, string>,
     aliases: Map<string, string>,
     depth: number,
+    call: Call,
   ): void {
-    for (const base of folders(state)) gitIn(base, args, state, env, aliases, depth);
+    for (const base of folders(state)) gitIn(base, args, state, env, aliases, depth, call);
   }
 
   function gitIn(
@@ -436,7 +534,9 @@ export function actions(command: string, cwd: string, ask: Ask): Actions {
     env: Record<string, string>,
     aliases: Map<string, string>,
     depth: number,
+    call: Call,
   ): void {
+    const { write, fed, token } = call;
     let dir = start;
     let named = "the folder";
     env = { ...env };
@@ -463,11 +563,26 @@ export function actions(command: string, cwd: string, ask: Ask): Actions {
       }
     }
     const sub = args[at];
+    // Under `xargs` a subcommand that is missing, or replaced, comes from the input.
+    if (fed && (!sub || (token !== undefined && sub.text.includes(token)))) return publish(dir, env, "xargs git", [null]);
     if (!sub) return;
-    if (sub.dynamic) return publish(dir, env, `git ${sub.text}`);
+    if (sub.dynamic) return publish(dir, env, `git ${sub.text}`, [null]);
     const rest = args.slice(at + 1);
-    const pushes = sub.text === "commit" || sub.text === "push" || (sub.text === "subtree" && rest.some((a) => a.text === "push"));
-    if (pushes) return publish(dir, env, named === "the folder" ? `git ${sub.text}` : named);
+    if (fed && !fedGit.has(sub.text)) creates(`xargs git ${sub.text}`);
+    for (let k = 0; k < rest.length && rest[k]!.text !== "--"; k++) {
+      const flag = rest[k]!.text;
+      const out = writingGit.has(sub.text) ? output.exec(flag) : null;
+      const file = sub.text === "config" ? /^(?:-f|--file(?:=(.*))?)$/s.exec(flag) : null;
+      const match = out ?? file;
+      if (!match) continue;
+      const target = match[1] ? { ...rest[k]!, text: match[1] } : rest[++k];
+      if (target) write(target, dir);
+    }
+    const subtree = sub.text === "subtree" && rest.some((a) => a.text === "push");
+    if (sub.text === "commit" || sub.text === "push" || subtree) {
+      const sent = subtree ? ["HEAD"] : sub.text === "push" ? refsSent(rest, fed) : [];
+      return publish(dir, env, named === "the folder" ? `git ${sub.text}` : named, sent);
+    }
     if (gitMakes(sub.text, rest, { ...state, cwd: dir })) return;
     if (!/^[\w.-]+$/.test(sub.text) || depth > 5) return creates(`git ${sub.text}`);
     const known = aliases.get(sub.text) ?? (dir && existsSync(dir) ? ask.alias(dir, env, sub.text) : null);
@@ -476,7 +591,7 @@ export function actions(command: string, cwd: string, ask: Ask): Actions {
     if (known.startsWith("!")) walk(read(`${known.slice(1)} ${rest.map((a) => a.text).join(" ")}`), next, depth + 1);
     else {
       const words = read(known).flatMap((c) => (typeof c === "string" ? [] : c.words.flatMap((w) => expand(w, next))));
-      git([...words, ...rest], next, env, aliases, depth + 1);
+      git([...words, ...rest], next, env, aliases, depth + 1, call);
     }
   }
 
@@ -532,7 +647,7 @@ export function actions(command: string, cwd: string, ask: Ask): Actions {
   }
 
   /** The files `curl` and `wget` save. */
-  function download(program: string, args: Value[], write: (v: Value, from?: string | null) => void, state: State): void {
+  function download(program: string, args: Value[], write: Writer, state: State): void {
     let into = state.cwd;
     let byName = program === "wget";
     const saved: Value[] = [];

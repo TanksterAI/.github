@@ -5,7 +5,7 @@
 import { spawnSync } from "node:child_process";
 import { existsSync, globSync, readFileSync } from "node:fs";
 import { dirname, join, relative, resolve } from "node:path";
-import { actions, type Ask, type Made, type Publish } from "./actions.ts";
+import { actions, type Ask, type Made, type Publish, type Sent } from "./actions.ts";
 import { excepted, unloaded } from "./exceptions.ts";
 
 type Rule = { extensions: string[]; owners: string[]; message: string };
@@ -31,7 +31,8 @@ const at = (dir: string, env: Record<string, string> = {}): Repo => ({ dir, env 
 function git({ dir, env }: Repo, ...args: string[]): string {
   const r = spawnSync("git", ["-C", dir, ...args], {
     encoding: "utf8",
-    env: { ...process.env, ...env },
+    // The C locale, so that what Git says can be recognised.
+    env: { ...process.env, ...env, LC_ALL: "C" },
     maxBuffer: 1 << 28,
   });
   if (r.status !== 0) throw new Error(`git ${args[0]} failed in ${dir}: ${r.error?.message ?? r.stderr.trim()}`);
@@ -72,15 +73,15 @@ function ours(repo: Repo): boolean {
 
 /**
  * The commits whose files are already there, so are not being added:
- * - the remote's main, and where this branch left it;
+ * - the remote's main, and where the branch checked (`of`) left it;
  * - a merge in progress, if what it brings in was fetched from a remote;
  * - with no remote at all, HEAD;
  * - in a shallow clone with no common commit, the commits the clone starts at.
  * A repository with a remote but nothing above has no such commit: all is new.
  */
-function bases(repo: Repo): string[] {
+function bases(repo: Repo, of = "HEAD"): string[] {
   const commit = (ref: string) => ask(repo, "rev-parse", "-q", "--verify", `${ref}^{commit}`);
-  const head = commit("HEAD");
+  const head = commit(of);
   const remotes = git(repo, "remote").split("\n").filter(Boolean);
   const found: string[] = [];
   let joined = false;
@@ -94,7 +95,8 @@ function bases(repo: Repo): string[] {
       joined = true;
     }
   }
-  if (remotes.length === 0 && head) found.push(head);
+  const current = commit("HEAD");
+  if (remotes.length === 0 && current) found.push(current);
   const merging = commit("MERGE_HEAD");
   if (merging) {
     const fetched = () => {
@@ -144,7 +146,7 @@ function addedIn(dir: string, env: Record<string, string> = {}, commit?: string)
     ? javaScript("ls-tree", "-r", "-z", "--name-only", commit)
     : javaScript("ls-files", "-z", "--cached", "--others", "--exclude-standard");
   if (here.length === 0) return [];
-  const there = new Set(bases(repo).flatMap((base) => javaScript("ls-tree", "-r", "-z", "--name-only", base)));
+  const there = new Set(bases(repo, commit).flatMap((base) => javaScript("ls-tree", "-r", "-z", "--name-only", base)));
   const added = [...new Set(here.filter((p) => !there.has(p)))];
   if (added.length === 0) return added;
   const declared = excepted(declaredIn(repo));
@@ -156,6 +158,33 @@ function addedIn(dir: string, env: Record<string, string> = {}, commit?: string)
     }
   }
   return added.filter((p) => !declared.has(p));
+}
+
+/**
+ * JavaScript files that the commits a push sends would add. A commit the remote
+ * already holds adds nothing. A ref the hook cannot name, or one the command has
+ * yet to make, could be any local one, so all of them are checked.
+ */
+function addedInPush(dir: string, env: Record<string, string>, sent: Sent): string[] {
+  const repo = top(at(dir, env));
+  if (sent.length === 0 || !repo || !ours(repo)) return [];
+  const commit = (ref: string) => ask(repo, "rev-parse", "-q", "--verify", `${ref}^{commit}`);
+  const every = () => [
+    "HEAD",
+    ...git(repo, "for-each-ref", "--format=%(refname)", "refs/heads", "refs/tags").split("\n").filter(Boolean),
+  ];
+  // Configured to send more than the branch checked out.
+  const more =
+    sent.includes("HEAD") &&
+    (ask(repo, "config", "push.default") === "matching" ||
+      ask(repo, "config", "--get-regexp", "^remote\\..*\\.(push|mirror)$") !== null);
+  const names = (more ? [...sent, null] : sent).flatMap((ref) =>
+    ref === null || (ref !== "HEAD" && commit(ref) === null) ? every() : [ref],
+  );
+  const commits = [...new Set(names.flatMap((ref) => commit(ref) ?? []))];
+  return commits
+    .filter((c) => git(repo, "for-each-ref", "--contains", c, "refs/remotes") === "")
+    .flatMap((c) => addedIn(repo.dir, env, c));
 }
 
 const answers: Ask = {
@@ -177,7 +206,7 @@ function existing(dir: string): string {
 }
 
 /** What a commit or push would add, in a folder that is there or that the command makes. */
-function published({ named, dir, env, after }: Publish, made: Made[]): string[] {
+function published({ named, dir, env, after, sent }: Publish, made: Made[]): string[] {
   const unnamed = `Cannot check ${named}: name a folder that exists, in full, then commit or push.`;
   if (dir === null) throw new Error(unnamed);
   const covering = made.filter((m) => within(dir, m.path)).sort((a, b) => b.path.length - a.path.length);
@@ -198,8 +227,11 @@ function published({ named, dir, env, after }: Publish, made: Made[]): string[] 
     if (/^(?:https?|ssh|git):\/\/|^[\w.-]+@[\w.-]+:/.test(own.url!)) return [];
     throw new Error(unnamed);
   }
-  if (own?.kind === "worktree") return addedIn(own.source!, env, commitIn(own.source!, own.ref!));
-  if (repo) return addedIn(repo.dir, env);
+  if (own?.kind === "worktree") {
+    const others = sent.filter((ref) => ref !== "HEAD"); // HEAD is the new worktree's own.
+    return [...addedIn(own.source!, env, commitIn(own.source!, own.ref!)), ...addedInPush(own.source!, env, others)];
+  }
+  if (repo) return [...addedIn(repo.dir, env), ...addedInPush(repo.dir, env, sent)];
   // `git init` over a folder that is not yet a repository takes in what lies there.
   if (own?.kind === "init" && there) {
     return globSync(`**/*.{${rule.extensions.join(",")}}`, { cwd: dir, exclude: ["**/node_modules/**", "**/.git/**"] });

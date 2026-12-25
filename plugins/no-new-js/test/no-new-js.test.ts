@@ -252,9 +252,9 @@ describe("a check that cannot run refuses, where the agent sees it", () => {
     writeFileSync(join(root, file), "not ( valid\n");
     return root;
   }
-  const noNode = { PATH: "/nonexistent" };
+  const noTools = { PATH: "/nonexistent" };
 
-  test("the script, its rule or Node is broken: exit 2 with the reason", () => {
+  test("the script or its rule is broken, or no tool is on PATH: exit 2 with the reason", () => {
     const calls = [
       write(join(work, "a.ts")),
       { hook_event_name: "PreToolUse", tool_name: "Bash", tool_input: { command: "ls" }, cwd: work },
@@ -262,7 +262,7 @@ describe("a check that cannot run refuses, where the agent sees it", () => {
       { hook_event_name: "PostToolUseFailure", tool_name: "Bash", tool_input: { command: "ls" }, cwd: work },
     ];
     for (const call of calls) {
-      for (const r of [run(call, broken("hooks/no-new-js.ts")), run(call, broken("rule.json")), run(call, plugin, noNode)]) {
+      for (const r of [run(call, broken("hooks/no-new-js.ts")), run(call, broken("rule.json")), run(call, plugin, noTools)]) {
         assert.equal(r.status, 2, call.hook_event_name);
         assert.notEqual(r.err, "");
       }
@@ -1047,4 +1047,302 @@ describe("fail-closed paths", () => {
       assert.match(r.err, /new\.js/, c);
     }
   });
+});
+
+/** A clean checkout of `feature`, with JavaScript committed only on the local branch `side`. */
+function sideRepo(): string {
+  const dir = repo();
+  git(dir, "checkout", "-q", "-b", "side");
+  add(dir, "n.js");
+  git(dir, "checkout", "-q", "feature");
+  return dir;
+}
+
+describe("`env -C` and `sudo -D` move the wrapped command", () => {
+  test("a commit is checked in the folder named", () => {
+    const dir = dirtyRepo();
+    refused(
+      [
+        `env -C ${dir} git commit -am x`,
+        `env -C${dir} git commit -am x`,
+        `env --chdir=${dir} git push`,
+        `env --chdir ${dir} git commit -am x`,
+        `env -iC ${dir} git commit -am x`,
+        `sudo -D ${dir} git commit -am x`,
+        `env -C ${dir} env -C . git commit -am x`,
+        `env -C "$D" git commit -am x`,
+        `env -S 'git commit -am x'`,
+      ],
+      work,
+    );
+    passes([`env -C ${repo()} git commit -m x`], dir);
+    passes(["git commit -m x"], repo());
+  });
+  test("a write lands in the folder named, and a redirect stays outside it", () => {
+    const dir = repo();
+    mkdirSync(join(dir, "sub"));
+    writeFileSync(join(dir, "a.js"), "");
+    refused(["env --chdir=sub touch a.js", "env -C sub tee a.js </dev/null"], dir);
+    passes(["env -C sub touch a.ts"], dir);
+    refused(["env -C sub echo x > b.js"], dir);
+  });
+  test("the after-run check looks there too", () => {
+    const r = post(`env -C ${dirtyRepo()} python3 gen.py`, work);
+    assert.equal(r.status, 2);
+  });
+});
+
+describe("targets `xargs` reads from standard input", () => {
+  test("a program that writes them cannot share a call with a commit", () => {
+    for (const c of [
+      "echo a.js | xargs touch && git add -A && git commit -m x",
+      "echo a.js | xargs -0 tee && git commit -m x",
+      "echo a.js | xargs -n1 truncate -s 0 && git commit -m x",
+      "echo a.js | xargs sort old.mjs -o && git commit -m x",
+      "echo a.js | xargs install old.mjs && git push",
+      "echo a.js | xargs -I{} sh -c 'touch {}' && git push",
+      "echo a.js | xargs uniq old.mjs && git push",
+    ]) {
+      const r = bashIn(c, repo());
+      assert.equal(r.status, 2, c);
+      assert.match(r.err, /call of its own/, c);
+    }
+  });
+  test("a Git command that arrives on standard input is still checked", () => {
+    refused(["echo push | xargs git", "echo commit | xargs -I{} git {} -m x", "echo side | xargs git push origin"], sideRepo());
+  });
+  test("reading and staging under xargs stays ordinary work", () => {
+    passes(
+      [
+        "git ls-files | xargs grep -l x && git commit -m x",
+        "git diff --name-only | xargs git add && git commit -m x",
+        "find . -name '*.log' | xargs rm -f && git push",
+        "git ls-files | xargs wc -l | tail -1; git commit -m x",
+        "echo a.ts | xargs touch",
+      ],
+      repo(),
+    );
+  });
+});
+
+describe("single quotes take a backslash as itself", () => {
+  test("what follows the closing quote is still read", () => {
+    refused(["echo 'a\\' > x.js #'", "echo 'a\\'; touch x.js #'"], repo());
+    refused(["echo 'a\\'; git commit -m x #'"], dirtyRepo());
+    passes(["echo 'a\\' > x.txt", "printf '%s\\n' x && git commit -m x", "echo $'it\\'s' && git push"], repo());
+  });
+});
+
+describe("$'…' is decoded as the shell decodes it", () => {
+  test("an encoded name is read", () => {
+    refused(
+      [
+        "echo x > $'a.\\x6as'",
+        "echo x > $'a.\\152s'",
+        "echo x > $'a.\\u006as'",
+        "echo x > $'a\\U0000002ejs'",
+        "touch $'a.js\\0.txt'",
+        "touch $'a.js\\x00.txt'",
+      ],
+      repo(),
+    );
+    passes(["touch $'a.ts'", "echo $'a\\tb\\n' > x.txt", "touch $'x.js.\\x74xt'", "IFS=$'\\n'; git commit -m x"], repo());
+  });
+});
+
+describe("substitutions inside expansions, arithmetic and arrays", () => {
+  test("their writes are seen", () => {
+    refused(
+      [
+        ": ${X:=$(echo hi > a.js)}",
+        'echo "${X:-$(touch a.js)}"',
+        "echo \"${X:-'$(touch a.js)'}\"",
+        ": ${X:-`touch a.js`}",
+        ": ${X:-${Y:-$(touch a.js)}}",
+        "cat ${X:-<(touch a.js)}",
+        "echo $(( $(echo x > a.js; echo 1) ))",
+        "echo $(( '$(touch a.js)' + 1 ))",
+        "(( x = $(touch a.js; echo 1) ))",
+        "a=($(touch a.js))",
+        'a+=("$(touch a.js)")',
+        "a=(one\n# ) a comment\n$(touch a.js))",
+        "((echo x > a.js); true)",
+        "echo $((echo x > a.js); true)",
+        "cat <<EOF\n${X:-$(touch a.js)}\nEOF",
+      ],
+      repo(),
+    );
+  });
+  test("and their commits", () => {
+    refused(["a=($(git commit -m x))", ": ${X:-$(git push)}", "echo $(( $(git push) 1 ))", "((git push); true)"], dirtyRepo());
+    refused(["echo ${ git push; }", "echo ${| git push; }"], dirtyRepo());
+  });
+  test("ordinary ones pass", () => {
+    passes(
+      [
+        "echo ${HOME:-/tmp} ${#x} ${x//\\}/} ${x:-'}'} && git commit -m x",
+        "echo $(( 1 + (2 > 1) )) && git push",
+        "(( i++ )); git commit -m x",
+        "a=(x.js 'y z' $(git rev-parse HEAD)) && git push",
+        "a=(git push); echo ${a[0]}",
+      ],
+      repo(),
+    );
+    passes(["a=(git push)"], dirtyRepo());
+  });
+});
+
+describe("a `case` pattern does not end a substitution", () => {
+  test("what follows the pattern is still read", () => {
+    refused(
+      [
+        'echo "$(case x in x) echo hi > a.js;; esac)"',
+        'echo "$(case x in (x) echo hi > a.js;; esac)"',
+        'echo "$(case x in a) ;; b|c) touch a.js;; esac)"',
+        'echo "$( (case x in x) touch a.js;; esac) )"',
+        'echo "$(if true; then case x in\n x)\n (cd .);;\n esac; fi; touch a.js)"',
+        'echo "$(case x in x) case y in y) :;; esac; touch a.js;; esac)"',
+      ],
+      repo(),
+    );
+    refused(['echo "$(case x in x) git push;; esac)"'], dirtyRepo());
+    passes(['echo "$(case x in x) echo case;; esac)" && git commit -m x', 'echo "$(echo case)" && git push'], repo());
+  });
+});
+
+describe("programs that write a file named in an argument", () => {
+  test("a new name is refused", () => {
+    refused(
+      [
+        "uniq old.mjs new.js",
+        "uniq -c -f 1 old.mjs new.js",
+        "find . -fprint new.js",
+        "find . -fprint0 new.js",
+        "find . -fprintf new.js '%p'",
+        "find . -fls new.js",
+        "sed -n 'w new.js' old.mjs",
+        "sed -n '/a;b/{w new.js\n}' old.mjs",
+        "sed 's/a/b/w new.js' old.mjs",
+        "sed -e p -e '1,$W new.js' old.mjs",
+        "sed --expression='$!w new.js' old.mjs",
+        "git diff --output=new.js",
+        "git log --output new.js",
+        "git show --outp=new.js",
+        "git config -f new.js a.b c",
+        "sort --outp=new.js old.mjs",
+        "flock new.js true",
+      ],
+      repo(),
+    );
+    passes(
+      [
+        "uniq old.mjs",
+        "uniq -f 1 old.mjs out.txt",
+        "find . -name '*.js' -print",
+        "sed 's/new.js/w old/g' old.mjs",
+        "sed -n '/w x.js/p' old.mjs",
+        "git diff --output=x.patch",
+      ],
+      repo(),
+    );
+  });
+  test("ordinary sed may share a call with a commit", () => {
+    passes(
+      [
+        "sed -n '1,20p' old.mjs && git commit -m x",
+        "sed -E 's#(a)/b#\\1#g; /^$/d; y/ab/cd/; $a\\ tail' old.mjs && git push",
+        'v=1; sed "s/a/$v/" old.mjs && git push',
+        "sed -n -e '/x/,+2{p;q}' old.mjs && git commit -m x",
+      ],
+      repo(),
+    );
+  });
+  test("a sed script the hook cannot read, or one that runs programs, may not", () => {
+    for (const c of ["sed -f s.sed old.mjs && git push", "sed '1e make' old.mjs && git push", "sed 's/a/b/e' old.mjs && git push"]) {
+      const r = bashIn(c, repo());
+      assert.equal(r.status, 2, c);
+      assert.match(r.err, /call of its own/, c);
+    }
+  });
+});
+
+describe("a push is checked against the commits it sends", () => {
+  test("a branch that is not checked out", () => {
+    const dir = sideRepo();
+    git(dir, "config", "alias.p", "push origin");
+    for (const c of [
+      "git push origin side",
+      "git push -u origin +side:other",
+      "git push origin refs/heads/side",
+      "git push --all",
+      "git push --mirror origin",
+      "git push origin 'refs/heads/*:refs/heads/*'",
+      'git push origin "$B"',
+      'git push -u origin "$(git branch --show-current)"',
+      "git branch new side && git push origin new",
+      "git p side",
+      "git push -o ci.skip origin side",
+    ]) {
+      const r = bashIn(c, dir);
+      assert.equal(r.status, 2, c);
+      assert.match(r.err, /n\.js/, c);
+    }
+    git(dir, "tag", "v1", "side");
+    refused(["git push --tags", "git push origin tag v1", "git push origin v1"], dir);
+    git(dir, "config", "push.default", "matching");
+    refused(["git push"], dir);
+  });
+  test("a committed file that is gone from the working tree", () => {
+    const dir = repo();
+    add(dir, "n.js");
+    git(dir, "rm", "-q", "n.js");
+    refused(["git push", "git push -u origin HEAD"], dir);
+  });
+  test("what is clean, deleted or already on the remote passes", () => {
+    const dir = sideRepo();
+    passes(
+      [
+        "git push",
+        "git push -u origin HEAD",
+        "git push origin feature",
+        "git push origin :side",
+        "git push origin --delete side",
+        "git checkout -b other && git commit --allow-empty -m x",
+      ],
+      dir,
+    );
+    git(dir, "update-ref", "refs/remotes/origin/side", "side");
+    passes(["git push origin side", "git push --all", 'git push origin "$B"'], dir);
+  });
+  test("names that only the command makes, in a clean repository", () => {
+    passes(["git checkout -b new && git push -u origin new", 'B=feature; git push origin "$B"', 'git push origin "$B"'], repo());
+  });
+});
+
+test("outside a repository is recognised whatever language Git speaks", () => {
+  const bin = mkdtempSync(join(work, "lang-"));
+  const real = execFileSync("/bin/sh", ["-c", "command -v git"], { encoding: "utf8" }).trim();
+  const script = `#!/bin/sh\n[ "$LC_ALL" = C ] || { echo "Schwerwiegend: Kein Git-Repository" >&2; exit 128; }\nexec ${real} "$@"\n`;
+  writeFileSync(join(bin, "git"), script, { mode: 0o755 });
+  const env = { ...process.env, PATH: `${bin}:${process.env["PATH"]}`, LANG: "de_DE.UTF-8" };
+  const r = run({ hook_event_name: "PostToolUse", tool_name: "Bash", tool_input: { command: "ls" }, cwd: work }, plugin, env);
+  assert.equal(r.status, 0, r.err);
+});
+
+test("sed: a delimiter inside brackets belongs to the expression", () => {
+  refused(["sed 's/[/]/x/w new.js' old.mjs", "sed -n '/[]/]/w new.js' old.mjs", "sed 's|[[:space:]|]|x|w new.js' old.mjs"], repo());
+  passes(["sed 's/\\(.*\\)\\/[^/]*$/\\1/' old.mjs && git commit -m x", "sed -E 's/[^]/[:digit:]]+//g' old.mjs && git push"], repo());
+});
+
+test("other spellings of `env`'s flags", () => {
+  refused([`env --ch=${dirtyRepo()} git commit -m x`], work);
+  refused(["env -a name git commit -m x", "env --argv0 name git push", "env --split='git push'"], dirtyRepo());
+});
+
+test("arithmetic after a keyword writes nothing", () => {
+  passes(["if ((x > 1)); then git push; fi", "while ((i < 3)); do ((i++)); done; git commit -m x", "for ((i=0;i<3;i++)); do :; done; git push"], repo());
+});
+
+test("`git push` accepts its flags shortened", () => {
+  refused(["git push --al", "git push --mirr origin", "git push --br origin"], sideRepo());
 });

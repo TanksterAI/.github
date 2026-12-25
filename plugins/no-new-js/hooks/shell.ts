@@ -17,6 +17,30 @@ export type Command = {
 /** `open` and `close` mark a subshell, whose folder and variables do not last. */
 export type Item = Command | "open" | "close";
 
+/** Words a command may follow, so a `case` or `esac` after them is the shell's own. */
+const leading = new Set(["if", "then", "else", "elif", "do", "while", "until", "!", "{", "}", "time", "coproc", "function"]);
+const escapes: Record<string, string> = {
+  a: "\x07", b: "\b", e: "\x1b", E: "\x1b", f: "\f", n: "\n", r: "\r", t: "\t", v: "\v",
+  "\\": "\\", "'": "'", '"': '"', "?": "?",
+};
+
+/** The body of `$'…'` as the shell decodes it. A NUL ends it. */
+function ansi(body: string): string {
+  const token = /\\(?:x([0-9a-fA-F]{1,2})|u([0-9a-fA-F]{1,4})|U([0-9a-fA-F]{1,8})|([0-7]{1,3})|c([\s\S])|([\s\S]))|([\s\S])/g;
+  let out = "";
+  for (const [, x, u, big, octal, control, other, plain] of body.matchAll(token)) {
+    const hex = x ?? u ?? big;
+    let char = plain ?? "";
+    if (hex !== undefined) char = String.fromCodePoint(Math.min(parseInt(hex, 16), 0x10ffff));
+    else if (octal !== undefined) char = String.fromCharCode(parseInt(octal, 8) & 0xff);
+    else if (control !== undefined) char = String.fromCharCode(control === "?" ? 0x7f : control.charCodeAt(0) & 0x1f);
+    else if (other !== undefined) char = Object.hasOwn(escapes, other) ? escapes[other]! : `\\${other}`;
+    if (char === "\0") break;
+    out += char;
+  }
+  return out;
+}
+
 /** Reads `source` into commands. Throws on a quote or bracket left open. */
 export function read(text: string): Item[] {
   let source = text;
@@ -27,11 +51,14 @@ export function read(text: string): Item[] {
     throw new Error(`The command leaves ${what} open.`);
   }
 
-  /** The text up to the unescaped `end`, leaving `i` after it. */
-  function until(end: string, what: string): string {
+  /**
+   * The text up to `end`, leaving `i` after it. Inside `'…'` a backslash is
+   * itself; elsewhere it escapes the next character.
+   */
+  function until(end: string, what: string, escaped = true): string {
     let out = "";
     while (i < source.length) {
-      if (source[i] === "\\") out += source.slice(i, (i += 2));
+      if (escaped && source[i] === "\\") out += source.slice(i, (i += 2));
       else if (source[i] === end) {
         i++;
         return out;
@@ -40,13 +67,56 @@ export function read(text: string): Item[] {
     return fail(what);
   }
 
-  /** Skips a bracketed stretch whose opening bracket is already read. */
-  function skip(open: string, close: string): void {
-    for (let depth = 1; depth > 0; i++) {
-      if (i >= source.length) fail(`a ${open}`);
-      if (source[i] === open) depth++;
-      else if (source[i] === close) depth--;
+  /** Reads the commands of a `$(…)` or `<(…)` whose bracket is already read. */
+  function substitution(): void {
+    items.push("open");
+    list(")");
+    items.push("close");
+  }
+
+  /**
+   * A bracketed stretch that is not itself commands (`${…}`, arithmetic, an
+   * array), its opening bracket already read. The shell still runs the
+   * substitutions inside it, so they are read. When `quoted`, `'` and `<(` mean
+   * nothing.
+   */
+  function nested(open: string, close: string, { quoted = false, comments = false } = {}): void {
+    for (let depth = 1; depth > 0; ) {
+      const c = source[i] ?? fail(`a ${open}`);
+      i++;
+      if (c === "\\") i++;
+      else if (c === "'" && !quoted) until("'", "a quote", false);
+      else if (c === '"') double([]);
+      else if (c === "`") backticks([]);
+      else if (c === "$") dollar([], quoted);
+      else if (!quoted && (c === "<" || c === ">") && source[i] === "(") {
+        i++;
+        substitution();
+      } else if (comments && c === "#" && /[\s(]/.test(source[i - 2] ?? "")) {
+        while (i < source.length && source[i] !== "\n") i++;
+      } else if (c === open) depth++;
+      else if (c === close) depth--;
     }
+  }
+
+  /** Whether the `((` ending before `from` closes with `))`, so is not two subshells. */
+  function arithmetic(from: number): boolean {
+    for (let at = from, depth = 1; at < source.length; at++) {
+      const c = source[at]!;
+      if (c === "\\") at++;
+      else if (c === "'" || c === '"' || c === "`") {
+        at = source.indexOf(c, at + 1);
+        if (at < 0) return false;
+      } else if (c === "(") depth++;
+      else if (c === ")" && --depth === 0) return source[at + 1] === ")";
+    }
+    return false;
+  }
+
+  /** Arithmetic, from the second bracket of its `((` to the end of its `))`. */
+  function sum(): void {
+    nested("(", ")", { quoted: true });
+    if (source[i++] !== ")") fail("a ((");
   }
 
   /** After a `$`: a variable, a substitution, or a plain dollar sign. */
@@ -56,26 +126,26 @@ export function read(text: string): Item[] {
     if (variable) {
       i += variable[0].length;
       word.push({ name: variable[1] ?? variable[2]! });
-    } else if (rest.startsWith("((")) {
-      i++;
-      skip("(", ")");
+    } else if (rest.startsWith("((") && arithmetic(i + 2)) {
+      i += 2;
+      sum();
       word.push({ unknown: "$((…))" });
     } else if (rest.startsWith("(")) {
       const start = ++i;
-      items.push("open");
-      list(")");
-      items.push("close");
+      substitution();
       word.push({ unknown: "$(…)", source: source.slice(start, i - 1) });
     } else if (rest.startsWith("{")) {
+      // Bash 5.3 runs `${ …; }` and `${| …; }` as commands.
+      if (/^\{[\s|]/.test(rest)) throw new Error("The command has a `${ …; }` substitution, which the hook does not read.");
       i++;
-      skip("{", "}");
+      nested("{", "}", { quoted });
       word.push({ unknown: "${…}" });
     } else if (/^[0-9@*#?$!-]/.test(rest)) {
       i++;
       word.push({ unknown: `$${rest[0]}` });
     } else if (!quoted && rest.startsWith("'")) {
       i++;
-      word.push({ text: until("'", "a quote").replace(/\\(.)/g, "$1"), quoted: true });
+      word.push({ text: ansi(until("'", "a quote")), quoted: true });
     } else if (!quoted && rest.startsWith('"')) {
       i++;
       double(word);
@@ -127,6 +197,9 @@ export function read(text: string): Item[] {
     let redirect: "write" | "read" | "string" | "heredoc" | "heredoc-tabs" | undefined;
     const heredocs: { delimiter: string; tabs: boolean; quoted: boolean; command: Command }[] = [];
     let depth = 0;
+    /** The bracket depth at which each open `case` began. */
+    const cases: number[] = [];
+    const bare = (w: Word) => (w.every((p) => "text" in p && !p.quoted) ? w.map((p) => ("text" in p ? p.text : "")).join("") : "");
 
     const endWord = () => {
       if (!started) return;
@@ -136,7 +209,14 @@ export function read(text: string): Item[] {
       else if (redirect === "heredoc" || redirect === "heredoc-tabs") {
         const quoted = word.some((p) => "text" in p && p.quoted);
         heredocs.push({ delimiter: plain, tabs: redirect === "heredoc-tabs", quoted, command });
-      } else if (redirect !== "read") command.words.push(word);
+      } else if (redirect !== "read") {
+        const keyword = bare(word);
+        if ((keyword === "case" || keyword === "esac") && command.words.every((w) => leading.has(bare(w)))) {
+          if (keyword === "case") cases.push(depth);
+          else cases.pop();
+        }
+        command.words.push(word);
+      }
       redirect = undefined;
       word = [];
       started = false;
@@ -171,7 +251,7 @@ export function read(text: string): Item[] {
         i += 2;
       } else if (c === "'") {
         i++;
-        add(until("'", "a quote"), true);
+        add(until("'", "a quote", false), true);
       } else if (c === '"') {
         i++;
         started = true;
@@ -207,9 +287,7 @@ export function read(text: string): Item[] {
         i++;
       } else if (/^(<|>)\(/.test(rest)) {
         i += 2;
-        items.push("open");
-        list(")");
-        items.push("close");
+        substitution();
         word.push({ unknown: "<(…)" });
         started = true;
       } else if (/^(&>>?|>>|>\||>&|<<<|<<-|<<|<>|<&|>|<)/.test(rest)) {
@@ -234,9 +312,10 @@ export function read(text: string): Item[] {
       } else if (c === "(") {
         i++;
         if (started && word.some((p) => "text" in p && p.text.endsWith("="))) {
-          skip("(", ")"); // An array.
-        } else if (!started && !command.words.length && source[i] === "(") {
-          skip("(", ")"); // Arithmetic.
+          nested("(", ")", { comments: true }); // An array.
+        } else if (!started && command.words.every((w) => leading.has(bare(w)) || bare(w) === "for") && source[i] === "(" && arithmetic(i + 1)) {
+          i++;
+          sum();
         } else if (/^\s*\)/.test(source.slice(i))) {
           i = source.indexOf(")", i) + 1; // A function's `()`.
           endWord();
@@ -250,11 +329,11 @@ export function read(text: string): Item[] {
       } else if (c === ")") {
         i++;
         endCommand(";");
+        if (cases.at(-1) === depth) continue; // The `)` of a `case` pattern.
         if (depth > 0) {
           depth--;
           items.push("close");
         } else if (end === ")") return;
-        // Otherwise the `)` of a `case` pattern.
       } else {
         add(c);
         i++;

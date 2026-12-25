@@ -9,16 +9,26 @@ The hook reads the command's text without running it. It follows quoting,
 here-documents (and `$(…)` inside unquoted ones), `$(…)`, subshells, `cd`,
 `pushd`, plain variables, `for` loops over written-out values, braces, Git
 aliases and the usual wrappers (`sudo`, `env`, `xargs`, `flock`, `coproc`,
-`bash -c`, `eval`). It refuses:
+`bash -c`, `eval`), including the folder `env -C` or `sudo -D` moves to. It also
+reads the substitutions inside `${…}`, arithmetic and arrays, and decodes
+`$'…'`. It refuses:
 
 - writing a new JavaScript file with a redirect, `tee`, `touch`, `curl`,
-  `wget`, `truncate`, `sort -o` or `install`;
+  `wget`, `truncate`, `sort -o`, `install`, `uniq`, `find -fprint`, `sed`'s `w`,
+  `git … --output` or `git config -f`;
 - a `git commit`, `git push`, `git subtree push` or `gh pr create` while such a
   file is there;
 - a commit or push in the same command as an earlier step that could create
   files (`cp`, `mv`, `npm`, `make`, a script, `git stash pop`, `git add -f` and
   anything else not known to be harmless). Run that step first, then commit or
-  push in a call of its own, where the files can be seen;
+  push in a call of its own, where the files can be seen. A `sed` script that
+  cannot be read or that runs a program counts, and so does anything under
+  `xargs`, whose arguments come from its input, unless it only reads, removes or
+  stages;
+- a `git push` that sends a commit which adds JavaScript, whether or not it is
+  checked out. A commit the remote already holds adds nothing. Where the text
+  does not name what is sent (`"$BRANCH"`, `--all`, `--tags`, a branch the same
+  command creates), every local branch and tag is checked;
 - a JavaScript file name or a repository folder it cannot resolve.
 
 A `cd` that may not have happened (behind `||`, `&&` once the chain ends, `&`,
@@ -98,12 +108,13 @@ is in force yet**, so today nothing else does.
   command's output, `read`, a positional argument, an unset variable or a `$(…)`
   result used as the whole name.
 - A script run from a file, `source`, `find -exec`, `python -c`, `node -e`.
-- In a call that also commits: `sed`'s `w` command, `find -fprint`, or a change
-  to the ignore rules that reveals ignored JavaScript.
+- A name that `xargs` reads from its input, when nothing is committed or pushed
+  in the same call. The after-command report names the file.
+- In a call that also commits, a change to the ignore rules that reveals ignored
+  JavaScript.
 - A variable set only if a condition holds, then used to name the folder.
 - An alias defined earlier in the same command, or a shell alias.
-- Pushing a branch other than the one checked out, `gh api` writes, PowerShell,
-  and tools not named in `hooks/hooks.json`, shells under other names among them
+- `gh api` writes, PowerShell, and tools not named in `hooks/hooks.json`, shells under other names among them
   (a notebook's bash kernel, for one).
 - What a Monitor command leaves behind: it is checked before it starts only.
 - A shallow clone cannot show what a branch added before the clone began.
