@@ -400,7 +400,7 @@ const SOURCE = {
 };
 // What the sync writes into a repository is not its own source: a dropped language must not be kept alive by it.
 const KIT_FILE =
-  /^(standards\/|scripts\/(ratchet|mutmut-diff)\.py$|\.dependency-cruiser\.mjs$|[\w.-]+\.(config|shared)\.[cm]?[jt]s$)/;
+  /^(standards\/|scripts\/(ratchet|mutmut-diff|unsafe-allowlist)\.py$|\.dependency-cruiser\.mjs$|[\w.-]+\.(config|shared)\.[cm]?[jt]s$)/;
 /** Languages whose manifest the base has and this tree does not, though their source files are still here. */
 function droppedLanguages(cwd, mb, present) {
   const gone = Object.keys(MANIFESTS).filter(

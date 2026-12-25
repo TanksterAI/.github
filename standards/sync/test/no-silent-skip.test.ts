@@ -198,3 +198,16 @@ for (const [lang, manifest, source] of [
     assert.ok(!enforce(dir, tools(other)).rows.some((r) => r.step === "manifest"));
   });
 }
+
+test("rust: the Python files the sync ships do not count as the repository's own Python", () => {
+  const dir = tmp("std-noskip-rustpy-");
+  for (const [rel, text] of Object.entries({ ...SOURCES.rust, ...SOURCES.python, "app.py": "" })) put(dir, rel, text);
+  assert.equal(sync(REAL_STANDARDS, dir, "--write").code, 0);
+  git(dir, "init", "-q", "-b", "main");
+  git(dir, "add", "-A");
+  git(dir, "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", "commit", "-qm", "init");
+  rmSync(join(dir, "pyproject.toml"));
+  rmSync(join(dir, "app.py"));
+  const result = enforce(dir, tools("rust"));
+  assert.ok(!result.rows.some((row) => row.step === "manifest"), result.output);
+});
