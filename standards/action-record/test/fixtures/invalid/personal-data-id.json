@@ -1,0 +1,109 @@
+{
+  "schema_version": 1,
+  "record_id": "example-personal-data-id",
+  "recorded_at": "2030-01-01T10:20:00Z",
+  "goal": {
+    "goal": {
+      "ref": "example:goal/release-7",
+      "sha256": "sha256:b0afc3c9bfb082de05ff40819f5025c07364baa1fd7073c434b71ace95c99871"
+    },
+    "spec": {
+      "ref": "example:spec/release",
+      "sha256": "sha256:c2626bf2b1951120165479feb32b18aed152171595b96fa216ee1d7274233bc1"
+    },
+    "spec_version": "3",
+    "acceptance_criteria_sha256": "sha256:ca02a7161f884baf7ca24be8fb3dff9a6b0f91606980589bba653b27c59e276d"
+  },
+  "authority": {
+    "agent_id": "agent:builder-1",
+    "requested_by": "principal:owner-1",
+    "grant": {
+      "ref": "example:grant/release",
+      "sha256": "sha256:ce27cbd5e242aae132f3728da4bcd862d7d734b4a5475465c2856ac5d1659520"
+    }
+  },
+  "action": {
+    "ref": "example:action/release-7",
+    "sha256": "sha256:a9c4eb2bd74f3470b9cb084976c5dc19f3ea6cc63eb9dddbf6baef9d6c0d891f"
+  },
+  "evidence": [
+    {
+      "ref": "example:evidence/test-run-7",
+      "sha256": "sha256:366bea4547e6c6aabeea91f8c2d848855e328a22e9725eaa2e4c10acf3a6c803"
+    },
+    {
+      "ref": "example:evidence/dry-run-7",
+      "sha256": "sha256:f7ccc75ac9a61f7d86dc0c4c96efdcaef5d314bd665282299d2a976f4a143784"
+    }
+  ],
+  "friction": {
+    "evidence_viewed": true,
+    "spend_verified": true,
+    "blast_radius_verified": true
+  },
+  "reversibility": {
+    "reversible": true,
+    "handle": "example:rewind/release-7",
+    "expires_at": "2030-01-04T10:20:00Z"
+  },
+  "context": [
+    {
+      "ref": "example:context/runbook",
+      "sha256": "sha256:1185df46477260f2d1cbc5713d4202e31bbe366dd80eed59a7c8bd10e6b27966"
+    },
+    {
+      "ref": "example:context/source-file",
+      "sha256": "sha256:81bdd8f4c6a34b6106f2800074edb8f952e35f937602ad944eb9565bcaf7dd08"
+    }
+  ],
+  "tools": [
+    {
+      "name": "deploy",
+      "schema": {
+        "ref": "example:tool-schema/deploy",
+        "sha256": "sha256:c9ebfa078f332399bba47d9249391bbff2f7e1197ccc1e4c946c9fd137666f5b"
+      }
+    }
+  ],
+  "permission_tier": "bitl",
+  "memory": {
+    "version": "41",
+    "ref": "example:memory/snapshot",
+    "sha256": "sha256:a826541bca504a5e661428a32e324ceda4bf68bed4b4b6c37f36a52b8a9bb3c1"
+  },
+  "policy": {
+    "version": "2030.01",
+    "ref": "example:policy/bundle",
+    "sha256": "sha256:a2dc8ab2c45c60cee755e393f0e8c789857b01dd4e8cdc3adfee333a9da72cfc"
+  },
+  "outputs": [
+    {
+      "ref": "example:output/release-notes",
+      "sha256": "sha256:3d434bc3c9df115152e3428dd42d5aa90b911cc9847845669820579fa810437f"
+    }
+  ],
+  "approval": {
+    "status": "decided",
+    "requested_at": "2030-01-01T10:00:00Z",
+    "deadline": "2030-01-02T10:00:00Z",
+    "safe_default": "hold",
+    "re_notify": true,
+    "decision": "approved",
+    "decided_at": "2030-01-01T10:15:00Z",
+    "signer": "someone@example.com",
+    "signatures": [
+      {
+        "algorithm": "Ed25519",
+        "key_id": "key:classical-1",
+        "signed_sha256": "sha256:a9c4eb2bd74f3470b9cb084976c5dc19f3ea6cc63eb9dddbf6baef9d6c0d891f",
+        "value": "ZXhhbXBsZS1vbmx5LW5vdC1hLXNpZ25hdHVyZQ"
+      },
+      {
+        "algorithm": "ML-DSA-65",
+        "key_id": "key:post-quantum-1",
+        "signed_sha256": "sha256:a9c4eb2bd74f3470b9cb084976c5dc19f3ea6cc63eb9dddbf6baef9d6c0d891f",
+        "value": "ZXhhbXBsZS1vbmx5LW5vdC1hLXNpZ25hdHVyZQ"
+      }
+    ]
+  }
+}
