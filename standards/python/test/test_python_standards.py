@@ -39,6 +39,16 @@ from unittest import mock
 HERE = Path(__file__).resolve().parent
 STD = HERE.parent
 MUTMUT_DIFF = STD / "mutmut-diff.py"
+# Every Python file the sync puts into a repository, and the header that exempts it there.
+SYNCED_SCRIPTS = (
+    MUTMUT_DIFF,
+    STD.parent / "lint" / "ratchet.py",
+    STD.parent / "rust" / "unsafe-allowlist.py",
+)
+EXEMPTION = """\
+# ruff: noqa: E501, EXE001, FURB167, RUF100, TRY004  # reason: managed file, linted in the standards
+# fmt: off
+"""
 
 # The pins and the dev-group come from versions.toml, the one place they are written.
 VERSIONS = tomllib.loads((STD / "versions.toml").read_text(encoding="utf-8"))
@@ -268,7 +278,6 @@ class FilesExist(unittest.TestCase):
         "tool.ruff.lint.flake8-bandit",
         "tool.ruff.lint.flake8-tidy-imports",
         "tool.ruff.format",
-        "tool.coverage.report",
     )
     REPO_TABLES = (
         "tool.ruff",
@@ -278,6 +287,7 @@ class FilesExist(unittest.TestCase):
         "tool.vulture",
         "tool.pytest",
         "tool.coverage.run",
+        "tool.coverage.report",
         "tool.mutmut",
     )
 
@@ -289,7 +299,7 @@ class FilesExist(unittest.TestCase):
             self.assertIn(table, both["tool"], table)
         self.assertNotIn("mypy", frag["tool"])
         self.assertNotIn("mutmut", frag["tool"])
-        self.assertNotIn("report", repo["tool"]["coverage"])
+        self.assertNotIn("coverage", frag["tool"])
         tomllib.loads((STD / "ruff.toml").read_text(encoding="utf-8"))
 
     def test_each_table_is_in_exactly_one_file(self) -> None:
@@ -417,6 +427,37 @@ class RuffTests(NeedsUv):
         r = self.ruff("check", "--config", "ruff.toml", "--output-format=concise", ".", cwd=d)
         self.assertIn("src/x.py", r.stdout)
         self.assertNotIn("tests/test_x.py", r.stdout)
+
+    def test_synced_scripts_pass_under_a_repos_own_ruff_settings(self) -> None:
+        # The sync owns these files, so a repo cannot edit them. A repo whose pyproject.toml is
+        # blocked from taking the standard tables runs Ruff with its own settings, or the defaults.
+        d = FIX.tmp / "synced"
+        (d / "scripts").mkdir(parents=True)
+        shutil.copy(STD / "ruff.toml", d / "ruff.toml")
+        for script in SYNCED_SCRIPTS:
+            shutil.copy(script, d / "scripts" / script.name)
+        own = "lint.select=['E','F','I','RUF','B','UP']"
+        for config in (
+            ("--isolated",),
+            ("--isolated", "--config", own),
+            ("--config", "ruff.toml"),
+        ):
+            for command in (("check",), ("format", "--check")):
+                r = self.ruff(*command, *config, "scripts", cwd=d)
+                self.assertEqual(r.returncode, 0, f"{command} {config}\n{r.stdout}{r.stderr}")
+
+    def test_the_exemption_does_not_hide_a_fault_from_the_standards(self) -> None:
+        # Here, where the scripts are written, they are still held to the standard rules.
+        d = FIX.tmp / "unexempted"
+        d.mkdir()
+        shutil.copy(STD / "ruff.toml", d / "ruff.toml")
+        for script in SYNCED_SCRIPTS:
+            text = script.read_text(encoding="utf-8")
+            self.assertIn(EXEMPTION, text, script.name)
+            (d / script.name).write_text(text.replace(EXEMPTION, ""), encoding="utf-8")
+        for command in (("check",), ("format", "--check")):
+            r = self.ruff(*command, "--config", "ruff.toml", ".", cwd=d)
+            self.assertEqual(r.returncode, 0, f"{command}\n{r.stdout}{r.stderr}")
 
     def test_target_is_python_311(self) -> None:
         r = self.ruff("check", "--show-settings", "src/fixture_pkg/calc.py")
@@ -575,8 +616,8 @@ class CoverageTests(NeedsUv):
             extra.unlink()
 
     def test_floor_is_in_config(self) -> None:
-        floor = tomllib.loads(fragment_text())["tool"]["coverage"]["report"]["fail_under"]
-        self.assertGreaterEqual(floor, 1)
+        floor = tomllib.loads(repo_text())["tool"]["coverage"]["report"]["fail_under"]
+        self.assertEqual(floor, 80)  # the floor a repo starts from
 
 
 def git(cwd: Path, *args: str) -> str:
