@@ -35,7 +35,7 @@ if path.endswith("/pulls/1"):
         sys.exit(1)
     if head == "job":
         head = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
-    payload = {"head": {"sha": head}}
+    payload = {"head": {"sha": head}, "base": {"ref": "main"}}
 elif "/compare/" in path:
     if data.get("compare") is None:
         sys.exit(1)
@@ -69,6 +69,10 @@ def step(name):
     return textwrap.dedent("\n".join(block))
 
 
+def restored():
+    return re.search(r"RESTORED: >-\n +(.+)", WORKFLOW.read_text()).group(1)
+
+
 def trust_step_name():
     before = WORKFLOW.read_text().split("        id: trust\n")[0]
     return re.findall(r"^      - name: (.+)$", before, re.M)[-1]
@@ -93,6 +97,7 @@ class Feedback(unittest.TestCase):
         self.start = ""
         self.git("init", "-q")
         self.commit({"a.py": "start", "b.py": "start", ".gitignore": "*.log\n"})
+        self.git("update-ref", "refs/remotes/origin/main", "HEAD")
 
     def git(self, *args):
         subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", *args],
@@ -100,6 +105,7 @@ class Feedback(unittest.TestCase):
 
     def write(self, files):
         for name, text in files.items():
+            (self.dir / name).parent.mkdir(parents=True, exist_ok=True)
             (self.dir / name).write_text(text)
 
     def commit(self, files, *extra):
@@ -113,6 +119,7 @@ class Feedback(unittest.TestCase):
         env = dict(os.environ, PATH=f"{self.temp}:{os.environ['PATH']}",
                    FIXTURE=str(self.temp / "fixture.json"), POSTS=str(self.temp / "posts"),
                    RUNNER_TEMP=str(self.temp), REPO="o/r", PR="1", START=self.start,
+                   RESTORED=restored(),
                    GITHUB_OUTPUT=str(self.temp / "output"),
                    GITHUB_STEP_SUMMARY=str(self.temp / "summary"))
         (self.temp / "output").write_text("")
@@ -245,6 +252,75 @@ class Feedback(unittest.TestCase):
             with self.subTest(remote=remote):
                 self.fixture.update(remote=remote, compare=compare)
                 self.apply(self.ACTIONS)
+
+    def assert_fails_as_uncommitted(self):
+        self.assertEqual([p["path"] for p in self.apply(self.ACTIONS, status=1)], self.ALL)
+        self.assertIn("::warning title=Work not committed::", self.log)
+
+    def test_anything_left_uncommitted_fails_the_run(self):
+        self.threads()
+        for name in ("a.py", "new.py", "new.log", "deep/new.py", "CLAUDE.md", ".claude/x.json"):
+            with self.subTest(name=name):
+                path = self.dir / name
+                before = path.read_text() if path.exists() else None
+                self.write({name: "edited"})
+                self.assert_fails_as_uncommitted()
+                path.unlink() if before is None else self.write({name: before})
+        (self.dir / "a.py").unlink()
+        self.assert_fails_as_uncommitted()
+        self.git("checkout", "-q", "a.py")
+        self.apply(self.ACTIONS)
+
+    def test_staged_changes_fail_the_run(self):
+        self.threads()
+        self.write({"a.py": "staged"})
+        self.git("add", "a.py")
+        self.assert_fails_as_uncommitted()
+        self.git("reset", "-q", "--hard")
+        # A restored path looks like the base branch's, but has a staged edit.
+        self.write({"CLAUDE.md": "staged"})
+        self.git("add", "CLAUDE.md")
+        (self.dir / "CLAUDE.md").unlink()
+        self.assert_fails_as_uncommitted()
+
+    def test_each_restored_path_that_matches_the_base_is_excluded(self):
+        names = [p + "/x" if p in (".claude", ".husky") else p for p in restored().split()]
+        self.commit({name: "# base\n" for name in names})
+        self.git("update-ref", "refs/remotes/origin/main", "HEAD")
+        self.commit({name: "# head\n" for name in names})
+        self.threads()
+        for name in names:
+            with self.subTest(name=name):
+                self.write({name: "# base\n"})
+                self.apply(self.ACTIONS)
+                self.write({name: "# neither\n"})
+                self.assert_fails_as_uncommitted()
+                self.write({name: "# head\n"})
+
+    def test_the_scratch_directories_are_excluded(self):
+        self.threads()
+        self.write({".claude-pr/CLAUDE.md": "head", ".claude-feedback/note": "x"})
+        self.apply(self.ACTIONS)
+
+    def test_a_restored_path_must_match_in_mode_and_type_too(self):
+        self.commit({"CLAUDE.md": "base"})
+        self.git("update-ref", "refs/remotes/origin/main", "HEAD")
+        self.commit({"CLAUDE.md": "head"})
+        self.threads()
+        path = self.dir / "CLAUDE.md"
+        self.write({"CLAUDE.md": "base"})
+        path.chmod(0o755)
+        self.assert_fails_as_uncommitted()
+        path.unlink()
+        path.symlink_to("base")
+        self.assert_fails_as_uncommitted()
+
+    def test_restored_paths_suit_the_pinned_action(self):
+        # v1.0.247 does not restore AGENTS.md; v1.0.298 does.
+        restores_agents = {"2dca132ff0e0c4094ce6048b422c6915a071210b": False,
+                           "bbf0250c9672175517039bce8e01e0ec1dfc7b23": True}
+        pin = re.search(r"claude-code-action@([0-9a-f]{40})", WORKFLOW.read_text()).group(1)
+        self.assertEqual("AGENTS.md" in restored().split(), restores_agents[pin])
 
     def test_a_comment_that_is_not_a_string_fails_the_run(self):
         self.threads()
