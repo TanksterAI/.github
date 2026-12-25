@@ -29,10 +29,13 @@ if body is not None or any("resolveReviewThread" in a for a in args):
     with open(os.environ["POSTS"], "a") as log:
         log.write(json.dumps({"path": path, "args": args, "body": body}) + "\\n")
     sys.exit(1 if any(f in path or "id=" + f in args for f in data.get("fail", [])) else 0)
-if "/compare/" in path:
-    if data.get("compare") is None:
+if path.endswith("/pulls/1"):
+    head = data["remote"]
+    if head is None:
         sys.exit(1)
-    payload = {"status": data["compare"]}
+    if head == "job":
+        head = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
+    payload = {"head": {"sha": head}, "base": {"ref": "main"}}
 elif path.endswith("/permission"):
     login = path.split("/")[-2]
     if login not in data["permissions"]:
@@ -62,13 +65,18 @@ def step(name):
     return textwrap.dedent("\n".join(block))
 
 
+def restored():
+    found = re.search(r"RESTORED: >-\n +(.+)", WORKFLOW.read_text())
+    return found.group(1) if found else ""
+
+
 def trust_step_name():
     before = WORKFLOW.read_text().split("        id: trust\n")[0]
     return re.findall(r"^      - name: (.+)$", before, re.M)[-1]
 
 
-def comment(number, login, association, body="text", kind="User"):
-    return {"id": number, "user": {"login": login, "type": kind},
+def comment(number, login, association, body="text", kind="User", path="a.py"):
+    return {"id": number, "path": path, "user": {"login": login, "type": kind},
             "author_association": association, "body": body}
 
 
@@ -76,29 +84,52 @@ class Feedback(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
-        self.dir = Path(tmp.name)
-        (self.dir / "gh").write_text(FAKE_GH)
-        (self.dir / "gh").chmod(0o755)
+        self.dir = Path(tmp.name) / "checkout"
+        self.temp = Path(tmp.name)
+        self.dir.mkdir()
+        (self.temp / "gh").write_text(FAKE_GH)
+        (self.temp / "gh").chmod(0o755)
         self.fixture = {"issue_comments": [], "review_comments": [], "reviews": [],
-                        "threads": [], "permissions": {}, "compare": "identical"}
-        (self.dir / ".gitignore").write_text("*\n")
-        for args in (["init", "-q"], ["add", "-f", ".gitignore"],
-                     ["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "start"]):
-            subprocess.run(["git", *args], cwd=self.dir, check=True)
+                        "threads": [], "permissions": {}, "remote": "job"}
+        self.start = ""
+        self.git("init", "-q")
+        self.commit({"a.py": "start", "b.py": "start", ".gitignore": "*.log\n"})
+        self.git("update-ref", "refs/remotes/origin/main", "HEAD")
+
+    def git(self, *args):
+        subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", *args],
+                       cwd=self.dir, check=True)
+
+    def write(self, files):
+        for name, text in files.items():
+            (self.dir / name).write_text(text)
+
+    def commit(self, files, *extra):
+        self.write(files)
+        if files:
+            self.git("add", "-f", "--", *files)
+        self.git("commit", "-qm", "c", *extra)
 
     def run_step(self, name, status=0):
-        (self.dir / "fixture.json").write_text(json.dumps(self.fixture))
-        env = dict(os.environ, PATH=f"{self.dir}:{os.environ['PATH']}",
-                   FIXTURE=str(self.dir / "fixture.json"), POSTS=str(self.dir / "posts"),
-                   RUNNER_TEMP=str(self.dir), REPO="o/r", PR="1", HEAD_REF="topic",
-                   GITHUB_OUTPUT=str(self.dir / "output"),
-                   GITHUB_STEP_SUMMARY=str(self.dir / "summary"))
-        (self.dir / "output").write_text("")
+        (self.temp / "fixture.json").write_text(json.dumps(self.fixture))
+        env = dict(os.environ, PATH=f"{self.temp}:{os.environ['PATH']}",
+                   FIXTURE=str(self.temp / "fixture.json"), POSTS=str(self.temp / "posts"),
+                   RUNNER_TEMP=str(self.temp), REPO="o/r", PR="1", START=self.start,
+                   RESTORED=restored(), GITHUB_OUTPUT=str(self.temp / "output"),
+                   GITHUB_STEP_SUMMARY=str(self.temp / "summary"))
+        (self.temp / "output").write_text("")
         done = subprocess.run(["bash", "-c", step(name)], cwd=self.dir, env=env,
                               capture_output=True, text=True)
         self.assertEqual(done.returncode, status, done.stdout + done.stderr)
         self.log = done.stdout
-        return (self.dir / "output").read_text()
+        return (self.temp / "output").read_text()
+
+    def hand_over(self):
+        self.start = self.run_step("Hand Claude the snapshot").strip().removeprefix("start=")
+
+    def posts(self):
+        log = self.temp / "posts"
+        return [json.loads(line) for line in log.read_text().splitlines()] if log.exists() else []
 
     def trusted(self):
         return "trusted=true" in self.run_step(trust_step_name())
@@ -126,9 +157,7 @@ class Feedback(unittest.TestCase):
         self.assertTrue(self.trusted())
         self.fixture["review_comments"] = [comment(1, "me", "OWNER", "edited"),
                                            comment(2, "late", "NONE", "later")]
-        (self.dir / "fixture.json").write_text(json.dumps(self.fixture))
-        (self.dir / ".git/info").mkdir(parents=True, exist_ok=True)
-        self.run_step("Hand Claude the snapshot")
+        self.hand_over()
         snapshot = json.loads((self.dir / ".claude-feedback/feedback.json").read_text())
         self.assertEqual([c["body"] for c in snapshot["review_comments"]], ["vetted\nbody"])
         self.assertEqual([t["id"] for t in snapshot["threads"]], ["T1"])
@@ -143,12 +172,11 @@ class Feedback(unittest.TestCase):
         self.fixture["review_comments"] = [comment(1, "me", "OWNER")]
         self.fixture["threads"] = [{"id": "T1", "comment_id": 1}]
         self.assertTrue(self.trusted())
-        (self.dir / ".claude-feedback").mkdir()
-        (self.dir / ".claude-feedback/actions.json").write_text(json.dumps({
+        self.hand_over()
+        self.commit({"a.py": "fixed"})
+        posts = self.apply({
             "replies": [{"comment_id": 1, "body": "@/etc/passwd"}, {"comment_id": 9, "body": "no"}],
-            "resolve": ["T1", "T9"], "comment": "behind"}))
-        self.run_step("Reply to and resolve the threads")
-        posts = [json.loads(line) for line in (self.dir / "posts").read_text().splitlines()]
+            "resolve": ["T1", "T9", ["T1"]], "comment": "behind"})
         self.assertEqual([p["path"] for p in posts],
                          ["repos/o/r/pulls/1/comments/1/replies", "graphql",
                           "repos/o/r/issues/1/comments"])
@@ -158,22 +186,30 @@ class Feedback(unittest.TestCase):
     def apply(self, actions, status=0):
         (self.dir / ".claude-feedback").mkdir(exist_ok=True)
         (self.dir / ".claude-feedback/actions.json").write_text(json.dumps(actions))
-        (self.dir / "posts").write_text("")
+        (self.temp / "posts").write_text("")
         self.run_step("Reply to and resolve the threads", status)
-        return [json.loads(line) for line in (self.dir / "posts").read_text().splitlines()]
+        return self.posts()
 
-    def threads(self):
+    def resolved(self, status=0):
+        return [a.removeprefix("id=") for p in self.apply(self.ACTIONS, status)
+                for a in p["args"] if a.startswith("id=")]
+
+    def threads(self, fix=("a.py", "b.py")):
         self.fixture["review_comments"] = [
             comment(1, "me", "OWNER"), dict(comment(2, "me", "OWNER"), in_reply_to_id=1),
-            comment(3, "me", "OWNER")]
+            comment(3, "me", "OWNER", path="b.py")]
         self.fixture["issue_comments"] = [comment(7, "me", "OWNER")]
         self.fixture["threads"] = [{"id": "T1", "comment_id": 1}, {"id": "T3", "comment_id": 3}]
         self.assertTrue(self.trusted())
+        self.hand_over()
+        if fix:
+            self.commit({name: "fixed" for name in fix})
 
     ACTIONS = {"replies": [{"comment_id": 2, "body": "a"}, {"comment_id": 3, "body": "b"}],
                "resolve": ["T1", "T3"], "comment": "c"}
     ALL = ["repos/o/r/pulls/1/comments/1/replies", "repos/o/r/pulls/1/comments/3/replies",
            "graphql", "graphql", "repos/o/r/issues/1/comments"]
+    OPEN = [p for p in ALL if p != "graphql"]
 
     def test_a_reply_to_a_reply_goes_to_the_top_comment(self):
         self.threads()
@@ -186,26 +222,93 @@ class Feedback(unittest.TestCase):
                 self.fixture["fail"] = [failing]
                 self.assertEqual([p["path"] for p in self.apply(self.ACTIONS, status=1)], self.ALL)
 
-    def test_threads_stay_open_unless_the_branch_has_the_work(self):
+    def assert_left_open(self):
+        self.assertEqual([p["path"] for p in self.apply(self.ACTIONS, status=1)], self.OPEN)
+
+    def test_the_pull_request_head_must_be_the_jobs_head(self):
         self.threads()
-        open_ = [p for p in self.ALL if p != "graphql"]
-        for state in ("behind", "diverged", None):
-            with self.subTest(state=state):
-                self.fixture["compare"] = state
-                self.assertEqual([p["path"] for p in self.apply(self.ACTIONS, status=1)], open_)
-        self.fixture["compare"] = "ahead"
-        self.assertEqual([p["path"] for p in self.apply(self.ACTIONS)], self.ALL)
-        (self.dir / ".gitignore").write_text("*\nnot committed\n")
-        self.assertEqual([p["path"] for p in self.apply(self.ACTIONS, status=1)], open_)
+        for remote in (self.start, "0" * 40, None):
+            with self.subTest(remote=remote):
+                self.fixture["remote"] = remote
+                self.assert_left_open()
+
+    def test_the_branch_name_is_not_put_in_a_url(self):
+        text = step("Reply to and resolve the threads")
+        self.assertNotIn("HEAD_REF", text)
+        self.assertNotIn("/compare/", text)
+
+    def test_rewritten_history_leaves_threads_open(self):
+        self.threads(fix=())
+        self.commit({"a.py": "fixed", "b.py": "fixed"}, "--amend")
+        self.assert_left_open()
+
+    def test_anything_uncommitted_or_untracked_leaves_threads_open(self):
+        self.threads()
+        for name, text in (("a.py", "more"), ("new.py", "helper"), ("new.log", "ignored"),
+                           ("CLAUDE.md", "not what the base has")):
+            with self.subTest(name=name):
+                before = (self.dir / name).read_text() if (self.dir / name).exists() else None
+                self.write({name: text})
+                self.assert_left_open()
+                if before is None:
+                    (self.dir / name).unlink()
+                else:
+                    self.write({name: before})
+        self.assertEqual(self.resolved(), ["T1", "T3"])
+
+    def test_staged_changes_leave_threads_open(self):
+        self.threads()
+        self.write({"a.py": "staged"})
+        self.git("add", "a.py")
+        self.write({"a.py": "fixed"})
+        self.assert_left_open()
+        self.git("reset", "-q")
+        # A restored path looks like the base branch's, but has a staged edit.
+        self.write({"CLAUDE.md": "staged"})
+        self.git("add", "CLAUDE.md")
+        (self.dir / "CLAUDE.md").unlink()
+        self.assert_left_open()
+
+    def test_a_thread_needs_a_published_change_to_its_file(self):
+        self.threads(fix=("a.py",))
+        self.assertEqual(self.resolved(), ["T1"])
+
+    def test_nothing_published_resolves_nothing(self):
+        self.threads(fix=())
+        self.assertEqual(self.resolved(), [])
+        self.commit({}, "--allow-empty")
+        self.assertEqual(self.resolved(), [])
+        self.commit({"a.py": "fixed"})
+        self.commit({"a.py": "start"})
+        self.assertEqual(self.resolved(), [])
+
+    def test_a_new_or_edited_comment_keeps_its_thread_open(self):
+        self.threads()
+        seen = self.fixture["review_comments"]
+        later = dict(comment(9, "me", "OWNER", "still wrong"), in_reply_to_id=1)
+        for comments in (seen + [later], [dict(seen[0], body="edited")] + seen[1:]):
+            with self.subTest(comments=len(comments)):
+                self.fixture["review_comments"] = comments
+                self.assertEqual(self.resolved(), ["T3"])
 
     def test_restored_config_does_not_count_as_uncommitted(self):
+        # The base has its own CLAUDE.md, the branch another: the action puts
+        # the base's in the checkout without committing it.
+        self.commit({"CLAUDE.md": "base"})
+        self.git("update-ref", "refs/remotes/origin/main", "HEAD")
+        self.commit({"CLAUDE.md": "head"})
         self.threads()
-        (self.dir / "CLAUDE.md").write_text("head")
-        subprocess.run(["git", "add", "-f", "CLAUDE.md"], cwd=self.dir, check=True)
-        subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "c"],
-                       cwd=self.dir, check=True)
-        (self.dir / "CLAUDE.md").write_text("base")
-        self.assertEqual([p["path"] for p in self.apply(self.ACTIONS)], self.ALL)
+        self.write({"CLAUDE.md": "base"})
+        (self.dir / ".claude-pr").mkdir()
+        self.write({".claude-pr/CLAUDE.md": "head"})
+        self.assertEqual(self.resolved(), ["T1", "T3"])
+
+    def test_restored_paths_suit_the_pinned_action(self):
+        # v1.0.247 does not restore AGENTS.md; v1.0.298 does.
+        restores_agents = {"2dca132ff0e0c4094ce6048b422c6915a071210b": False,
+                           "bbf0250c9672175517039bce8e01e0ec1dfc7b23": True}
+        pin = re.search(r"claude-code-action@([0-9a-f]{40})", WORKFLOW.read_text()).group(1)
+        self.assertEqual("AGENTS.md" in restored().split(), restores_agents[pin])
 
     def test_ignored_entries_are_reported(self):
         self.threads()
