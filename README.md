@@ -56,7 +56,7 @@ needs to be insulated from that.
 | `lockfile.yml` | Node / TypeScript | `workflow_dispatch` lockfile regeneration that proves the result before committing |
 | `workflows-lint.yml` | any | actionlint over `.github/workflows/`, self-updating and cached |
 | `claude-review.yml` | any | Claude posts inline line-level PR review comments -- **retired 30 Aug 2026**, no active callers; CodeRabbit Pro is now the org's sole PR reviewer (see "The agent pipeline" below). Kept in the repo, unused, in case that changes |
-| `claude-address-feedback.yml` | any | Claude reads unresolved review threads (CodeRabbit + its own), fixes, resolves, pushes |
+| `claude-address-feedback.yml` | any | Claude reads unresolved review threads (CodeRabbit + its own), fixes, replies, pushes; never resolves |
 | `auto-merge-gate.yml` | any | Enables/disables `gh pr merge --auto` per PR based on an opt-out label; merge timing itself comes from the org ruleset |
 
 Every job sets `timeout-minutes` and a least-privilege `permissions` block.
@@ -354,9 +354,12 @@ opened to merged with no human review, by default, org-wide:
    building that wiring in-house would have. Full comparison in
    `claude/coderabbit-pro-verdict.md`, Tankster AI project.
 2. **Feedback arrives.** `claude-address-feedback.yml` fires on CodeRabbit's
-   comments, fixes what's real, resolves the thread, replies to what it
-   disputes, and pushes -- which re-triggers CI and a fresh CodeRabbit pass,
-   and the cycle repeats until nothing is left to flag.
+   comments, fixes what's real, replies to what it disputes, and pushes --
+   which re-triggers CI and a fresh CodeRabbit pass, and the cycle repeats
+   until nothing is left to flag. It never resolves a thread: CodeRabbit
+   checks its own threads after the push and resolves those it confirms
+   addressed. A thread that no reviewer checks again stays open for a
+   person.
 3. **`auto-merge-gate.yml`** enables `gh pr merge --auto` on the PR the
    moment it's opened (unless it carries `needs-human-review`).
 4. **The org ruleset** -- required status checks green, and every review
