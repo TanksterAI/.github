@@ -883,24 +883,57 @@ function shadowing(e, targetRoot) {
 // before the move never ends up without one.
 const MOVED_TO_REPO = ["tool.coverage.report"];
 
+/** How often a text sets each full key path (an array of tables repeats them). */
+const keyCounts = (text) => scanToml(text).keys.reduce((m, { key }) => m.set(key, (m.get(key) ?? 0) + 1), new Map());
+
+/** The keys of a file that are the repository's own: all but those the block holds, when it has one. */
+function repoKeys(text, block) {
+  const counts = keyCounts(text);
+  if (block) for (const [key, c] of keyCounts(text.slice(block.from, block.to))) counts.set(key, counts.get(key) - c);
+  return counts;
+}
+
 /**
- * `after` with each moved table it lacks added from the seed: at the end of the repo-owned region, or right after
- * the block (`at`) when there is no region. `added` names what was added. This is the one time the sync writes
- * into a region that exists.
+ * Where `tables` can go in `after`: at the end of the repo-owned region, or right after the block when there is
+ * no region. A table header takes every key that follows it, so when that would move one of the repository's
+ * keys (`keep`) into another table, the first later line where it moves none is used. null when there is none.
  */
-function restoreMoved(after, { seed, marker, at, eol }) {
+function placeTables(after, tables, { marker, at, eol, keep, added }) {
+  const region = repoRegion(after, marker, scanToml(after));
+  const inRegion = region && !region.broken ? after.lastIndexOf(`# end ${marker} repo-owned`, region.to) : null;
+  const from = inRegion ?? at;
+  const between = (pos, gap) => `${after.slice(0, pos)}${gap}${tables}${after.slice(pos)}`;
+  function* places() {
+    yield between(from, inRegion === null ? eol + eol : eol);
+    for (let pos = after.indexOf("\n", from) + 1; pos > 0; pos = after.indexOf("\n", pos) + 1) yield between(pos, eol);
+    yield between(after.length, eol + eol);
+  }
+  const keepsAll = (text) => {
+    const scan = scanToml(text);
+    const headers = new Set(scan.headers.map((h) => h.key));
+    if (scan.uncertain || !added.every((name) => headers.has(name.replaceAll(".", NUL)))) return false;
+    const now = keyCounts(text);
+    return [...keep].every(([key, c]) => (now.get(key) ?? 0) >= c);
+  };
+  for (const text of places()) if (keepsAll(text)) return text;
+  return null;
+}
+
+/**
+ * `after` with each moved table it lacks added from the seed (see placeTables). `added` names what was added,
+ * and `text` is null when it cannot be added without moving the repository's keys. This is the one time the
+ * sync writes into a region that exists.
+ */
+function restoreMoved(after, { seed, ...where }) {
   const present = scanToml(after).paths;
   const parts = lf(seed).split(/^(?=\[)/m);
   const added = MOVED_TO_REPO.filter((name) => !present.has(name) && parts.some((p) => p.startsWith(`[${name}]`)));
   if (added.length === 0) return { text: after, added };
-  const tables = added.map((name) => `${parts.find((p) => p.startsWith(`[${name}]`)).trimEnd()}\n`.replace(/\n/g, eol)).join(eol);
-  const region = repoRegion(after, marker, scanToml(after));
-  const to = region && !region.broken ? after.lastIndexOf(`# end ${marker} repo-owned`, region.to) : null;
-  const text = to === null
-    ? `${after.slice(0, at)}${eol}${eol}${tables}${after.slice(at)}`
-    : `${after.slice(0, to)}${eol}${tables}${after.slice(to)}`;
-  return { text, added };
+  const tables = added.map((name) => `${parts.find((p) => p.startsWith(`[${name}]`)).trimEnd()}\n`.replace(/\n/g, where.eol)).join(where.eol);
+  return { text: placeTables(after, tables, { ...where, added }), added };
 }
+
+const unplaced = (added) => `not written: [${added.join("], [")}] cannot be added without moving settings of yours into another table; put a table header above them, then run the sync again`;
 
 const restoredNote = (added) => (added.length ? `; [${added.join("], [")}], now the repository's own, is added to the repo-owned tables` : "");
 
@@ -929,7 +962,8 @@ function appendState(e, content, cur, targetRoot) {
     if (found.version === version) return { state: "ok" };
     const block = blockText(e.marker, body, found.eol);
     const replaced = text.slice(0, found.from) + block + text.slice(found.to);
-    const { text: after, added } = seed === null ? { text: replaced, added: [] } : restoreMoved(replaced, { seed, marker: e.marker, at: found.from + block.length, eol: found.eol });
+    const { text: after, added } = seed === null ? { text: replaced, added: [] } : restoreMoved(replaced, { seed, marker: e.marker, at: found.from + block.length, eol: found.eol, keep: repoKeys(text, found) });
+    if (after === null) return blocked(unplaced(added));
     const detail = `block v${found.version} is replaced by v${version}${added.length ? restoredNote(added) : "; nothing outside the markers changes"}`;
     return guard(after) ?? { state: "append-outdated", detail, data: Buffer.from(after, "latin1") };
   }
@@ -955,7 +989,8 @@ function appendState(e, content, cur, targetRoot) {
   }
   const eol = eolOf(text);
   const block = blockText(e.marker, body, eol);
-  const { text: after, added } = restoreMoved(text.slice(0, region.from) + block + eol + eol + text.slice(region.from), { seed, marker: e.marker, at: region.from + block.length, eol });
+  const { text: after, added } = restoreMoved(text.slice(0, region.from) + block + eol + eol + text.slice(region.from), { seed, marker: e.marker, at: region.from + block.length, eol, keep: repoKeys(text, null) });
+  if (after === null) return blocked(unplaced(added));
   const detail = added.length ? `the block is appended${restoredNote(added)}` : undefined;
   return guard(after) ?? { state: "append-pending", detail, data: Buffer.from(after, "latin1") };
 }

@@ -993,3 +993,58 @@ test("test helpers: the standards copy leaves out only this checkout's own sync/
   { encoding: "utf8", env: { ...process.env, REQUIRE_HEADS: "" } });
   assert.equal(out.stdout.trim(), "true true false", out.stderr);
 });
+
+// ---- a table that moved out of the block is put where it takes none of the repository's keys with it ------------------------
+const REPORT = "[tool.coverage.report]\nfail_under = 80\n";
+const LINTS = '[workspace.lints.rust]\nunsafe_code = "forbid"\n';
+const LINTS_NEXT = '[workspace.lints.rust]\nunsafe_code = "deny"\n';
+
+/** A repository synced while the block held `was`, then edited, and synced again once the report table has moved. */
+function movedOut({ was, edit }) {
+  const s = seedStd({}, was);
+  const t = cargoRepo();
+  assert.equal(sync(s, t, "--write").code, 0);
+  put(t, "Cargo.toml", edit(read(t, "Cargo.toml")));
+  const before = read(t, "Cargo.toml");
+  put(s, "rust/lints.fragment.toml", LINTS_NEXT);
+  put(s, "rust/repo-owned.toml", `${SEED}\n${REPORT}`);
+  const r = cargoState(t, s, "--write");
+  return { r, before, now: read(t, "Cargo.toml") };
+}
+const keysOf = (text) => scanToml(text).keys.map((k) => k.parts.join(".")).sort();
+const under = (text, table) => keysOf(text).filter((k) => k.startsWith(`${table}.`));
+const withoutRegion = (text) => text.slice(0, text.indexOf(SEED_START)).replace(/\n+$/, "\n");
+
+for (const [what, edit] of [
+  ["keys after the block", (text) => `${withoutRegion(text)}mine = "deny"\n`],
+  ["keys after the block with no final newline", (text) => `${withoutRegion(text)}\nmine = "deny"`],
+  ["a multi-line value and another table after the block", (text) => `${withoutRegion(text)}mine = [\n  "a",\n]\n\n[profile.dev]\ndebug = true\n`],
+]) {
+  test(`moved table: ${what} stay in their table`, () => {
+    const { r, now } = movedOut({ was: `${REPORT}\n${LINTS}`, edit });
+    assert.equal(r.state.state, "append-outdated", JSON.stringify(r.state));
+    assert.ok(keysOf(now).includes("workspace.lints.rust.mine"), now);
+    assert.deepEqual(under(now, "tool.coverage.report"), ["tool.coverage.report.fail_under"]);
+  });
+}
+
+test("moved table: keys after the repo-owned region stay in the region's last table", () => {
+  const { r, now } = movedOut({ was: `${REPORT}\n${LINTS}`, edit: (text) => `${text}extra = true\n` });
+  assert.equal(r.state.state, "append-outdated", JSON.stringify(r.state));
+  assert.ok(keysOf(now).includes("package.metadata.tankster.extra"), now);
+  assert.deepEqual(under(now, "tool.coverage.report"), ["tool.coverage.report.fail_under"]);
+});
+
+test("moved table: keys that were added to it after the block stay in it", () => {
+  const { r, now } = movedOut({ was: `${LINTS}\n${REPORT}`, edit: (text) => `${withoutRegion(text)}precision = 2\n` });
+  assert.equal(r.state.state, "append-outdated", JSON.stringify(r.state));
+  assert.deepEqual(under(now, "tool.coverage.report"), ["tool.coverage.report.fail_under", "tool.coverage.report.precision"]);
+});
+
+test("moved table: keys that would change table whatever is done block the update, and nothing is written", () => {
+  const was = `${LINTS}\n${REPORT}\n[tool.gone]\na = 1\n`;
+  const { r, before, now } = movedOut({ was, edit: (text) => `${withoutRegion(text)}mine = 2\n` });
+  assert.equal(r.state.state, "blocked", JSON.stringify(r.state));
+  assert.match(r.state.detail, /table header above them/);
+  assert.equal(now, before);
+});

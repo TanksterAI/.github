@@ -122,6 +122,8 @@ before the region.
 The sync changes an existing region in one case only: a table that has moved from the block to the repo-owned source
 (the Python coverage report table) is added to the end of the region when the file no longer has it, on a block update
 or a block put back, so a repository synced before the move never loses the floor it carries.
+A table header takes the keys that follow it, so where the usual place would move one of the repository's keys into
+another table, the table goes further down; when no place keeps them all, the file is `blocked` and nothing is written.
 
 Line endings are not part of a block's version: a whole-file CRLF/LF conversion, or a lone CR at the end of a block line, is not counted as an edit.
 
