@@ -41,8 +41,7 @@ must match exactly. Codex also accepts differences in spacing and punctuation; t
 
 ## Agents
 
-`agents.ts` is the only list. Each entry is one adapter: config file, config and answer.
-`node generate.ts` writes the configs, and `--check` (run in CI) fails when one differs. To add an
+`agents.ts` is the only list. Each entry is one adapter: config file, config and answer. To add an
 agent, add an entry and a payload in `test/agents.test.ts`. The input reader in `changes.ts` changes
 only if the agent names its fields in a new way.
 
@@ -58,11 +57,11 @@ only if the agent names its fields in a new way.
 Every adapter is tested with a payload modelled on the vendor's documentation; where the table says
 the write fields are undocumented, the field names are assumed. **None has been run inside its agent.**
 
-The files under `generated/` are not active. A repository uses one by holding a copy at that path,
-beside this kit at `standards/`. The standards sync does not copy them yet. Each command runs the kit
-of the nearest repository, from the current folder outwards, whose `origin` is ours, so another
-owner's clone inside it cannot supply the script; where there is none (a fork, or no `origin`) every
-write is refused. A downloaded folder whose own `.git` claims our address is trusted.
+Only Claude's config, the plugin's `hooks.json`, is written here; the others are not active. Each of
+their commands runs the kit at `standards/` of the nearest repository, from the current folder
+outwards, whose `origin` is ours, so another owner's clone inside it cannot supply the script; where
+there is none (a fork, or no `origin`) every write is refused. A downloaded folder whose own `.git`
+claims our address is trusted.
 
 ## Claude setup
 

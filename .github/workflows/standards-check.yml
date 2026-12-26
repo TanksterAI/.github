@@ -91,9 +91,6 @@ jobs:
           npm install --prefix "$RUNNER_TEMP/tsc" --no-audit --no-fund --ignore-scripts \
             "typescript@$(pin typescript)" "@types/node@$(pin @types/node)"
 
-      - name: Agent configs match the manifest
-        run: node standards/hooks/generate.ts --check
-
       - name: Type-check
         run: |
           "$RUNNER_TEMP/tsc/node_modules/.bin/tsc" -p standards/hooks/test/tsconfig.json --noEmit \

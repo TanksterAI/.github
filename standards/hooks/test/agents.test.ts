@@ -2,7 +2,7 @@
 // reads. Payloads for cursor and copilot use field names their documentation does not give.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { appendFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, describe, test } from "node:test";
@@ -147,17 +147,10 @@ describe("apply_patch", () => {
   });
 });
 
-describe("generated configs", () => {
-  const generate = (dir: string) => spawnSync(process.execPath, [join(dir, "generate.ts"), "--check"], { encoding: "utf8" });
-  test("match agents.ts", () => assert.equal(generate(hooks).status, 0, generate(hooks).stderr));
-  test("a hand edit is drift, and so is a missing file", () => {
-    const copy = join(repo(), "hooks");
-    cpSync(hooks, copy, { recursive: true });
-    appendFileSync(join(copy, "generated/.codex/hooks.json"), "\n");
-    rmSync(join(copy, "generated/.cursor/hooks.json"));
-    const r = generate(copy);
-    assert.equal(r.status, 1);
-    assert.match(r.stderr, /\.codex[\s\S]*\.cursor/);
+describe("each agent's config", () => {
+  test("hooks.json, the plugin's own, says what agents.ts says", () => {
+    const written = JSON.parse(readFileSync(join(hooks, "hooks.json"), "utf8"));
+    assert.deepEqual(written, AGENTS.claude?.config());
   });
   const command = (value: unknown): string | undefined => {
     if (typeof value !== "object" || value === null) return undefined;
