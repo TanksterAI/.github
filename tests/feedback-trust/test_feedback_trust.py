@@ -362,6 +362,27 @@ class Feedback(unittest.TestCase):
         self.assert_fails_as_uncommitted()
         self.assertFalse(marker.exists())
 
+    def bodies(self, posts):
+        return [json.loads(p["body"])["body"] for p in posts]
+
+    def test_replies_for_unpublished_work_are_replaced(self):
+        self.threads()
+        self.write({"a.py": "left"})
+        for state in ("uncommitted", "not pushed"):
+            with self.subTest(state=state):
+                if state == "not pushed":
+                    self.commit({"a.py": "fixed"})
+                    self.fixture.update(remote="0" * 40, compare="diverged")
+                posts = self.apply(self.ACTIONS, status=1)
+                self.assertEqual([p["path"] for p in posts], self.ALL)
+                for body in self.bodies(posts):
+                    self.assertIn("could not be confirmed on this pull request", body)
+
+    def test_replies_for_published_work_are_posted_as_written(self):
+        self.threads()
+        self.commit({"a.py": "fixed"})
+        self.assertEqual(self.bodies(self.apply(self.ACTIONS)), ["a", "b", "c"])
+
     def test_ignored_entries_are_reported(self):
         self.threads()
         self.assertEqual(self.apply({"replies": [{"comment_id": 7, "body": "x"}]}), [])
@@ -476,6 +497,61 @@ class Wrapper(unittest.TestCase):
                     self.assertEqual(result.returncode, 2, result.stderr)
             entry.rmdir() if kind == "folder" else entry.unlink()
         self.assertEqual(self.wrapper("status").returncode, 0)
+
+    def assert_runs(self, *commands):
+        for args in commands:
+            with self.subTest(args=args):
+                result = self.wrapper(*args)
+                self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_a_separator_given_by_the_caller_is_accepted(self):
+        (self.dir / "x").write_text("x\n")
+        self.assert_runs(["add", "--", "x"], ["commit", "-m", "x"], ["mv", "--", "x", "y"],
+                         ["commit", "-m", "y"], ["rm", "--", "y"])
+        self.assertEqual(self.sh("git", "status", "--porcelain").split(), ["D", "y"])
+        for args in (["add", "--"], ["rm", "--"], ["mv", "--"]):
+            with self.subTest(args=args):
+                self.assertEqual(self.wrapper(*args).returncode, 2)
+
+    def test_a_second_separator_is_not_taken_as_an_unchecked_path(self):
+        outside = self.root / "outside"
+        outside.mkdir()
+        (self.dir / "--").symlink_to(outside)
+        for args in (["mv", "a", "--", "--"], ["mv", "--", "a", "--"], ["add", "--", "--"]):
+            with self.subTest(args=args):
+                self.assertEqual(self.wrapper(*args).returncode, 2)
+        self.assertEqual(list(outside.iterdir()), [])
+        self.assertTrue((self.dir / "a").exists())
+
+    def test_revisions_work_beside_a_file_or_symlink_of_the_same_name(self):
+        (self.dir / "a").write_text("2\n")
+        self.assert_runs(["add", "a"], ["commit", "-m", "two"])
+        for kind in ("file", "symlink"):
+            with self.subTest(kind=kind):
+                head = self.dir / "HEAD"
+                head.write_text("x\n") if kind == "file" else head.symlink_to("a")
+                self.assert_runs(["log", "-n", "1", "HEAD"], ["log", "--oneline", "HEAD"],
+                                 ["show", "HEAD:a"], ["show", "--stat", "HEAD"], ["diff", "HEAD"],
+                                 ["diff", "--cached", "HEAD"], ["diff", "HEAD", "--", "a"],
+                                 ["diff", "HEAD~1:a", "HEAD:a"], ["log", "HEAD~1..HEAD"],
+                                 ["log", "^HEAD~1", "HEAD"], ["log", "HEAD^!", "a"], ["push"])
+                self.assertEqual(self.wrapper("show", "HEAD:a").stdout, "2\n")
+                head.unlink()
+
+    def test_paths_named_like_a_revision_keep_the_path_checks(self):
+        (self.dir / "HEAD").symlink_to(self.root)
+        for args in (["log", "--", "HEAD"], ["diff", "HEAD", "--", "HEAD"], ["add", "HEAD"],
+                     ["show", "HEAD", "--", "HEAD/remote.git"]):
+            with self.subTest(args=args):
+                self.assertEqual(self.wrapper(*args).returncode, 2)
+
+    def test_what_is_neither_a_revision_nor_a_file_is_an_error(self):
+        for args in (["diff", "nope"], ["log", "nope"], ["show", "nope"], ["diff", "nope", "--", "a"],
+                     ["log", "a", "HEAD"]):
+            with self.subTest(args=args):
+                self.assertNotEqual(self.wrapper(*args).returncode, 0)
+        (self.dir / "a").unlink()
+        self.assertIn("deleted file", self.wrapper("diff", "--", "a").stdout)
 
     def test_filters_from_any_settings_file_are_not_run(self):
         marker = self.root / "ran"
