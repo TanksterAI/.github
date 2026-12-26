@@ -49,7 +49,7 @@ OWN = (
 # Every job these workflows run is Docker-free and on the light lane.
 LIGHT_WORKFLOWS = {
     "auto-merge-gate.yml": ["gate"],
-    "claude-address-feedback.yml": ["credentials", "address"],
+    "claude-address-feedback.yml": ["credentials", "publish", "address"],
     "conflict-sweep.yml": ["credentials", "detect", "resolve"],
     "lockfile.yml": ["lockfile"],
     "node-ci.yml": ["check"],
