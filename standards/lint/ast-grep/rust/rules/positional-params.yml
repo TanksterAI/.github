@@ -24,9 +24,9 @@ rule:
             has:
               kind: extern_modifier
         - inside:
-            stopBy:
-              kind: declaration_list
-            kind: foreign_mod_item
+            kind: declaration_list
+            inside:
+              kind: foreign_mod_item
         - inside:
             kind: declaration_list
             inside:

@@ -19,3 +19,8 @@ fn branch() {
 fn table(x: u8) -> u8 {
     x + 1
 }
+
+#[::test_case::test_case(1 => 2)]
+fn absolute_path_table(x: u8) -> u8 {
+    x + 1
+}

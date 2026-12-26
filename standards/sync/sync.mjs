@@ -102,6 +102,7 @@ export const ALLOWED_PATHS = Object.freeze([
   ".ast-grep/rust/sgconfig.yml",
   ".ast-grep/rust/rules/bool-flag-wrapped.yml",
   ".ast-grep/rust/rules/comment-banner.yml",
+  ".ast-grep/rust/rules/comment-banner-doc.yml",
   ".ast-grep/rust/rules/comment-commented-out-code.yml",
   ".ast-grep/rust/rules/comment-markers.yml",
   ".ast-grep/rust/rules/comment-ticket-id.yml",

@@ -83,6 +83,7 @@
     {"path": ".ast-grep/rust/sgconfig.yml", "source": "lint/ast-grep/rust/sgconfig.yml", "root": "standards", "mode": "managed", "languages": ["rust"]},
     {"path": ".ast-grep/rust/rules/bool-flag-wrapped.yml", "source": "lint/ast-grep/rust/rules/bool-flag-wrapped.yml", "root": "standards", "mode": "managed", "languages": ["rust"]},
     {"path": ".ast-grep/rust/rules/comment-banner.yml", "source": "lint/ast-grep/rust/rules/comment-banner.yml", "root": "standards", "mode": "managed", "languages": ["rust"]},
+    {"path": ".ast-grep/rust/rules/comment-banner-doc.yml", "source": "lint/ast-grep/rust/rules/comment-banner-doc.yml", "root": "standards", "mode": "managed", "languages": ["rust"]},
     {"path": ".ast-grep/rust/rules/comment-commented-out-code.yml", "source": "lint/ast-grep/rust/rules/comment-commented-out-code.yml", "root": "standards", "mode": "managed", "languages": ["rust"]},
     {"path": ".ast-grep/rust/rules/comment-markers.yml", "source": "lint/ast-grep/rust/rules/comment-markers.yml", "root": "standards", "mode": "managed", "languages": ["rust"]},
     {"path": ".ast-grep/rust/rules/comment-ticket-id.yml", "source": "lint/ast-grep/rust/rules/comment-ticket-id.yml", "root": "standards", "mode": "managed", "languages": ["rust"]},
