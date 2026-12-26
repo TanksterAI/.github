@@ -10,6 +10,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import eslintComments from '@eslint-community/eslint-plugin-eslint-comments';
 import functional from 'eslint-plugin-functional';
 import sonarjs from 'eslint-plugin-sonarjs';
+import unicorn from 'eslint-plugin-unicorn';
 import tseslint from 'typescript-eslint';
 
 /** A file of the lint slice: under standards/lint in a repository, beside this one here. */
@@ -19,6 +20,7 @@ const shipped = (name) => {
 };
 const settings = JSON.parse(readFileSync(shipped('lint.config.json'), 'utf8'));
 const { guarded, house } = await import(shipped('house.mjs').href);
+const { matchRules } = await import(shipped('match-rules.ts').href);
 
 const sourceFiles = ['**/*.{ts,tsx,mts,cts,js,jsx,mjs,cjs}'];
 const typescriptFiles = ['**/*.{ts,tsx,mts,cts}'];
@@ -29,8 +31,14 @@ const plugins = {
   'eslint-comments': eslintComments,
   functional,
   sonarjs,
-  house,
+  unicorn,
+  house: { rules: { ...house.rules, ...matchRules } },
 };
+
+// Named so that unicorn/prefer-module can see them: ESLint knows no CommonJS names by itself here.
+const commonJs = Object.fromEntries(
+  ['require', 'module', 'exports', '__dirname', '__filename'].map((name) => [name, 'readonly']),
+);
 
 const untypedRules = {
   // Type escapes need a reason, and the reason is enforced.
@@ -60,15 +68,41 @@ const untypedRules = {
   'house/for-of-only': 'error',
   'house/ticket-id-beside-standard': 'error',
   'house/suppression-reason': 'error',
+  // Branching on a value is match() from ts-pattern, checked for every case.
+  'house/no-switch': 'error',
+  'house/match-over-else-if': 'error',
+  'house/exhaustive-match': 'error',
+  // Modern forms over the ones they replaced. Named one by one: the recommended set also holds
+  // style choices that Biome and the functional rules decide differently.
+  'unicorn/no-new-buffer': 'error',
+  'unicorn/prefer-array-flat-map': 'error',
+  'unicorn/prefer-at': 'error',
+  'unicorn/prefer-module': 'error',
+  'unicorn/prefer-object-from-entries': 'error',
+  'unicorn/prefer-optional-catch-binding': 'error',
+  'unicorn/prefer-spread': 'error',
+  'unicorn/prefer-string-replace-all': 'error',
+  'unicorn/prefer-string-slice': 'error',
+  'unicorn/prefer-structured-clone': 'error',
+  'unicorn/prefer-top-level-await': 'error',
 };
 
 const typedRules = {
   '@typescript-eslint/switch-exhaustiveness-check': 'error',
+  'house/no-catch-all-on-closed': 'error',
   '@typescript-eslint/no-unnecessary-condition': 'error',
   '@typescript-eslint/no-unnecessary-type-assertion': 'error',
   '@typescript-eslint/no-unsafe-type-assertion': 'error',
   'functional/immutable-data': 'error',
   'functional/no-mixed-types': 'error',
+};
+
+// typescript-eslint's own strict type-aware set: floating promises, awaiting a plain value, any
+// leaking out of a library, throwing something that is not an error, and the rest.
+const strictTypeChecked = {
+  name: 'house/strict-type-checked',
+  files: typescriptFiles,
+  rules: Object.assign({}, ...tseslint.configs.strictTypeChecked.map((config) => config.rules)),
 };
 
 const relaxedInTests = {
@@ -89,7 +123,7 @@ const base = [
   { ignores: settings.ignore },
   {
     files: sourceFiles,
-    languageOptions: { parser: guarded(tseslint.parser) },
+    languageOptions: { parser: guarded(tseslint.parser), globals: commonJs },
     plugins,
     rules: untypedRules,
   },
@@ -105,6 +139,7 @@ export const untyped = [...base, { linterOptions: { reportUnusedDisableDirective
  */
 export const createTyped = ({ project } = {}) => [
   ...base,
+  strictTypeChecked,
   {
     files: typescriptFiles,
     languageOptions: {

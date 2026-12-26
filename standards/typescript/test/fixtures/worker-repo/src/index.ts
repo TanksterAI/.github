@@ -1,7 +1,7 @@
 import { greeting } from './greeting.ts';
 
 export default {
-  async fetch(request): Promise<Response> {
+  fetch(request): Response {
     const name = new URL(request.url).searchParams.get('name');
     return new Response(greeting(name));
   },
