@@ -69,9 +69,9 @@ Only Claude's config, the plugin's `hooks.json`, is active here. The [standards 
 copies the files under `generated/` into each repository at those paths, together with the kit (the files
 `kit.txt` lists) under `standards/`:
 
-- All of it is written, or none. While one file is blocked, such as a repository's own hook config at one
-  of those paths, none of the agents above is set up there, and the sync says which file holds it back.
-- A hook config is never written over, edited or not.
+- All of it is written, or none. While one file is blocked, none of the agents above is set up there, and the
+  sync says which file holds it back.
+- A hook config the repository already has is added to, not written over: see the sync's `"merge": "json"`.
 
 Each command runs the kit of the nearest repository, from the current folder outwards, whose `origin` is
 ours and that holds the whole kit, so another owner's clone cannot supply the script. Where there is no

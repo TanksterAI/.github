@@ -66,9 +66,20 @@ Entries that share a `bundle` name are written together or not at all, to every 
 languages. `languages`, when such an entry has it, names the repositories that need the file without the
 bundle: those get it as usual even when the bundle is held back. A bundle is held back when one of its files
 is blocked, or is kept by `--keep-local`; a file that only the bundle brings is never written over a local
-edit, and counts as blocked. The write-time guard and the agent hook configs that run it are one bundle
+edit, and counts as blocked. A `"merge": "json"` entry is the exception, below. The write-time guard and the agent hook configs that run it are one bundle
 (see `../hooks/README.md`).
 The kit carries a `package.json`, which the search for languages below the root does not count.
+
+### A hook config the repository already has
+
+An entry with `"merge": "json"` (each agent's hook config) is written whole only where the repository has no
+such file, or has it byte for byte as the sync wrote it. Any other file is the repository's: the standard's one
+hook entry is added to it by inserting text, with any key it needs, and everything already there stays as it
+is. Running the sync again changes nothing. The lock remembers the added entry (`merged`), so a later standard
+replaces that entry only, and only while it is as it was added. A file is left as it is, and `blocked` with the
+reason, when it is not plain JSON (a comment or a trailing comma is enough), repeats a key, has another value
+where the entry has to go, or already runs the guard from a hook that is not the standard's. That holds the
+whole bundle back.
 
 ## Profiles
 
@@ -162,6 +173,7 @@ starts from, so there is one copy of every standard.
 | `diverged` | tracked, and both the repo and the standard have moved on since the lock was written |
 | `append-pending` | an `append-if-absent` file has no block yet and nothing conflicting: `--write` appends |
 | `append-outdated` | the block is intact but the standard's version has moved on: `--write` replaces what is between the markers |
+| `merge-pending` / `merge-outdated` | a `merge` file of the repository's lacks the standard's hook entry, or holds the one added from an earlier standard: `--write` adds or replaces that entry only |
 | `orphaned` | a managed file left over from another profile: kept, reported, never deleted, not drift; the lock remembers what was shipped (`left_behind`), so going back to that profile updates an untouched copy |
 | `blocked` | a managed file the lock does not track is already there and differs (the repo's own), the repo has another config for the same tool, `.claude/settings.json` is neither what the lock says the sync wrote nor exactly the approved hooks-only content (other keys, or different hooks) or the check script its hooks run is not going to be the standard's, or an `append-if-absent` file conflicts, would repeat a table, has an edited or damaged block, or is missing without `create`; never overwritten, listed for a human with the reason |
 | `orphan` | the lock lists a file the standard no longer manages; dropped from the lock, the file is kept |
@@ -173,7 +185,8 @@ To accept the standard for a file of the repo's own, delete the file and run the
 
 ## Safety rules (each is tested)
 
-- **It never replaces a file it did not write.** On first contact a repo's own file is `blocked`, not overwritten.
+- **It never replaces a file it did not write.** On first contact a repo's own file is `blocked`, not overwritten; a hook
+  config is only added to (see above).
 - **A fixed allow-list in the code**, `ALLOWED_PATHS` in `sync.mjs`. The manifest can pick from it and cannot extend it.
   A path outside it, an absolute path, a `..` segment, a backslash or NUL, anything under `.git`, and anything under
   `.github/workflows` is refused with exit 2 before a single file is written.
