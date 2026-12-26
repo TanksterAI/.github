@@ -5,7 +5,7 @@ import { test } from 'node:test';
 import { pathToFileURL } from 'node:url';
 import { hollow, unrun } from './eslint.cases.mjs';
 import * as modern from './eslint.cases.modern.ts';
-import { written } from './eslint.cases.written.ts';
+import { heldWhole, written } from './eslint.cases.written.ts';
 import { bin, eslint, exec, makeLintProject, run, write } from './helpers.mjs';
 
 /** Untyped rules run in the fast tier. Each case: a rule id, a bad file and a good one. */
@@ -108,7 +108,7 @@ const untyped = [
   },
 ];
 
-untyped.push(...modern.untyped);
+untyped.push(...modern.untyped, ...heldWhole);
 
 // match() or P under another name, where the rules would not know them.
 untyped.push(
@@ -122,28 +122,6 @@ untyped.push(
     rule: 'house/exhaustive-match',
     bad,
     good: "import { match, P } from 'ts-pattern';\n\nconst { number } = P;\nexport const a = match(mode).with(P.string, () => 1).with(number, () => 2).exhaustive();\n",
-  })),
-);
-
-// P handed on whole, where its wildcards would be read under a name the rules do not know.
-untyped.push(
-  ...[
-    "import { P } from 'ts-pattern';\n\nexport const a = useAll(P, mode);\n",
-    "import * as tp from 'ts-pattern';\n\nexport const a = useAll(tp.P, mode);\n",
-    "import { P } from 'ts-pattern';\n\nexport const a = (Q = P) => Q;\n",
-    "import { P } from 'ts-pattern';\n\nrun(() => {\n  held.value = P;\n});\n",
-    "import { P } from 'ts-pattern';\n\nexport const a = { p: P };\n",
-    "import { Pattern } from 'ts-pattern';\n\nexport const a = { Pattern };\n",
-    "import { P } from 'ts-pattern';\n\nexport const a = [P];\n",
-    "import { P } from 'ts-pattern';\n\nexport const a = { ...P };\n",
-    "import { P } from 'ts-pattern';\n\nconst { number, ...rest } = P;\nexport const a = [number, rest];\n",
-    "import { P } from 'ts-pattern';\n\nexport const a = () => P;\n",
-    "import { P } from 'ts-pattern';\n\nexport const a = flag ? P : undefined;\n",
-    "import * as tp from 'ts-pattern';\n\nexport const a = { p: tp.P as unknown };\n",
-  ].map((bad) => ({
-    rule: 'house/exhaustive-match',
-    bad,
-    good: "import { match, P, Pattern } from 'ts-pattern';\n\nexport const a = useAll(P._, P.union('a'), Pattern.string, mode);\nexport const b = { p: (P as typeof P).number };\nexport type A = Pattern<string> | Pattern.Pattern<string> | typeof P;\nexport interface B extends Pattern<string> {}\nexport type { P };\n",
   })),
 );
 
