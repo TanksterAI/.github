@@ -6,7 +6,7 @@ import { cpSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, syml
 import { tmpdir } from "node:os";
 import { dirname, extname, join } from "node:path";
 import { after, describe, test } from "node:test";
-import { OWNERS } from "../write-guard.ts";
+import { OWNERS } from "../agents.ts";
 
 const standards = join(import.meta.dirname, "..", "..");
 const temps: string[] = [];

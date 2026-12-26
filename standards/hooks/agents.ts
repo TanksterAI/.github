@@ -13,9 +13,23 @@ export type Agent = {
   gap: string;
 };
 
-const SCRIPT = '"$(git rev-parse --show-toplevel)/standards/hooks/write-guard.ts"';
-/** Any failure to run, a missing Node included, exits 2: the refusal every agent but one reads. */
-const run = (name: string, script = SCRIPT) => `node ${script} ${name} || exit 2`;
+export const OWNERS = ["TanksterAI", "rishitank"];
+/** An origin of ours: GitHub over https or ssh, or a session's local git proxy. Read by JavaScript and `grep -E`. */
+export const REMOTE =
+  "^((https?|ssh|git)://([^@/]*@)?(ssh\\.)?github\\.com(:[0-9]+)?/|([^@/]*@)?github\\.com:|" +
+  `https?://([^@/]*@)?(127\\.0\\.0\\.1|localhost)(:[0-9]+)?/git/)(${OWNERS.join("|")})/[^/]+/?$`;
+
+/**
+ * Sets $k to the kit of the nearest repository, from here outwards, whose origin is ours. The nearest
+ * repository alone may be someone else's clone inside ours, and its "kit" would be run.
+ */
+const FIND =
+  `k=; d=$(git rev-parse --show-toplevel 2>/dev/null); while [ -n "$d" ] && [ -z "$k" ]; do ` +
+  `if git -C "$d" remote get-url origin 2>/dev/null | grep -qiE '${REMOTE}' && [ -f "$d/standards/hooks/write-guard.ts" ]; ` +
+  `then k="$d/standards/hooks/write-guard.ts"; fi; [ "$d" = / ] && break; ` +
+  `d=$(git -C "$d/.." rev-parse --show-toplevel 2>/dev/null); done; [ -n "$k" ] && node "$k"`;
+/** Any failure to run, a missing Node or kit included, exits 2: the refusal every agent but one reads. */
+const run = (name: string) => `${FIND} ${name} || exit 2`;
 
 const quiet: Verdict = { stdout: "", status: 0 };
 const exit2 = (reason: string): Verdict => ({
@@ -45,7 +59,7 @@ export const AGENTS: Record<string, Agent> = {
         PreToolUse: [
           {
             matcher: "^(Write|Edit)$",
-            hooks: [{ type: "command", command: run("claude", PLUGIN), timeout: 60, onFailure: "block" }],
+            hooks: [{ type: "command", command: `node ${PLUGIN} claude || exit 2`, timeout: 60, onFailure: "block" }],
           },
         ],
       },
@@ -113,7 +127,7 @@ export const AGENTS: Record<string, Agent> = {
               {
                 type: "command",
                 // Only a printed decision blocks here; a non-zero exit lets the write through.
-                command: `node ${SCRIPT} antigravity || printf '%s' '{"decision":"deny","reason":"write-guard could not run"}'`,
+                command: `${FIND} antigravity || printf '%s' '{"decision":"deny","reason":"write-guard could not run"}'`,
                 timeout: 60,
               },
             ],

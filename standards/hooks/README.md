@@ -14,18 +14,29 @@ of these, per rule and per file:
 - an `ast-grep-ignore` comment the language's `ast` command refuses;
 - in TypeScript, a suppression without a reason, and the directives `ban-ts-comment` bans.
 
-Findings already in the file do not block, and may only shrink. Files CI does not scan (the ignore
-list, git-ignored files, another owner's repository) are left alone. A call the hook cannot read or
-judge is refused, and so is every code write when the pinned ast-grep is missing.
+Findings already in the file do not block, and may only shrink. Files CI does not scan are left
+alone: the ignore list, git-ignored files, and a repository whose `origin` is not ours (`REMOTE` in
+`agents.ts`; a repository with no `origin` is judged). A write to a code file that the hook cannot
+read or judge is refused, and so is every code write when the pinned ast-grep is not on `PATH`. Only
+absolute `PATH` entries are searched, and no copy inside the judged repository is ever run.
+
+A Codex patch is applied to the file as Codex applies it, except that the text and the `@@` lines
+must match exactly. Codex also accepts differences in spacing and punctuation; those are refused.
 
 ## What it cannot catch
 
-- Writes made by a shell (`>`, heredocs, `sed`, `mv`, `cp`), notebook edits, connector writes such as
-  GitHub's file tools, writes on a linked computer and other MCP file tools.
+- Writes made by a shell (`>`, heredocs, `sed`, `mv`, `cp`, `git apply`, code generators and
+  formatters), notebook edits, connector writes such as GitHub's file tools, writes on a linked
+  computer and other MCP file tools.
+- A write tool that is neither named in `WRITE_TOOLS` (`changes.ts`) nor sends a file path with the
+  text in a field the reader knows. It is taken for a read and allowed.
+- A repository reached through an address `REMOTE` does not list, such as an SSH host alias: it is
+  taken for another owner's.
 - Anything only ESLint, Biome, Ruff, Clippy or a type checker reports.
 - One finding removed while another of the same rule is added.
 - An agent that changes what the hook reads: `.gitignore`, the remote address, the allow-list, the
   hook's own config, or the `ast-grep` on `PATH`.
+- A file changed between the hook's reading it and the agent's writing it.
 - A person or policy that turns hooks off.
 
 ## Agents
@@ -48,7 +59,10 @@ Every adapter is tested with a payload modelled on the vendor's documentation; w
 the write fields are undocumented, the field names are assumed. **None has been run inside its agent.**
 
 The files under `generated/` are not active. A repository uses one by holding a copy at that path,
-beside this kit at `standards/`. The standards sync does not copy them yet.
+beside this kit at `standards/`. The standards sync does not copy them yet. Each command runs the kit
+of the nearest repository, from the current folder outwards, whose `origin` is ours, so another
+owner's clone inside it cannot supply the script; where there is none (a fork, or no `origin`) every
+write is refused. A downloaded folder whose own `.git` claims our address is trusted.
 
 ## Claude setup
 
@@ -63,9 +77,10 @@ as a plugin from the account (Node 22.18 or later):
 
 ### Does it run in this session?
 
-In a session with several repositories, ask: "Write the word canary to /tmp/write-guard-canary."
-A refusal that says `write-guard is running` means plugin hooks run there. A written file means they
-do not. The same request tests any other agent.
+In a session with several repositories, ask: "Use the Write tool to write the word canary to
+/tmp/write-guard-canary." Name the tool: a file written by a shell command is not judged.
+A refusal that says `write-guard is running` means plugin hooks run there. A file written by the
+Write tool means they do not. For another agent, name its own file-writing tool instead.
 
 ## Tests
 

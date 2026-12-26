@@ -3,10 +3,10 @@
 // none is restated here. Each file is judged before and after the call, per rule, so existing findings
 // never block and may only shrink. Anything that cannot be judged is refused.
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { basename, dirname, extname, join, relative, resolve } from "node:path";
-import { AGENTS } from "./agents.ts";
+import { basename, delimiter, dirname, extname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { AGENTS, REMOTE } from "./agents.ts";
 import { changes, type Input } from "./changes.ts";
 
 type Language = "typescript" | "python" | "rust" | "go";
@@ -14,10 +14,11 @@ type Finding = { rule: string; line: number; text: string; message: string };
 type Target = { path: string; rel: string; top: string | null; language: Language };
 type Match = { ruleId: string; severity: string; message: string; text: string; range: { start: { line: number } } };
 
-export const OWNERS = ["TanksterAI", "rishitank"];
 /** Writing a file of this name is always refused: it shows whether a session runs the hook. */
 export const CANARY = "write-guard-canary";
 const root = join(import.meta.dirname, "..");
+/** ast-grep loads the sgconfig.yml it finds from its folder up, custom libraries included: give it ours. */
+const AT_HOME = join(root, "lint", "ast-grep", "typescript");
 const read = (path: string): string => readFileSync(join(root, path), "utf8");
 
 const EXTENSIONS: Record<Language, string[]> = {
@@ -37,32 +38,38 @@ function from(file: string, pattern: RegExp): string {
 const pin = (): string => from("python/versions.toml", /^ast-grep-cli = "([^"]+)"/m);
 
 function run(command: string, args: string[], options: { cwd?: string; input?: string } = {}) {
-  return spawnSync(command, args, { ...options, encoding: "utf8", timeout: 20_000, maxBuffer: 1 << 28, env: { ...process.env, LC_ALL: "C" } });
+  // A relative PATH entry would run a program out of the folder being judged.
+  const PATH = (process.env.PATH ?? "").split(delimiter).filter((entry) => isAbsolute(entry)).join(delimiter);
+  const env = { ...process.env, PATH, LC_ALL: "C" };
+  return spawnSync(command, args, { ...options, encoding: "utf8", timeout: 20_000, maxBuffer: 1 << 28, env });
 }
 
-/** ast-grep at the pinned version: the one on PATH, else the repository's own install. */
-function astGrep(top: string | null): string {
-  const found = ["ast-grep", ...(top ? [join(top, "node_modules", ".bin", "ast-grep")] : [])].find(
-    (name) => run(name, ["--version"]).stdout?.trim() === `ast-grep ${pin()}`,
-  );
-  if (found) return found;
+/** ast-grep at the pinned version, from PATH only: a copy inside a repository could be anything. */
+function astGrep(): string {
+  if (run("ast-grep", ["--version"], { cwd: AT_HOME }).stdout?.trim() === `ast-grep ${pin()}`) return "ast-grep";
   throw new Error(`ast-grep ${pin()} is not installed. Run: npm install -g @ast-grep/cli@${pin()}  then try again.`);
 }
 
 function matches(command: string, args: string[], options: { cwd?: string; input?: string }): Match[] {
-  const r = run(command, ["scan", ...args, "--json=stream"], options);
+  const r = run(command, ["scan", ...args, "--json=stream"], { cwd: AT_HOME, ...options });
   // 1 is a run with error findings. Anything else, or 1 with no report, means the rules did not run.
   if (r.status !== 0 && !(r.status === 1 && r.stdout)) throw new Error(`ast-grep did not run: ${r.error?.message ?? r.stderr}`);
   return r.stdout.split("\n").filter(Boolean).map((line) => JSON.parse(line) as Match);
 }
 
+const listed = new Map<string, boolean>();
+
 /** Whether the repository's allow-list lets this Rust file hold `unsafe`, as CI's script reads it. */
 function allowed(top: string | null, rel: string): boolean {
   if (!top) return false;
+  const key = join(top, rel);
+  const known = listed.get(key);
+  if (known !== undefined) return known;
   const args = [join(root, "rust", "unsafe-allowlist.py"), join(top, "unsafe-allowlist.txt")];
   const r = run("python3", args, { input: JSON.stringify([{ file: rel }]) });
   if (r.status !== 0 && r.status !== 1) throw new Error(`unsafe-allowlist.py did not run: ${r.error?.message ?? r.stderr}`);
-  return !r.stderr.includes(`unsafe-allowlist: ${rel}: unsafe code, but not in the allow-list`);
+  listed.set(key, !r.stderr.includes(`unsafe-allowlist: ${rel}: unsafe code, but not in the allow-list`));
+  return listed.get(key) === true;
 }
 
 /** The rules over one file, laid out in an empty folder as it sits in its repository. */
@@ -140,7 +147,10 @@ function added(before: Finding[], after: Finding[]): Finding[] {
 
 /** The path with every link in it followed, whether or not the file is there yet. */
 function real(path: string): string {
-  return existsSync(path) ? realpathSync(path) : join(real(dirname(path)), basename(path));
+  if (existsSync(path)) return realpathSync(path);
+  // A link to a file not there yet: the write lands where it points.
+  if (lstatSync(path, { throwIfNoEntry: false })?.isSymbolicLink()) return real(resolve(real(dirname(path)), readlinkSync(path)));
+  return join(real(dirname(path)), basename(path));
 }
 
 function git(dir: string, ...args: string[]) {
@@ -160,9 +170,11 @@ function target(filePath: string): Target | null {
   if (found.status !== 0) return { path, rel: join(basename(dirname(path)), basename(path)), top: null, language };
   const top = found.stdout.trim();
   const url = git(top, "remote", "get-url", "origin").stdout.trim();
-  const owner = /(?:github\.com(?::\d+)?[:/]|\/git\/)([^/]+)\/[^/]+$/i.exec(url)?.[1]?.toLowerCase();
-  if (owner && !OWNERS.some((o) => o.toLowerCase() === owner)) return null;
+  // No origin is a new repository of ours; any other address is one CI does not scan.
+  if (url && !new RegExp(REMOTE, "i").test(url)) return null;
   const rel = relative(top, path);
+  // core.worktree can name a folder the file is not in; the copy to scan would then land outside its own.
+  if (isAbsolute(rel) || rel === ".." || rel.startsWith(`..${sep}`)) throw new Error(`${path} is outside the work tree git names, ${top}`);
   return git(top, "check-ignore", "-q", "--", rel).status === 0 ? null : { path, rel, top, language };
 }
 
@@ -172,17 +184,20 @@ async function findings(command: string, file: Target, content: string): Promise
 
 export async function judge(input: Input): Promise<string | null> {
   const base = input.cwd ?? input.workspaceRoot ?? input.workspacePaths?.[0] ?? process.cwd();
-  const written = new Map<string, string>();
+  const written = new Map<string, () => string>();
   const refusals: string[] = [];
   for (const { from, to, after } of changes(input)) {
     const [source, destination] = [resolve(base, from), resolve(base, to)];
     if (basename(destination) === CANARY) return "write-guard is running: this write was refused on purpose.";
+    const previous = written.get(source) ?? (() => (existsSync(source) ? readFileSync(source, "utf8").replaceAll("\r\n", "\n") : ""));
+    // Worked out only when asked: a file CI does not read is not refused for text this hook cannot apply.
+    let done: string | undefined;
+    const next = (): string => (done ??= after(previous()));
+    written.set(destination, next);
     const file = target(destination);
     if (!file) continue;
-    const before = written.get(source) ?? (existsSync(source) ? readFileSync(source, "utf8").replaceAll("\r\n", "\n") : "");
-    const content = after(before);
-    written.set(destination, content);
-    const command = astGrep(file.top);
+    const [before, content] = [previous(), next()];
+    const command = astGrep();
     // A file moved in from where CI does not look brings no debt with it.
     const old = source === destination ? file : target(source);
     const fresh = added(old ? await findings(command, old, before) : [], await findings(command, file, content));

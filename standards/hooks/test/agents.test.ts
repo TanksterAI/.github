@@ -173,6 +173,7 @@ describe("generated configs", () => {
       const missing = spawnSync("sh", ["-c", line], { cwd: dir, input: payload, encoding: "utf8" });
       if (name === "antigravity") assert.equal(JSON.parse(missing.stdout).decision, "deny");
       else assert.equal(missing.status, 2);
+      spawnSync("git", ["-C", dir, "remote", "add", "origin", "https://github.com/TanksterAI/example.git"]);
       mkdirSync(join(dir, "standards"));
       cpSync(hooks, join(dir, "standards", "hooks"), { recursive: true });
       for (const part of ["lint", "python", "rust"]) cpSync(join(hooks, "..", part), join(dir, "standards", part), { recursive: true });
