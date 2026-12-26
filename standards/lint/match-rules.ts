@@ -7,7 +7,7 @@
 // classes of one shape pass it. A chain of early returns is not an else if chain, a pattern or a
 // constant held in a variable is not looked into, only Upper-case names are read as constants, and
 // ts-pattern reached through require() or import() is not followed.
-import ts from 'typescript';
+import { isClosed } from './closed-types.ts';
 
 type Node = any;
 type Link = { readonly name: string; readonly call: Node };
@@ -24,6 +24,17 @@ const WRAPPERS = new Set([
 const unwrap = (node: Node): Node => (WRAPPERS.has(node?.type) ? unwrap(node.expression) : node);
 const outwards = (node: Node): Node =>
   WRAPPERS.has(node.parent.type) ? outwards(node.parent) : node;
+/** Items with every spread of an array written in place taken apart: `...['a', 'b']` is `'a', 'b'`. */
+const spreadOut = (items: readonly Node[]): readonly Node[] =>
+  items.flatMap((item) => {
+    const spread = item?.type === 'SpreadElement' ? unwrap(item.argument) : undefined;
+    return spread?.type === 'ArrayExpression' ? spreadOut(spread.elements) : [item];
+  });
+/** The type a callee was already given, as in `(match<State>)(value)`. */
+const instantiatedWith = (node: Node): Node =>
+  WRAPPERS.has(node.type)
+    ? (node.typeArguments?.params[0] ?? instantiatedWith(node.expression))
+    : undefined;
 const keyOf = (node: Node): string => node.name ?? node.value;
 const memberName = ({ computed, property }: Node): string =>
   computed ? property.value : property.name;
@@ -176,82 +187,6 @@ const discriminant = (context: Node, test: Node): string | undefined => {
 const chainTests = (node: Node): readonly Node[] =>
   node?.type === 'IfStatement' ? [node.test, ...chainTests(node.alternate)] : [];
 
-const UNIT =
-  ts.TypeFlags.Literal | ts.TypeFlags.UniqueESSymbol | ts.TypeFlags.Null | ts.TypeFlags.Undefined;
-
-const TAG = ts.TypeFlags.StringLiteral | ts.TypeFlags.NumberLiteral;
-
-const isUnit = (type: ts.Type): boolean => (type.flags & UNIT) !== 0;
-
-/** Whether objects are told apart by a property that holds a written value in each. */
-const isDiscriminated = (checker: ts.TypeChecker, objects: readonly ts.Type[]): boolean =>
-  objects.length > 1 &&
-  checker.getPropertiesOfType(objects[0] as ts.Type).some(({ name }) =>
-    objects.every((object) => {
-      const property = object.getProperty(name);
-      if (!property) return false;
-      const type = checker.getTypeOfSymbol(property);
-      return (type.isUnion() ? type.types : [type]).every(isUnit);
-    }),
-  );
-
-/** A written string or number beside one object, as in 'idle' | { type: 'error' }, is a union too. */
-const isTaggedObject = (
-  checker: ts.TypeChecker,
-  { units, objects }: { units: readonly ts.Type[]; objects: readonly ts.Type[] },
-): boolean => {
-  const [only] = objects;
-  if (objects.length !== 1 || !only) return false;
-  const named = units.some((unit) => (unit.flags & TAG) !== 0);
-  return (
-    named &&
-    checker.getPropertiesOfType(only).some((property) => isUnit(checker.getTypeOfSymbol(property)))
-  );
-};
-
-/** A tuple with no rest element, whose every place can be written out. */
-interface Walk {
-  readonly checker: ts.TypeChecker;
-  /** The types already being judged: a recursive tuple would otherwise never end. */
-  readonly seen: Set<ts.Type>;
-}
-
-const isClosedTuple = (walk: Walk, tuple: ts.Type): boolean => {
-  const reference = tuple as ts.TypeReference;
-  const { combinedFlags } = reference.target as ts.TupleType;
-  return (
-    (combinedFlags & ts.ElementFlags.Variable) === 0 &&
-    walk.checker.getTypeArguments(reference).every((item) => isClosedIn(walk, item))
-  );
-};
-
-/**
- * Whether every value of a type can be written out as a pattern: written values, tuples of such,
- * and discriminated unions. Anything else is open input, where a catch-all is needed.
- */
-const isClosedIn = (walk: Walk, given: ts.Type): boolean => {
-  const { checker, seen } = walk;
-  if (seen.has(given)) return true;
-  seen.add(given);
-  const type =
-    given.flags & ts.TypeFlags.TypeParameter ? checker.getBaseConstraintOfType(given) : given;
-  if (!type) return false;
-  const parts = type.isUnion() ? type.types : [type];
-  const units = parts.filter(isUnit);
-  const rest = parts.filter((part) => !isUnit(part));
-  const tuples = rest.filter((part) => checker.isTupleType(part));
-  const objects = rest.filter((part) => !checker.isTupleType(part));
-  return (
-    tuples.every((tuple) => isClosedTuple(walk, tuple)) &&
-    (objects.length === 0 ||
-      isDiscriminated(checker, objects) ||
-      isTaggedObject(checker, { units, objects }))
-  );
-};
-
-const isClosed = (checker: ts.TypeChecker, type: ts.Type): boolean =>
-  isClosedIn({ checker, seen: new Set() }, type);
-
 /** The P member a pattern is built from, and what it was given: P.string.minLength(2) is `string`. */
 const patternUse = (
   context: Node,
@@ -269,7 +204,7 @@ const patternUse = (
   return (
     called && {
       ...called,
-      args: called.args.length > 0 ? called.args : node.arguments,
+      args: called.args.length > 0 ? called.args : spreadOut(node.arguments),
     }
   );
 };
@@ -290,16 +225,20 @@ const MEMBERS: Record<string, (args: readonly Node[], is: Takes) => boolean> = {
   shape: (args, is) => args.every(is),
   intersection: (args, is) => args.every(is),
   select: (args, is) => (args[0] && isName(args[0]) ? args.slice(1) : args).every(is),
+  optional: (args, is) => args.every(is),
 };
 
 /** What `.or()`, `.and()`, `.optional()` or `.select()` called on a pattern makes of it. */
 const chainedUse = (context: Node, node: Node): boolean | undefined => {
-  const callee = node.type === 'CallExpression' ? unwrap(node.callee) : node;
+  // A member used without a call, as in P._.and, is read as the pattern it was taken from.
+  if (node.type !== 'CallExpression') return undefined;
+  const callee = unwrap(node.callee);
   if (callee.type !== 'MemberExpression' || !patternUse(context, callee.object)) return undefined;
   const method = memberName(callee);
   const is: Takes = (item) => isCatchAll(context, item);
-  if (method === 'or') return is(callee.object) || node.arguments.some(is);
-  if (method === 'and') return is(callee.object) && node.arguments.every(is);
+  const args = spreadOut(node.arguments);
+  if (method === 'or') return is(callee.object) || args.some(is);
+  if (method === 'and') return is(callee.object) && args.every(is);
   return ['optional', 'select'].includes(method) ? is(callee.object) : undefined;
 };
 
@@ -312,7 +251,10 @@ const isCatchAll = (context: Node, given: Node): boolean => {
   if (!given) return false;
   const node = unwrap(given);
   const is: Takes = (item) => isCatchAll(context, item);
-  if (node.type === 'ArrayExpression') return node.elements.length > 0 && node.elements.every(is);
+  if (node.type === 'ArrayExpression') {
+    const items = spreadOut(node.elements);
+    return items.length > 0 && items.every(is);
+  }
   if (node.type === 'ObjectExpression') {
     return node.properties.every(
       (property: Node) => property.type === 'Property' && is(property.value),
@@ -337,11 +279,16 @@ const catchAllOnClosed = {
   create: (context: Node) => {
     const services = context.sourceCode.parserServices;
     const checker = services.program.getTypeChecker();
-    // match([state, event]) is read as a tuple by ts-pattern, though the checker says array.
+    // match([state, event]) is read as a tuple by ts-pattern, though the checker says array; so is
+    // the same array under `satisfies` or `!`. An `as` is left alone: it says what type is meant.
+    const underAssertion = (node: Node): Node =>
+      ['TSSatisfiesExpression', 'TSNonNullExpression'].includes(node.type)
+        ? underAssertion(node.expression)
+        : node;
     const closedValue = (node: Node): boolean => {
-      if (node.type === 'TSSatisfiesExpression') return closedValue(node.expression);
-      return node.type === 'ArrayExpression'
-        ? node.elements.every(closedItem)
+      const inner = underAssertion(node);
+      return inner.type === 'ArrayExpression'
+        ? inner.elements.every(closedItem)
         : isClosed(checker, services.getTypeAtLocation(node));
     };
     // A spread adds places only when what it spreads is a tuple; a list is of any length.
@@ -354,7 +301,7 @@ const catchAllOnClosed = {
       return checker.isTupleType(type) && isClosed(checker, type);
     };
     return onMatch(context, (node, chain) => {
-      const written = node.typeArguments?.params[0];
+      const written = node.typeArguments?.params[0] ?? instantiatedWith(node.callee);
       const [input] = node.arguments;
       const closed = written
         ? isClosed(checker, services.getTypeAtLocation(written))
@@ -363,7 +310,9 @@ const catchAllOnClosed = {
       for (const { name, call } of chain) {
         const isCaught =
           name === 'with' &&
-          call.arguments.slice(0, -1).some((arg: Node) => isCatchAll(context, arg));
+          spreadOut(call.arguments)
+            .slice(0, -1)
+            .some((arg: Node) => isCatchAll(context, arg));
         if (name === 'otherwise' || isCaught) {
           context.report({ node: call.callee.property, messageId: 'found' });
         }

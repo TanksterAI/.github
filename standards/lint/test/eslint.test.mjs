@@ -5,6 +5,7 @@ import { test } from 'node:test';
 import { pathToFileURL } from 'node:url';
 import { hollow, unrun } from './eslint.cases.mjs';
 import * as modern from './eslint.cases.modern.ts';
+import { written } from './eslint.cases.written.ts';
 import { bin, eslint, exec, makeLintProject, run, write } from './helpers.mjs';
 
 /** Untyped rules run in the fast tier. Each case: a rule id, a bad file and a good one. */
@@ -218,7 +219,7 @@ const typed = [
   },
 ];
 
-typed.push(...modern.typed);
+typed.push(...modern.typed, ...written);
 
 provenIn('typed', typed);
 

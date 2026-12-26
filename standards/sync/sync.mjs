@@ -50,6 +50,7 @@ export const ALLOWED_PATHS = Object.freeze([
   "standards/lint/lint.config.json",
   "standards/lint/house.mjs",
   "standards/lint/match-rules.ts",
+  "standards/lint/closed-types.ts",
   "standards/lint/counts.mjs",
   "standards/lint/ratchet.py",
   "standards/lint/no-baseline.json",
@@ -108,10 +109,18 @@ const DEPENDENTS = Object.freeze([
     present: "they run another script than the standard's; the sync never removes them: check that script",
   },
   {
+    path: "standards/lint/match-rules.ts", on: "standards/lint/closed-types.ts", uses: "it imports",
+    missing: "it would judge types by other rules",
+    present: "it judges types by other rules than the standard's; the sync never removes it: check that file",
+  },
+  {
     path: "eslint.shared.mjs", on: "standards/lint/match-rules.ts", uses: "it loads",
     missing: "it would lint with other rules",
     present: "it lints with other rules than the standard's; the sync never removes it: check those rules",
   },
+  ...["eslint.config.mjs", "eslint.typed.config.mjs"].map((path) => ({
+    path, on: "eslint.shared.mjs", uses: "it imports", missing: "it would not get the standard's config",
+  })),
 ]);
 const GUARD = "[ -f standards/check/check.mjs ] && node standards/check/check.mjs";
 // The only hooks the standards may install: event -> the one command allowed for it.
@@ -1166,11 +1175,17 @@ export function plan({ standardsDir, targetDir, langs, keepLocal = false, profil
   }
   // What runs another managed file is not installed while that file is, and stays, another one.
   const kept = (f) => f.state === "blocked" || (keepLocal && (f.state === "locally-edited" || f.state === "diverged"));
+  // A seed is the repository's once written, so only one still to write is held, and only while what it
+  // imports is blocked.
+  const held = (dependent, needed) => (dependent.mode === "seed"
+    ? dependent.state === "seed-missing" && needed.state === "blocked"
+    : dependent.state !== "blocked" && kept(needed));
+  // In the order of DEPENDENTS, so that what is held back holds back what imports it.
   for (const d of DEPENDENTS) {
     const needed = files.find((f) => f.path === d.on);
     const dependent = files.find((f) => f.path === d.path);
-    if (!needed || !dependent || dependent.state === "blocked" || !kept(needed)) continue;
-    dependent.detail = dependent.state === "missing"
+    if (!needed || !dependent || !held(dependent, needed)) continue;
+    dependent.detail = ["missing", "seed-missing"].includes(dependent.state)
       ? `not installed: ${d.uses} ${d.on}, which is ${needed.state} here and stays as it is, so ${d.missing}; settle that file first`
       : `already in place: ${d.uses} ${d.on}, which is ${needed.state} here, so ${d.present}, or remove this file by hand`;
     dependent.state = "blocked";
@@ -1286,7 +1301,8 @@ function lockAfter(p, planned) {
 /**
  * Writes the plan. What a write was decided on is read again first: a file that changed since is left as it is
  * and listed in `p.refused`. The hooks go after the script they run (so does eslint.shared.mjs after the
- * rules it loads), and the lock goes last: until it is written, it describes the last run that finished.
+ * rules it loads, and the ESLint entry points after it), and the lock goes last: until it is written, it
+ * describes the last run that finished.
  */
 export function apply(p) {
   const changed = [];
@@ -1296,7 +1312,11 @@ export function apply(p) {
     f.detail = "not written: it, or what it depends on, changed after it was read; run the sync again";
   };
   const needs = (f) => DEPENDENTS.find((d) => d.path === f.path);
-  const order = (f) => (f.path === LOCK_PATH ? 2 : needs(f) ? 1 : 0);
+  const depth = (path) => {
+    const d = needs({ path });
+    return d ? 1 + depth(d.on) : 0;
+  };
+  const order = (f) => (f.path === LOCK_PATH ? DEPENDENTS.length + 1 : depth(f.path));
   for (const f of [...p.files].sort((a, b) => order(a) - order(b))) {
     let data = null;
     let absent = false;
@@ -1309,7 +1329,12 @@ export function apply(p) {
       absent = text === null;
     } else if (f.mode === "seed") {
       // A seed is written once: whatever has appeared there, or does the same job, is the repository's.
-      if (f.state === "seed-missing" && hashNow(p.targetRoot, f.path) === null && !equivalentsOf(f.entry, p.targetRoot).length) data = f.content;
+      if (f.state === "seed-missing" && hashNow(p.targetRoot, f.path) === null && !equivalentsOf(f.entry, p.targetRoot).length) {
+        // What it imports must be what this run planned to leave there: the standard's file, or a kept edit.
+        const needed = p.files.find((x) => x.path === needs(f)?.on);
+        if (needed && hashNow(p.targetRoot, needed.path) !== (p.skipped(needed) ? needed.seen : needed.hash)) refuse(f);
+        else data = f.content;
+      }
       absent = true;
     } else if (f.mode === "append-if-absent") {
       // Decided again on the bytes now on disk: only an untouched, unblocked file is appended to.

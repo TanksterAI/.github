@@ -7,6 +7,7 @@ the file that applies it. This page only points.
 - Untyped and typed ESLint rules, one shared suppressions file: [`eslint.shared.mjs`](eslint.shared.mjs)
 - House ESLint rules that no published plugin has: [`house.mjs`](house.mjs)
 - ts-pattern branching rules: [`match-rules.ts`](match-rules.ts)
+- Which types those rules treat as closed: [`closed-types.ts`](closed-types.ts)
 - Import boundaries for source, tests and mocks: [`depcruise.shared.mjs`](depcruise.shared.mjs)
 - The per-rule count collector, which reads every tool and prints JSON: [`counts.mjs`](counts.mjs)
 - The count ratchet, shared by every language and byte-identical across repositories: [`ratchet.py`](ratchet.py)

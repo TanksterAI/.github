@@ -173,6 +173,9 @@ To accept the standard for a file of the repo's own, delete the file and run the
   that are already there are reported the same way; the sync never removes them.
 - **The ESLint config is not installed beside other rules.** `eslint.shared.mjs` loads
   `standards/lint/match-rules.ts`, so it is treated the same way while that file is not going to be the standard's.
+  `match-rules.ts` imports `standards/lint/closed-types.ts` and is held back with it in the same way.
+  The ESLint entry points a repository gets as seeds import that config, so a missing one is not written while the
+  config is `blocked`, or when the config is not there as planned at the time of the write.
 - **What a write was decided on is read again before it.** A managed file or seed that changed or appeared since the
   plan is left as it is, a lock another run wrote is not replaced, and a refused file is listed as blocked (exit 3); a
   seed that has appeared is simply the repository's and is passed over. A file that was absent is created by a hard
