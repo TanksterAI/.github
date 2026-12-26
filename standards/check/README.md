@@ -15,7 +15,7 @@ Python, Rust and Go steps run the command strings in
 (never from the repository being checked, whose copy can be a pull request's
 own), by the names that file gives them. A language whose file is missing gets
 MISSING for each of its steps (Python keeps its built-in commands and skips the
-steps only the file defines). `sh -c` is used only for those strings, never with
+steps only the file defines; under `--enforce` those are MISSING too). `sh -c` is used only for those strings, never with
 text from a pull request or an agent interpolated into them: the base ref
 reaches them as `BASE_REF`, after a safe-name check. The Rust toolchain channel
 and the pinned ast-grep version come from `versions.toml` there. ast-grep is
@@ -99,6 +99,21 @@ blank and whitespace-only lines (the `comment_syntax` table in `limits.json`),
 tests, and the `non_source` groups; the total sums every line outside `exclude`.
 What each group applies to, and every limit, is in `limits.json`; read it there.
 It starts git a fixed number of times, however many files changed.
+
+## Agent hooks
+
+`--stop-hook` runs `--fast` over what the session changed (since the merge base,
+committed or not, and untracked files) and exits 2 while it fails, which keeps
+the agent working. It does that once: on the next stop it reports and lets the
+agent go, so a fault it cannot fix does not wedge the session.
+
+`--edit-hook` runs lint and type-check for the language of the file just edited
+and exits 2 on failure. It does nothing unless `quality.json` sets
+`"edit_hook": true`. Set that only once the repository passes both; turning it
+off again is refused by the ratchet. See `agent-hook.md`.
+
+Neither hook is a gate: repository hooks do not run in Project threads or
+multi-repository sessions, so nothing may rely on them.
 
 ## Where it lives
 

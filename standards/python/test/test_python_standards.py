@@ -278,7 +278,6 @@ class FilesExist(unittest.TestCase):
         "tool.ruff.lint.flake8-bandit",
         "tool.ruff.lint.flake8-tidy-imports",
         "tool.ruff.format",
-        "tool.coverage.report",
     )
     REPO_TABLES = (
         "tool.ruff",
@@ -288,6 +287,7 @@ class FilesExist(unittest.TestCase):
         "tool.vulture",
         "tool.pytest",
         "tool.coverage.run",
+        "tool.coverage.report",
         "tool.mutmut",
     )
 
@@ -299,7 +299,7 @@ class FilesExist(unittest.TestCase):
             self.assertIn(table, both["tool"], table)
         self.assertNotIn("mypy", frag["tool"])
         self.assertNotIn("mutmut", frag["tool"])
-        self.assertNotIn("report", repo["tool"]["coverage"])
+        self.assertNotIn("coverage", frag["tool"])
         tomllib.loads((STD / "ruff.toml").read_text(encoding="utf-8"))
 
     def test_each_table_is_in_exactly_one_file(self) -> None:
@@ -616,8 +616,8 @@ class CoverageTests(NeedsUv):
             extra.unlink()
 
     def test_floor_is_in_config(self) -> None:
-        floor = tomllib.loads(fragment_text())["tool"]["coverage"]["report"]["fail_under"]
-        self.assertGreaterEqual(floor, 1)
+        floor = tomllib.loads(repo_text())["tool"]["coverage"]["report"]["fail_under"]
+        self.assertEqual(floor, 80)  # the floor a repo starts from
 
 
 def git(cwd: Path, *args: str) -> str:
