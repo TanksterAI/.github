@@ -180,8 +180,9 @@ for (const lang of Object.keys(NEEDS) as (keyof typeof NEEDS)[]) {
 for (const [lang, manifest, source] of [
   ["python", "pyproject.toml", "app.py"],
   ["typescript", "package.json", "app.ts"],
+  ["typescript", "package.json", "tailwind.config.ts"],
 ] as const) {
-  test(`${lang}: deleting ${manifest} beside another language does not drop its checks in silence`, () => {
+  test(`${lang}: deleting ${manifest} beside another language does not drop ${source}'s checks in silence`, () => {
     const other = lang === "python" ? "typescript" : "python";
     const dir = tmp("std-noskip-mixed-");
     for (const [rel, text] of Object.entries({ ...SOURCES[lang], ...SOURCES[other], [source]: "" })) put(dir, rel, text);

@@ -404,8 +404,9 @@ const SOURCE = {
   go: /\.go$/,
 };
 // What the sync writes into a repository is not its own source: a dropped language must not be kept alive by it.
+// Named one by one: a repository's own *.config.ts is its source.
 const KIT_FILE =
-  /^(standards\/|scripts\/(ratchet|mutmut-diff|unsafe-allowlist)\.py$|\.dependency-cruiser\.mjs$|[\w.-]+\.(config|shared)\.[cm]?[jt]s$)/;
+  /^(standards\/|scripts\/(ratchet|mutmut-diff|unsafe-allowlist)\.py$|(\.dependency-cruiser|eslint\.shared|depcruise\.shared|eslint\.config|eslint\.typed\.config)\.mjs$|vitest\.config\.ts$)/;
 /** Languages whose manifest the base has and this tree does not, though their source files are still here. */
 function droppedLanguages(cwd, mb, present) {
   const gone = Object.keys(MANIFESTS).filter(
