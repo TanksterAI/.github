@@ -106,6 +106,69 @@ exec /usr/bin/docker "$@"
 WRAP
 }
 
+# The private design packages, with no token: rebuild the locked version from its
+# tag (the session can already read the repository), and put it in npm's cache
+# only when it is byte for byte what the lockfile names. `npm ci` is unchanged.
+install_packages_tool() {
+  $SUDO tee /usr/local/bin/tankster-packages >/dev/null <<'TOOL' && $SUDO chmod 0755 /usr/local/bin/tankster-packages
+#!/usr/bin/env bash
+# Usage: tankster-packages [package-lock.json ...]   (default: every clone's)
+set -uo pipefail
+repo_url=https://github.com/TanksterAI/design-system
+src="${TANKSTER_DESIGN_SYSTEM:-$HOME/.cache/tankster/design-system}"
+locks=("$@")
+[ ${#locks[@]} -gt 0 ] ||
+  mapfile -t locks < <(find /home/claude -maxdepth 4 -name package-lock.json -not -path '*/node_modules/*' 2>/dev/null)
+[ ${#locks[@]} -gt 0 ] || exit 0
+
+# One line for each private package any lockfile names: name version integrity
+wanted=$(node -e '
+  const fs = require("fs"), seen = new Set();
+  for (const file of process.argv.slice(1)) {
+    for (const [path, p] of Object.entries(JSON.parse(fs.readFileSync(file, "utf8")).packages ?? {})) {
+      const name = path.split("node_modules/").pop();
+      if (/^@tanksterai\/[a-z0-9-]+$/.test(name) && /^https:\/\/npm\.pkg\.github\.com\//.test(p.resolved ?? "") &&
+          /^\d+\.\d+\.\d+$/.test(p.version) && /^sha512-[A-Za-z0-9+\/=]+$/.test(p.integrity ?? "")) seen.add(`${name} ${p.version} ${p.integrity}`);
+    }
+  }
+  console.log([...seen].sort().join("\n"));
+' "${locks[@]}") || exit 1
+[ -n "$wanted" ] || exit 0
+
+cached() { node -e '
+  const path = require("path"), fs = require("fs");
+  const [cache, integrity] = process.argv.slice(1);
+  const hex = Buffer.from(integrity.slice(7), "base64").toString("hex");
+  process.exit(fs.existsSync(path.join(cache, "_cacache/content-v2/sha512", hex.slice(0, 2), hex.slice(2, 4), hex.slice(4))) ? 0 : 1);
+' "$(npm config get cache)" "$1"; }
+
+failed=0
+for version in $(echo "$wanted" | awk '{print $2}' | sort -uV); do
+  need=$(while read -r name v integrity; do [ "$v" = "$version" ] && ! cached "$integrity" && echo "$name $integrity"; done <<<"$wanted")
+  [ -n "$need" ] || continue
+  [ -d "$src/.git" ] || git clone -q "$repo_url" "$src" || { echo "tankster-packages: cannot read $repo_url; attach it to the session" >&2; exit 1; }
+  work=$(mktemp -d)
+  git -C "$src" fetch -q origin "refs/tags/@tanksterai/css@$version:refs/tags/@tanksterai/css@$version" 2>/dev/null
+  if git -C "$src" worktree add -q --detach "$work/src" "refs/tags/@tanksterai/css@$version" &&
+    (cd "$work/src" && npm ci >/dev/null 2>&1 && npm run build >/dev/null 2>&1 &&
+      mkdir ../out && npm pack --workspaces --pack-destination ../out --ignore-scripts >/dev/null 2>&1); then
+    while read -r name integrity; do
+      tarball="$work/out/$(echo "${name#@}" | tr / -)-$version.tgz"
+      if [ "sha512-$(openssl dgst -sha512 -binary "$tarball" | base64 -w0)" = "$integrity" ] && npm cache add "$tarball" >/dev/null 2>&1; then
+        echo "tankster-packages: $name@$version ready"
+      else
+        echo "tankster-packages: $name@$version did not match the lockfile" >&2; failed=1
+      fi
+    done <<<"$need"
+  else
+    echo "tankster-packages: could not build $version" >&2; failed=1
+  fi
+  git -C "$src" worktree remove --force "$work/src" 2>/dev/null; rm -rf "$work"
+done
+exit "$failed"
+TOOL
+}
+
 main() {
   local b
   install_node || failed+=(node)
@@ -120,6 +183,7 @@ main() {
   install_hooks || failed+=(hooks)
   install_docker_starter || failed+=(docker)
 
+  { install_packages_tool && /usr/local/bin/tankster-packages; } || failed+=(packages)
   local status="session setup: ok"
   [ ${#failed[@]} -eq 0 ] || status="session setup: FAILED: ${failed[*]}"
   echo "$status" | $SUDO tee /var/log/tankster-setup.log
