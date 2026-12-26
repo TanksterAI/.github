@@ -12,6 +12,7 @@ import tempfile
 import textwrap
 import unittest
 from pathlib import Path
+from unittest import mock
 
 WORKFLOW = Path(
     os.environ.get("FEEDBACK_WORKFLOW")
@@ -83,10 +84,20 @@ def comment(number, login, association, body="text", kind="User", path="a.py"):
             "author_association": association, "body": body}
 
 
+def own_settings(case, root):
+    """Give git in this test its own global settings and nothing from the caller."""
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    env.update(GIT_CONFIG_GLOBAL=str(root / "gitconfig"), GIT_CONFIG_NOSYSTEM="1")
+    patch = mock.patch.dict(os.environ, env, clear=True)
+    patch.start()
+    case.addCleanup(patch.stop)
+
+
 class Feedback(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
+        own_settings(self, Path(tmp.name))
         self.dir = Path(tmp.name) / "checkout"
         self.temp = Path(tmp.name)
         self.dir.mkdir()
@@ -331,6 +342,26 @@ class Feedback(unittest.TestCase):
         for comment_value in (None, ""):
             self.assertEqual(self.apply({"comment": comment_value}), [])
 
+    def test_a_second_repository_is_reported_and_its_settings_are_not_used(self):
+        self.threads()
+        marker = self.temp / "ran"
+        inner = self.dir / "inner"
+        self.git("init", "-q", str(inner))
+        self.git("-C", str(inner), "commit", "-qm", "c", "--allow-empty")
+        self.git("-c", "advice.addEmbeddedRepo=false", "add", "inner")
+        self.git("commit", "-qm", "inner")
+        self.git("-C", str(inner), "config", "core.fsmonitor", f"touch {marker}; false")
+        self.assert_fails_as_uncommitted()
+        self.assertFalse(marker.exists())
+
+    def test_filters_named_in_settings_are_not_run(self):
+        self.threads()
+        marker = self.temp / "ran"
+        self.git("config", "filter.probe.clean", f"touch {marker}; cat")
+        self.write({".gitattributes": "a.py filter=probe\n", "a.py": "edited"})
+        self.assert_fails_as_uncommitted()
+        self.assertFalse(marker.exists())
+
     def test_ignored_entries_are_reported(self):
         self.threads()
         self.assertEqual(self.apply({"replies": [{"comment_id": 7, "body": "x"}]}), [])
@@ -358,6 +389,7 @@ class Wrapper(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name)
+        own_settings(self, self.root)
         self.remote, self.dir = self.root / "remote.git", self.root / "work"
         self.env = dict(os.environ, HOME=str(self.root), GIT_CONFIG_NOSYSTEM="1",
                         GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@example.invalid",
@@ -379,9 +411,107 @@ class Wrapper(unittest.TestCase):
     def write_wrapper(self):
         self.sh("bash", "-c", step("Write the git wrapper"))
 
-    def wrapper(self, *args):
-        return subprocess.run([str(self.root / "pr-git/pr-git"), *args], cwd=self.dir,
+    def wrapper(self, *args, cwd=None):
+        return subprocess.run([str(self.root / "pr-git/pr-git"), *args], cwd=cwd or self.dir,
                               env=self.env, capture_output=True, text=True)
+
+    def layout(self, folder, settings=""):
+        """Files that git on its own takes for a repository rooted at folder."""
+        base = self.dir / folder
+        (base / "objects/info").mkdir(parents=True)
+        (base / "refs").mkdir()
+        (base / "objects/info/alternates").write_text(f"{self.dir / '.git/objects'}\n")
+        (base / "HEAD").write_text(self.sh("git", "rev-parse", "HEAD"))
+        (base / "config").write_text(
+            f"[core]\n\trepositoryformatversion = 0\n\tbare = false\n\tworktree = .\n{settings}")
+        return base
+
+    def test_the_checkout_repository_is_used_from_every_folder(self):
+        marker = self.root / "ran"
+        base = self.layout("sub", f'[filter "probe"]\n\tclean = "touch {marker}; cat"\n')
+        (base / ".gitattributes").write_text("* filter=probe\n")
+        (base / "new").write_text("new\n")
+        for args in (["status"], ["add", "new"], ["diff", "--cached", "--stat"]):
+            with self.subTest(args=args):
+                result = self.wrapper(*args, cwd=base)
+                self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.sh("git", "diff", "--cached", "--name-only").split(), ["sub/new"])
+        self.assertFalse(marker.exists())
+
+    def test_push_from_a_folder_uses_the_checkout_settings(self):
+        marker = self.root / "ran"
+        base = self.layout("sub", f'\tsshCommand = "touch {marker}; false"\n'
+                                  '[remote "origin"]\n\turl = ssh://example.invalid/x\n')
+        result = self.wrapper("push", cwd=base)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse(marker.exists())
+        self.assertEqual(self.remote_ref("fix/x"), self.sh("git", "rev-parse", "HEAD").strip())
+
+    def test_git_location_variables_do_not_move_the_repository(self):
+        other = self.root / "other"
+        self.sh("git", "init", "-q", str(other), cwd=self.root)
+        self.env.update(GIT_DIR=str(other / ".git"), GIT_WORK_TREE=str(other),
+                        GIT_INDEX_FILE=str(self.root / "index"))
+        (self.dir / "a").write_text("2\n")
+        result = self.wrapper("add", "a")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        for name in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE"):
+            del self.env[name]
+        self.assertEqual(self.sh("git", "diff", "--cached", "--name-only").split(), ["a"])
+
+    def test_it_runs_only_inside_the_work_tree(self):
+        for folder in (self.root, self.dir / ".git", self.dir / ".git/refs"):
+            with self.subTest(folder=folder):
+                self.assertEqual(self.wrapper("status", cwd=folder).returncode, 2)
+
+    def test_another_git_entry_under_the_checkout_stops_every_command(self):
+        inner = self.dir / "deep/inner"
+        inner.mkdir(parents=True)
+        for kind, name in (("folder", ".git"), ("file", ".git"), ("folder", ".GIT")):
+            entry = inner / name
+            entry.mkdir() if kind == "folder" else entry.write_text("gitdir: ../x\n")
+            for args in (["status"], ["add", "a"], ["commit", "-m", "x"], ["push"]):
+                with self.subTest(kind=kind, name=name, args=args):
+                    result = self.wrapper(*args)
+                    self.assertEqual(result.returncode, 2, result.stderr)
+            entry.rmdir() if kind == "folder" else entry.unlink()
+        self.assertEqual(self.wrapper("status").returncode, 0)
+
+    def test_filters_from_any_settings_file_are_not_run(self):
+        marker = self.root / "ran"
+        hook = f"touch {marker}; cat"
+        settings = {"clean": {"clean": hook}, "process": {"process": hook},
+                    "a.b=c": {"clean": hook, "required": "true"}}
+        for where in ("--global", "--local", "environment"):
+            for name, values in settings.items():
+                with self.subTest(where=where, name=name):
+                    self.check_filter(marker, where, name, values)
+
+    def check_filter(self, marker, where, name, values):
+        env = dict(self.env)
+        if where == "environment":
+            self.env["GIT_CONFIG_COUNT"] = str(len(values))
+            for i, (key, value) in enumerate(values.items()):
+                self.env[f"GIT_CONFIG_KEY_{i}"] = f"filter.{name}.{key}"
+                self.env[f"GIT_CONFIG_VALUE_{i}"] = value
+        else:
+            for key, value in values.items():
+                self.sh("git", "config", where, f"filter.{name}.{key}", value)
+        (self.dir / ".gitattributes").write_text(f"n filter={name}\na filter={name}\n")
+        (self.dir / "n").write_text("n\n")
+        (self.dir / "a").write_text("changed\n")
+        for args in (["status"], ["diff"], ["diff", "--stat"]):
+            result = self.wrapper(*args)
+            self.assertEqual(result.returncode, 0, result.stderr)
+        # A file that needs a filter is not stored without it.
+        self.assertNotEqual(self.wrapper("add", "n").returncode, 0)
+        self.assertFalse(marker.exists())
+        self.env = env
+        if where != "environment":
+            self.sh("git", "config", where, "--remove-section", f"filter.{name}")
+        (self.dir / ".gitattributes").unlink()
+        self.assertEqual(self.sh("git", "diff", "--cached", "--name-only"), "")
+        self.sh("git", "checkout", "-q", "a")
 
     def remote_ref(self, name):
         return self.sh("git", "--git-dir", str(self.remote), "for-each-ref",
