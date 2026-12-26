@@ -74,6 +74,10 @@ Every pin, with the date it was checked against PyPI, is in `versions.toml`.
    A repo that already has the file adds the key. Keep `fail_under` in
    `[tool.coverage.report]`, a repo-owned table, at the same number for plain test runs.
 
+9. **Install the Git hooks.** The dev group brings lefthook: run `uv run lefthook install`
+   (in a pip repo, `lefthook install` inside its virtual environment) once in every clone.
+   A hook that cannot find lefthook fails the commit.
+
 ### Existing repos: strict typing without a big bang
 
 `strict = true` will report many errors on an untyped codebase. Do not turn it

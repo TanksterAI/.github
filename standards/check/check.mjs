@@ -28,6 +28,7 @@ import {
   appendFileSync,
   existsSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   realpathSync,
   rmSync,
@@ -64,6 +65,7 @@ export const QUALITY_KEYS = [
   "lint_scope",
   "lint_profile",
   "trunk",
+  "edit_hook",
 ];
 export const FLOOR_KEYS = ["coverage_lines", "mutation_score_min"];
 // fast = staged format and lint (pre-commit); full = the TypeScript `check` script's list plus the language-specific static
@@ -140,6 +142,8 @@ export function validateQuality(q) {
   if ("lint_profile" in q && (typeof q.lint_profile !== "string" || !q.lint_profile))
     errs.push('"lint_profile" must be a non-empty string');
   if ("trunk" in q && typeof q.trunk !== "boolean") errs.push('"trunk" must be true or false');
+  if ("edit_hook" in q && typeof q.edit_hook !== "boolean")
+    errs.push('"edit_hook" must be true or false');
   return errs;
 }
 
@@ -184,6 +188,7 @@ export function ratchet(base, head, strict = false) {
     violations.push("ratchet: strict_missing was turned off");
   if (b.lint_scope === "all" && h.lint_scope !== "all")
     violations.push('ratchet: lint_scope went from "all" back to "diff"');
+  if (base.edit_hook && !head.edit_hook) violations.push("ratchet: edit_hook was turned off");
   return { violations, effective: eff };
 }
 
@@ -421,6 +426,58 @@ const EXT = {
   rust: /\.rs$/,
   go: /\.go$/,
 };
+// What an agent hook names when no manifest here says to check a changed file. JSON and CSS alone are not worth a message.
+const HOOK_SOURCE = { ...EXT, typescript: /\.(ts|tsx|js|jsx|mjs|cjs|mts|cts)$/ };
+const unmanifested = (files, langs) =>
+  Object.keys(HOOK_SOURCE).filter(
+    (lang) => !langs.includes(lang) && files.some((f) => HOOK_SOURCE[lang].test(f)),
+  );
+const NOT_OURS = new Set([
+  "node_modules",
+  "vendor",
+  "target",
+  "dist",
+  "build",
+  "venv",
+  "__pycache__",
+]);
+const WALK_LIMIT = 20000;
+/**
+ * The files below `cwd`, for a hook that nothing told what changed. Dependencies, build output, hidden directories and
+ * links are left out. `complete` is false when a directory could not be read or there were too many entries to go on.
+ */
+function filesBelow(cwd) {
+  const files = [];
+  const dirs = [""];
+  let seen = 0;
+  let complete = true;
+  for (let i = 0; i < dirs.length; i++) {
+    let entries;
+    try {
+      entries = readdirSync(join(cwd, dirs[i]), { withFileTypes: true });
+    } catch {
+      complete = false;
+      continue;
+    }
+    for (const x of entries) {
+      if (++seen > WALK_LIMIT) return { files, complete: false };
+      const at = join(dirs[i], x.name);
+      if (x.isFile()) files.push(at);
+      else if (x.isDirectory() && !x.name.startsWith(".") && !NOT_OURS.has(x.name)) dirs.push(at);
+    }
+  }
+  return { files, complete };
+}
+
+/** What a hook run leaves unchecked because this directory has no manifest for it; `scope` null means everything here. */
+function uncovered(cwd, scope, langs) {
+  if (!langs.length) return ["every file (no supported language manifest in this directory)"];
+  const { files, complete } = scope ? { files: scope, complete: true } : filesBelow(cwd);
+  const found = unmanifested(files, langs).map(
+    (l) => `${l} files (no manifest for them in this directory)`,
+  );
+  return complete ? found : [...found, "files in directories that could not all be looked through"];
+}
 const HINT = {
   npm: "install Node.js (it ships npm)",
   ruff: "pip install ruff, or uv tool install ruff",
@@ -1148,7 +1205,7 @@ function holdBaseline(commands, { file, text }, cleanups) {
 // value, and a test pins it to that file whenever the file can be read. The comment table has no fallback: without it
 // no language is known and every non-blank line counts as source (the conservative reading).
 // BEGIN copied from limits.json by test/refresh.mjs
-export const DEFAULT_SOURCE_LIMIT = 400;
+export const DEFAULT_SOURCE_LIMIT = 600;
 export const DEFAULT_TOTAL_LIMIT = 2000;
 export const DEFAULT_MAX_FILES = null;
 export const DEFAULT_MAX_AGE_DAYS = 2;
@@ -2326,6 +2383,208 @@ function preflightReport(cwd, baseArg, env) {
   return out.join("\n");
 }
 
+// ------------------------------------------------------------------ agent hooks
+
+/** What Claude Code hands a hook on stdin; {} when there is nothing to read or it is not JSON. */
+function hookInput() {
+  if (process.stdin.isTTY) return {};
+  try {
+    const input = JSON.parse(readFileSync(0, "utf8"));
+    return input && typeof input === "object" ? input : {};
+  } catch {
+    return {};
+  }
+}
+
+/**
+ * Everything a session may have changed: since the merge base (committed, staged or not) and untracked files. `deleted`
+ * is what it removed: nothing to lint, but still a change (quality.json among them). Null when git could not answer.
+ */
+function sessionChanges(cwd, baseArg, env) {
+  const base = resolveBase(cwd, baseArg, env);
+  const from = (base && mergeBase(cwd, base)) || "HEAD";
+  const changed = changedSince(cwd, from);
+  const untracked = names(git(cwd, "ls-files", "--others", "--exclude-standard", "-z", "--"));
+  const deleted = names(
+    git(
+      cwd,
+      "diff",
+      "--relative",
+      "--name-only",
+      "--no-renames",
+      "--diff-filter=D",
+      "-z",
+      from,
+      "--",
+    ),
+  );
+  return changed && untracked && deleted
+    ? { files: [...new Set([...changed, ...untracked])], deleted }
+    : null;
+}
+
+/** What a session committed that no base can show: null when the base is there to compare with. */
+function unseenCommits(cwd, baseArg, env) {
+  const base = resolveBase(cwd, baseArg, env);
+  const from = base && mergeBase(cwd, base);
+  if (!from) return { base, comparable: false, what: "committed work (no base to compare with)" };
+  // A local base moves with the commits made on it: with HEAD still inside it, they cannot be told apart from old ones.
+  if (!hasRef(cwd, `refs/heads/${base}`) || git(cwd, "rev-parse", "HEAD").stdout.trim() !== from)
+    return null;
+  return {
+    base,
+    comparable: true,
+    what: `any commits already on ${base} (a local branch, with no origin copy to compare with)`,
+  };
+}
+
+/** The command that checks what a hook left out. `--fast` would not: it looks at staged files only. */
+const rerun = (unseen) =>
+  `node standards/check/check.mjs --full${unseen ? " --base <a commit from before this work>" : ""}`;
+
+/** A hook that exits 0 has its stderr dropped, so what was not checked is said where the person sees it. */
+function hookReport(unchecked, warned, size = "", unseen = null) {
+  const said = [
+    warned.length && `these advisory checks failed: ${warned.join(", ")}`,
+    unchecked.length && `these were not checked: ${unchecked.join(", ")}`,
+  ].filter(Boolean);
+  if (!said.length) {
+    if (size) console.log(size);
+    return;
+  }
+  const what = `The hook passed, but ${said.join("; and ")}. Run: ${rerun(unseen)} (it includes typecheck and tests).`;
+  console.log(JSON.stringify({ systemMessage: size ? `${what} ${size}` : what }));
+}
+
+/**
+ * The Stop hook: the fast check over what the session changed. Exit 2 keeps the agent working; it does so once: when
+ * Claude Code says it is already continuing because of a stop hook, this reports and lets it stop.
+ */
+function stopHook(o, input, cwd, env, cleanups) {
+  const again = input.stop_hook_active === true;
+  // Outside a repository nothing says what changed, so the whole directory is checked.
+  const changes = isRepo(cwd) ? sessionChanges(cwd, o.base, env) : null;
+  const size = sizeAlarm(cwd, o.base, env);
+  const unchecked = [];
+  const warned = [];
+  const unseen = changes && unseenCommits(cwd, o.base, env);
+  // With no base to compare with the ratchet cannot be verified, which strict_missing fails on a clean tree as on a
+  // changed one. A base that is there but shares no history still says whether it asked for that.
+  const strictAndBaseless =
+    unseen &&
+    !unseen.comparable &&
+    (loadConfig(cwd).raw?.strict_missing === true ||
+      (unseen.base && setAt(cwd, unseen.base, "strict_missing")));
+  const code =
+    changes && !changes.files.length && !changes.deleted.length && !strictAndBaseless
+      ? 0
+      : mainRun(
+          { ...o, mode: "fast", hook: { scope: changes?.files ?? null, unchecked, warned } },
+          cwd,
+          env,
+          cleanups,
+        );
+  if (unseen) unchecked.push(unseen.what);
+  const touched = changes && (changes.files.length || changes.deleted.length);
+  if (code === 0) hookReport(unchecked, warned, size, unseen);
+  else if (again) {
+    console.log(
+      JSON.stringify({
+        systemMessage: `The fast check still fails after one retry, so the agent was let stop. Run: ${rerun(unseen)}. ${size}`,
+      }),
+    );
+    return 0;
+  } else if (changes && !touched)
+    console.error(
+      `${size}\nThe fast check failed, and nothing is uncommitted. Tell the person what it reports before you finish.`,
+    );
+  else
+    console.error(
+      `${size}\nThe fast check failed on the files changed here. Fix what it reports before you finish.`,
+    );
+  return code === 0 ? 0 : 2;
+}
+
+/**
+ * The hook after an edit: lint and type-check for the language of the edited file. It runs only where quality.json sets
+ * "edit_hook": true, which is for a repository that already passes: elsewhere every edit would report old debt.
+ */
+function editHook(o, input, cwd, env, cleanups) {
+  const path = input.tool_input?.file_path;
+  const cfg = loadConfig(cwd);
+  if (typeof path !== "string") return 0;
+  // On in the working tree or where the branch left the base: an edit to quality.json must not switch this off without a word.
+  if (cfg.raw?.edit_hook !== true && !editHookAtBase(cwd, o.base, env)) return 0;
+  let file;
+  try {
+    file = relative(realpathSync(cwd), realpathSync(isAbsolute(path) ? path : join(cwd, path)));
+  } catch {
+    return 0;
+  }
+  if (file === ".." || file.startsWith(`..${sep}`) || isAbsolute(file)) return 0;
+  const langs = detectLanguages(cwd);
+  const lang = langs.find((l) => EXT[l].test(file));
+  if (!lang) {
+    hookReport(
+      unmanifested([file], langs).map((l) => `${l} (no manifest for it in this directory)`),
+      [],
+    );
+    return 0;
+  }
+  const unchecked = [];
+  const warned = [];
+  const code = mainRun(
+    {
+      ...o,
+      mode: "fast",
+      only: ["lint", "typecheck"],
+      hook: { scope: [file.split(sep).join("/")], lang, unchecked, warned },
+    },
+    cwd,
+    env,
+    cleanups,
+  );
+  if (code === 0) hookReport(unchecked, warned);
+  return code === 0 ? 0 : 2;
+}
+
+function editHookAtBase(cwd, baseArg, env) {
+  const base = resolveBase(cwd, baseArg, env);
+  // The merge base, not the base's tip: a branch cut before the base turned the hook on has switched nothing off.
+  const from = base && (mergeBase(cwd, base) || base);
+  return Boolean(from) && setAt(cwd, from, "edit_hook");
+}
+
+/** Whether quality.json at `ref` sets `key` to true; false when there is none or it cannot be read. */
+function setAt(cwd, ref, key) {
+  try {
+    return JSON.parse(baseFile(cwd, ref, ".github/quality.json").text)[key] === true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Runs a hook to its exit contract: 0 or 2, never another code. A checker that threw has checked nothing, so it blocks,
+ * except on the retry of a stop, which is let through and told why.
+ */
+function runHook(hook, o, cwd, env, cleanups) {
+  const input = hookInput();
+  try {
+    return hook(o, input, cwd, env, cleanups);
+  } catch (e) {
+    const why = `the check could not run (${String(e?.message || e)
+      .split("\n")[0]
+      .slice(0, 120)})`;
+    if (input.stop_hook_active !== true) {
+      console.error(`${why}. Fix this before you finish.`);
+      return 2;
+    }
+    console.log(JSON.stringify({ systemMessage: `The agent was let stop, but ${why}.` }));
+    return 0;
+  }
+}
+
 // ------------------------------------------------------------------------- main
 
 const HELP = `usage: node check.mjs [mode] [options]
@@ -2338,6 +2597,9 @@ modes (default: everything except mutation)
   --mutation    also run the diff-scoped mutation step (opt-in, advisory unless quality.json says otherwise)
   --preflight   branch fresh? tools present? quality.json and limits; always exits 0
   --size-alarm  one line: running diff against the PR size limit; always exits 0
+  --stop-hook   for an agent's Stop hook: --fast over what the session changed; exit 2 (once) while it fails
+  --edit-hook   for an agent's PostToolUse hook: lint and type-check the edited file's language, exit 2 on failure;
+                runs only where quality.json sets "edit_hook": true
 
 options
   --base REF       branch to judge against (default: GITHUB_BASE_REF, else origin/HEAD, main, master)
@@ -2361,6 +2623,8 @@ function parseArgs(argv) {
     summaryFile: "",
     preflight: false,
     sizeAlarm: false,
+    stopHook: false,
+    editHook: false,
     help: false,
     only: null,
   };
@@ -2376,6 +2640,8 @@ function parseArgs(argv) {
     else if (a === "--enforce") o.enforce = true;
     else if (a === "--preflight") o.preflight = true;
     else if (a === "--size-alarm") o.sizeAlarm = true;
+    else if (a === "--stop-hook") o.stopHook = true;
+    else if (a === "--edit-hook") o.editHook = true;
     else if (a === "--help" || a === "-h") o.help = true;
     else if (a === "--only") {
       if (!argv[i + 1]) bad.push("--only needs a value");
@@ -2402,7 +2668,14 @@ function parseArgs(argv) {
 export function main(argv, cwd = process.cwd(), env = process.env) {
   const cleanups = [];
   try {
-    return mainRun(argv, cwd, env, cleanups);
+    const { o, bad } = parseArgs(argv);
+    if (bad.length) {
+      console.error(`check: ${bad.join("; ")}\n\n${HELP}`);
+      return 2;
+    }
+    if (o.stopHook) return runHook(stopHook, o, cwd, env, cleanups);
+    if (o.editHook) return runHook(editHook, o, cwd, env, cleanups);
+    return mainRun(o, cwd, env, cleanups);
   } finally {
     for (const d of cleanups) {
       try {
@@ -2414,12 +2687,7 @@ export function main(argv, cwd = process.cwd(), env = process.env) {
   }
 }
 
-function mainRun(argv, cwd, env, cleanups) {
-  const { o, bad } = parseArgs(argv);
-  if (bad.length) {
-    console.error(`check: ${bad.join("; ")}\n\n${HELP}`);
-    return 2;
-  }
+function mainRun(o, cwd, env, cleanups) {
   if (o.help) {
     console.log(HELP);
     return 0;
@@ -2503,14 +2771,18 @@ function mainRun(argv, cwd, env, cleanups) {
     stepsWanted.splice(coverageAt, 1);
     stepsWanted.splice(stepsWanted.indexOf("test") + 1, 0, "coverage");
   }
-  const langs = detectLanguages(cwd);
+  const langs = o.hook?.lang ? [o.hook.lang] : detectLanguages(cwd);
   const rows = [];
-  const toStderr = o.json;
+  // A hook's caller reads stderr: everything a hooked run prints goes there.
+  const toStderr = o.json || Boolean(o.hook);
   const say = (s) => (toStderr ? console.error(s) : console.log(s));
 
   let scope = null,
     scopeName = "";
-  if (mode === "fast" && repo) {
+  if (o.hook) {
+    scope = o.hook.scope;
+    scopeName = "session's";
+  } else if (mode === "fast" && repo) {
     scope = stagedFiles(cwd);
     scopeName = "staged";
   } else if (cfg.lint_scope === "diff" && repo && mb) {
@@ -2714,6 +2986,15 @@ function mainRun(argv, cwd, env, cleanups) {
     }
   }
 
+  o.hook?.unchecked.push(
+    ...rows.filter((r) => r.status === "missing").map((r) => `${r.language} ${r.step}`),
+    ...uncovered(cwd, o.hook.scope, langs),
+  );
+
+  o.hook?.warned.push(
+    ...rows.filter((r) => r.status === "warn").map((r) => `${r.language} ${r.step}`),
+  );
+
   // ---- summary
   const label = {
     delegated: "DELEGATED",
@@ -2729,8 +3010,11 @@ function mainRun(argv, cwd, env, cleanups) {
   );
   const problems = [...ratcheted.violations];
   // Fail closed in one direction only: a head file that asks for strict_missing is believed when the base cannot be read.
-  if (unverified && cfgFile.raw && cfgFile.raw.strict_missing === true)
+  // A hook outside Git has no base to compare with, and the agent cannot make one: it is named, not failed.
+  if (o.hook && !repo) o.hook.unchecked.push("the ratchet (not a Git repository)");
+  else if (unverified && cfgFile.raw && cfgFile.raw.strict_missing === true)
     problems.push(`strict_missing: the ratchet could not be verified (${unverified})`);
+  else if (o.hook && unverified) o.hook.unchecked.push(`the ratchet (${unverified})`);
   if (!langs.length) {
     say(
       "check: no supported language found (looked in this directory for package.json, pyproject.toml/setup.py/setup.cfg/requirements.txt, Cargo.toml, go.mod)",

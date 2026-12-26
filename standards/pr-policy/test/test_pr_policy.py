@@ -156,20 +156,20 @@ class SizeRule(Base):
         self.assertNotIn("size", rules(d))
 
     def test_over_limit_is_flagged_and_fails_in_enforce(self):
-        h = self.r.commit({"src/app.ts": lines(450), "src/app.test.ts": lines(30)})
+        h = self.r.commit({"src/app.ts": lines(650), "src/app.test.ts": lines(30)})
         rc, d, _ = self.r.check(self.base, h)
         self.assertEqual(rc, 1)
         self.assertEqual(rules(d), ["size"])
 
     def test_limit_is_inclusive(self):
-        # src/app.ts has 1 line at base: 399 new lines is +399 -1 = 400, exactly the limit.
-        h = self.r.commit({"src/app.ts": lines(399)})
+        # src/app.ts has 1 line at base: 599 new lines is +599 -1 = 600, exactly the limit.
+        h = self.r.commit({"src/app.ts": lines(599)})
         rc, d, _ = self.r.check(self.base, h, "--labels", "no-test-needed", env=REASON)
-        self.assertEqual(d["stats"]["changed_lines"], 400)
+        self.assertEqual(d["stats"]["changed_lines"], 600)
         self.assertNotIn("size", rules(d))
-        h2 = self.r.commit({"src/app.ts": lines(400)})
+        h2 = self.r.commit({"src/app.ts": lines(600)})
         rc, d, _ = self.r.check(self.base, h2, "--labels", "no-test-needed", env=REASON)
-        self.assertEqual(d["stats"]["changed_lines"], 401)
+        self.assertEqual(d["stats"]["changed_lines"], 601)
         self.assertIn("size", rules(d))
 
     def test_lockfile_is_excluded(self):
@@ -278,7 +278,7 @@ class SourceSizeRule(Base):
 
     def test_limits_file_has_the_agreed_keys(self):
         lim = self.limits()
-        self.assertEqual(lim["max_source_lines"], 400)
+        self.assertEqual(lim["max_source_lines"], 600)
         self.assertEqual(lim["max_changed_lines"], 2000)
         self.assertEqual(lim["max_branch_age_days"], 2)
         self.assertIsInstance(lim["exclude"], dict)
@@ -305,21 +305,21 @@ class SourceSizeRule(Base):
         self.assertEqual(d["stats"]["source_lines"], 101)
         self.assertEqual(d["stats"]["changed_lines"], 1601)
 
-    def test_five_hundred_source_lines_fail_the_source_rule(self):
-        h = self.r.commit({"src/app.ts": lines(500), "src/app.test.ts": "t\n"})
+    def test_seven_hundred_source_lines_fail_the_source_rule(self):
+        h = self.r.commit({"src/app.ts": lines(700), "src/app.test.ts": "t\n"})
         rc, d, _ = self.r.check(self.base, h)
         self.assertEqual(rc, 1)
         self.assertEqual(rules(d), ["size"])
         self.assertIn("source", [f for f in d["findings"] if f["rule"] == "size"][0]["message"])
 
     def test_source_limit_is_inclusive(self):
-        h = self.r.commit({"src/app.ts": lines(399), "src/app.test.ts": "t\n"})  # +399 -1 = 400
+        h = self.r.commit({"src/app.ts": lines(599), "src/app.test.ts": "t\n"})  # +599 -1 = 600
         d = self.r.check(self.base, h)[1]
-        self.assertEqual(d["stats"]["source_lines"], 400)
+        self.assertEqual(d["stats"]["source_lines"], 600)
         self.assertNotIn("size", rules(d))
-        h2 = self.r.commit({"src/app.ts": lines(400)})
+        h2 = self.r.commit({"src/app.ts": lines(600)})
         d = self.r.check(self.base, h2)[1]
-        self.assertEqual(d["stats"]["source_lines"], 401)
+        self.assertEqual(d["stats"]["source_lines"], 601)
         self.assertIn("size", rules(d))
 
     def test_fixtures_docs_snapshots_generated_and_lockfiles_do_not_count_as_source(self):
@@ -338,11 +338,11 @@ class SourceSizeRule(Base):
         self.assertEqual(rules(d), ["size"])
 
     def test_unknown_extensions_count_as_source(self):
-        h = self.r.commit({"src/thing.zig": lines(450), "src/app.test.ts": "t\n"})
+        h = self.r.commit({"src/thing.zig": lines(650), "src/app.test.ts": "t\n"})
         d = self.r.check(self.base, h)[1]
-        self.assertEqual(d["stats"]["source_lines"], 450)
+        self.assertEqual(d["stats"]["source_lines"], 650)
         self.assertIn("size", rules(d))
-        h2 = self.r.commit({"scripts/run.weird": lines(450), "Makefile": lines(450)})
+        h2 = self.r.commit({"scripts/run.weird": lines(650), "Makefile": lines(650)})
         d = self.r.check(self.base, h2)[1]
         self.assertIn("size", rules(d))
 
@@ -355,9 +355,9 @@ class SourceSizeRule(Base):
         self.assertEqual(d["stats"]["source_lines"], 6)
 
     def test_a_source_dir_that_merely_contains_a_test_like_word_still_counts(self):
-        h = self.r.commit({"src/contest/engine.ts": lines(450), "src/attestation.ts": lines(10)})
+        h = self.r.commit({"src/contest/engine.ts": lines(650), "src/attestation.ts": lines(10)})
         d = self.r.check(self.base, h)[1]
-        self.assertGreaterEqual(d["stats"]["source_lines"], 460)
+        self.assertGreaterEqual(d["stats"]["source_lines"], 660)
         self.assertIn("size", rules(d))
 
     def test_binary_files_count_zero_in_both(self):
@@ -378,11 +378,11 @@ class SourceSizeRule(Base):
 
     def test_deleting_source_counts_as_source(self):
         self.r.git("checkout", "-q", "main")
-        b2 = self.r.commit({"src/big.ts": lines(600)}, "big")
+        b2 = self.r.commit({"src/big.ts": lines(700)}, "big")
         self.r.branch("deleter")
         h = self.r.commit({"src/big.ts": None, "src/app.test.ts": "t\n"})
         d = self.r.check(b2, h)[1]
-        self.assertEqual(d["stats"]["source_lines"], 600)
+        self.assertEqual(d["stats"]["source_lines"], 700)
         self.assertIn("size", rules(d))
 
     def test_override_label_with_reason_waives_both_limits(self):
@@ -392,14 +392,14 @@ class SourceSizeRule(Base):
         self.assertEqual([w["rule"] for w in d["waived"]], ["size"])
 
     def test_override_label_without_reason_does_not_waive_in_enforce(self):
-        h = self.r.commit({"src/app.ts": lines(500), "src/app.test.ts": "t\n"})
+        h = self.r.commit({"src/app.ts": lines(700), "src/app.test.ts": "t\n"})
         rc, d, _ = self.r.check(self.base, h, "--labels", json.dumps(["size/override"]))
         self.assertEqual(rc, 1)
 
 
     def test_repo_config_cannot_raise_the_source_limit(self):
         b2 = self.repo_with({"max_source_lines": 900})
-        h = self.r.commit({"src/app.ts": lines(500), "src/app.test.ts": "t\n"})
+        h = self.r.commit({"src/app.ts": lines(700), "src/app.test.ts": "t\n"})
         rc, d, _ = self.r.check(b2, h)
         self.assertEqual(rc, 1, d)
         self.assertIn("size", rules(d))
@@ -575,7 +575,7 @@ class CommentAwareSourceCount(Base):
         self.assertEqual(rc, 1, d)
 
     def test_the_source_message_says_what_is_not_counted(self):
-        rc, d = self.add("src/a.ts", lines(500))
+        rc, d = self.add("src/a.ts", lines(700))
         msg = [f["message"] for f in d["findings"] if f["rule"] == "size"][0]
         self.assertIn("comment", msg)
         self.assertIn("blank", msg)
@@ -805,10 +805,10 @@ class ReviewRound4(Base):
 
     # 1. non_source groups that name a directory or a pattern apply to non-code files only
     def test_code_in_a_fixtures_or_docs_directory_still_counts(self):
-        h = self.r.commit({"src/fixtures/real.ts": lines(300), "src/docs/handler.ts": lines(300),
+        h = self.r.commit({"src/fixtures/real.ts": lines(400), "src/docs/handler.ts": lines(400),
                            "src/x.test.ts": "t\n"})
         rc, d, _ = self.r.check(self.base, h)
-        self.assertEqual(d["stats"]["source_lines"], 600)
+        self.assertEqual(d["stats"]["source_lines"], 800)
         self.assertIn("size", rules(d))
 
     def test_code_in_a_docs_directory_needs_a_test(self):
@@ -1629,10 +1629,10 @@ class TestPathsAndMarkers(Base):
     src/testing/helpers.ts) and an unmarked file called *.generated.ts are source, and cost their lines."""
 
     def test_production_code_under_test_named_paths_counts(self):
-        h = self.r.commit({"src/tests/prod.ts": lines(200), "src/testing/helpers.ts": lines(200),
-                           "src/api.generated.ts": lines(200), "src/app.test.ts": "t\n"})
+        h = self.r.commit({"src/tests/prod.ts": lines(250), "src/testing/helpers.ts": lines(250),
+                           "src/api.generated.ts": lines(250), "src/app.test.ts": "t\n"})
         rc, d, _ = self.r.check(self.base, h)
-        self.assertEqual(d["stats"]["source_lines"], 600, d["stats"])
+        self.assertEqual(d["stats"]["source_lines"], 750, d["stats"])
         self.assertIn("size", rules(d))
         self.assertEqual(rc, 1)
 
@@ -1666,16 +1666,16 @@ class NulByteInTextSource(Base):
     """git calls any file with a NUL byte near its start binary. A text source must not be zeroed by that."""
 
     def test_a_text_source_with_a_nul_byte_counts_its_lines(self):
-        h = self.r.commit({"src/nul.ts": b"\x00\n" + lines(500).encode(), "src/nul.test.ts": "t\n"})
+        h = self.r.commit({"src/nul.ts": b"\x00\n" + lines(700).encode(), "src/nul.test.ts": "t\n"})
         rc, d, _ = self.r.check(self.base, h)
-        self.assertEqual(d["stats"]["source_lines"], 501, d["stats"])
+        self.assertEqual(d["stats"]["source_lines"], 701, d["stats"])
         self.assertIn("size", rules(d))
         self.assertEqual(rc, 1)
 
     def test_a_source_file_with_a_nul_and_invalid_utf8_still_counts_its_lines(self):
-        h = self.r.commit({"src/latin.ts": b"\x00\xff\n" + lines(500).encode(), "src/latin.test.ts": "t\n"})
+        h = self.r.commit({"src/latin.ts": b"\x00\xff\n" + lines(700).encode(), "src/latin.test.ts": "t\n"})
         d = self.r.check(self.base, h)[1]
-        self.assertEqual(d["stats"]["source_lines"], 501, d["stats"])
+        self.assertEqual(d["stats"]["source_lines"], 701, d["stats"])
         self.assertIn("size", rules(d))
 
     def test_a_text_file_of_unknown_type_with_a_nul_is_not_zeroed(self):
@@ -1839,11 +1839,11 @@ class NothingEscapesTheCount(Base):
     def test_a_path_that_is_not_utf8_is_counted_and_classified(self):
         name = os.fsdecode(b"src/caf\xe9.ts")
         try:
-            h = self.r.commit({name: lines(500) + "// c\n", "src/app.test.ts": "t\n"})
+            h = self.r.commit({name: lines(700) + "// c\n", "src/app.test.ts": "t\n"})
         except OSError:
             self.skipTest("this file system refuses names that are not UTF-8")
         rc, d, _ = self.r.check(self.base, h)
-        self.assertEqual((rc, stats(d)), (1, (500, 1, 0)), d)
+        self.assertEqual((rc, stats(d)), (1, (700, 1, 0)), d)
 
     def test_removed_lines_are_read_at_the_merge_base_not_at_the_base(self):
         self.r.git("checkout", "-q", "main")
@@ -1870,8 +1870,8 @@ class NothingEscapesTheCount(Base):
         for path in ("src/coverage/report.ts", "src/vendor/pay.ts", "src/third_party/x.ts", "src/notes.lock", "src/app.min.js",
                      "src/a.mts", "src/a.cts", "src/a.kts"):
             self.r.git("checkout", "-q", "-B", "case", self.base)
-            rc, d, _ = self.r.check(self.base, self.r.commit({path: lines(500)}))
-            self.assertEqual((rc, d["stats"]["source_lines"]), (1, 500), path)
+            rc, d, _ = self.r.check(self.base, self.r.commit({path: lines(700)}))
+            self.assertEqual((rc, d["stats"]["source_lines"]), (1, 700), path)
             if path.endswith("ts"):
                 self.assertIn("tests-with-change", rules(d), path)
 
@@ -1907,7 +1907,7 @@ class StringsThatLookLikeComments(unittest.TestCase):
 
 class DocsHoldNoConfig(unittest.TestCase):
     """Config lives once, in limits.json; the markdown points to it and never restates a value.
-    A guard, not proof: it catches digits (including 400.0) and the exact strings, not spelled-out numbers."""
+    A guard, not proof: it catches digits (including 600.0) and the exact strings, not spelled-out numbers."""
 
     def markdown_files(self):
         docs = os.path.join(os.path.dirname(os.path.dirname(ROOT)), "docs", "trunk-based-and-xp.md")
@@ -1937,7 +1937,7 @@ class DocsHoldNoConfig(unittest.TestCase):
                 elif isinstance(v, dict):
                     stack.extend(v.values())
         self.assertIn("size/override", strings)
-        self.assertIn(400, numbers)
+        self.assertIn(600, numbers)
         self.assertIn(2000, numbers)
         for path in self.markdown_files():
             with open(path, encoding="utf-8") as fh:

@@ -28,8 +28,9 @@ There are no placeholders: nothing has to be edited before use. A test fails on 
 
 - Agent instructions (seeds): every agent runs the check script's `--preflight` first, keeps diffs under
   the pull request size limit, and runs `--fast` before committing.
-- `.claude/settings.json` with **hooks only**: `SessionStart` runs the preflight, `Stop` runs the size alarm (both do nothing
-  if the check script is absent). No permission, allow, deny, env or model settings; nothing that approves tool use.
+- `.claude/settings.json` with **hooks only**: `SessionStart` runs the preflight, `PostToolUse` checks an edit (only where
+  `quality.json` turns it on) and `Stop` runs the fast check (all do nothing if the check script is absent). They
+  do not run in Project threads or multi-repository sessions, so they are a help, not a gate. No permission, allow, deny, env or model settings; nothing that approves tool use.
   This is agent configuration the owner approved explicitly.
 - An ignore file, and a small source file with its test for the language and repo type, so CI is green from the first
   commit. Replace them with the real code. A test assembles, installs and runs every one of them.

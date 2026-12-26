@@ -85,8 +85,11 @@ export const GOOD_SETTINGS = {
     SessionStart: [
       { hooks: [{ type: "command", command: "[ -f standards/check/check.mjs ] && node standards/check/check.mjs --preflight || true" }] },
     ],
+    PostToolUse: [
+      { matcher: "Edit|Write", hooks: [{ type: "command", command: "cd \"${CLAUDE_PROJECT_DIR:-.}\" && if [ -f standards/check/check.mjs ]; then node standards/check/check.mjs --edit-hook; fi" }] },
+    ],
     Stop: [
-      { hooks: [{ type: "command", command: "[ -f standards/check/check.mjs ] && node standards/check/check.mjs --size-alarm || true" }] },
+      { hooks: [{ type: "command", command: "cd \"${CLAUDE_PROJECT_DIR:-.}\" && if [ -f standards/check/check.mjs ]; then node standards/check/check.mjs --stop-hook; fi" }] },
     ],
   },
 };
