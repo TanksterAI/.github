@@ -1369,6 +1369,22 @@ test("apply_patch: a header may be indented, as Codex reads it", () => {
   refused(["apply_patch <<'EOF'\n*** Begin Patch\n  *** Add File: n.js\n+x\n*** End Patch\nEOF"], repo());
 });
 
+test("apply_patch: lines are split and trimmed as Codex does, by Rust's whitespace", () => {
+  const patch = (body: string) => pre("apply_patch", { command: `*** Begin Patch\n${body}\n*** End Patch` }, repo());
+  for (const body of [
+    "\u0085*** Add File: n.js\n+x",
+    "*** Add File: n.js\u0085\n+x",
+    "*** Add File: n.js \u0085\r\n+x",
+    "*** Update File: a.ts\n\u0085*** Move to: a.mjs",
+    "*** Update File: a.ts\n*** Move to: a.mjs\u0085",
+    // Only a newline ends a line, so these are part of the name.
+    "*** Add File: a\u2028b.js\n+x",
+    "*** Add File: a\rb.js\n+x",
+  ]) {
+    assert.equal(patch(body).status, 2, JSON.stringify(body));
+  }
+});
+
 describe("a remote that is not called `origin`", () => {
   function upstream(owner = "TanksterAI"): string {
     const dir = repo(owner);

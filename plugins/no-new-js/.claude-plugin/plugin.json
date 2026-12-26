@@ -1,6 +1,6 @@
 {
   "name": "no-new-js",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "Stops an agent adding JavaScript to Tankster AI code, before the file is written where the app runs hooks.",
   "author": { "name": "Tankster AI" }
 }

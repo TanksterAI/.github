@@ -212,8 +212,12 @@ const answers: Ask = {
 /** For the owner's computer, which this hook cannot ask. */
 const deaf: Ask = { alias: () => null, top: () => null };
 
+// What Rust's `char::is_whitespace` counts: unlike `\s`, U+0085 and not U+FEFF.
+const padding = /^\p{White_Space}+|\p{White_Space}+$/gu;
+
+/** The files a patch adds or renames to. As Codex does, only a newline ends a line, and each is trimmed. */
 function patchTargets(patch: string): string[] {
-  return [...patch.matchAll(/^\s*\*\*\* (?:Add File|Move to): (.+)$/gm)].map((m) => (m[1] ?? "").trim());
+  return patch.split("\n").flatMap((line) => /^\*\*\* (?:Add File|Move to): (.+)$/s.exec(line.replace(padding, ""))?.[1] ?? []);
 }
 
 const within = (dir: string, parent: string) => dir === parent || dir.startsWith(`${parent}/`);
