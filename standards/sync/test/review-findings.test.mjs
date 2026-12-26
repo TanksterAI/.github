@@ -232,6 +232,23 @@ test("another closed-types.ts holds back the rules that import it, the config th
   assert.ok(order[0] >= 0, changed.join());
 });
 
+test("nothing that loads match-rules.ts is written when the file it imports changes between the plan and the write", () => {
+  const std = withEntryPoints();
+  const types = "standards/lint/closed-types.ts";
+  put(std, "lint/closed-types.ts", "// the standard's types\n");
+  rewriteManifest(std, (m) => {
+    m.files.push({ path: types, source: "lint/closed-types.ts", root: "standards", mode: "managed", languages: "all" });
+  });
+  const t = makeTarget("node");
+  assert.equal(sync(std, t, "--write").code, 0);
+  for (const path of [ESLINT, ...ENTRY_POINTS]) rmSync(join(t, path));
+  const p = planFor(std, t);
+  put(t, types, "// appeared after the plan\n");
+  const changed = apply(p);
+  for (const path of [ESLINT, ...ENTRY_POINTS]) assert.ok(!changed.includes(path) && !exists(t, path), path);
+  assert.deepEqual(blockedOf(p, changed), [ENTRY_POINTS[0], ESLINT, ENTRY_POINTS[1]]);
+});
+
 test("a managed file edited after the plan is not overwritten, and the lock does not claim it was", () => {
   const std = makeStandards();
   const t = makeTarget("node");

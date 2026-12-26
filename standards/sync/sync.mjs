@@ -1317,6 +1317,12 @@ export function apply(p) {
     return d ? 1 + depth(d.on) : 0;
   };
   const order = (f) => (f.path === LOCK_PATH ? DEPENDENTS.length + 1 : depth(f.path));
+  // Everything a file needs, all the way down, must be what this run planned to leave there: the standard's
+  // file, or a kept edit.
+  const intact = (f) => {
+    const needed = p.files.find((x) => x.path === needs(f)?.on);
+    return !needed || (hashNow(p.targetRoot, needed.path) === (p.skipped(needed) ? needed.seen : needed.hash) && intact(needed));
+  };
   for (const f of [...p.files].sort((a, b) => order(a) - order(b))) {
     let data = null;
     let absent = false;
@@ -1330,10 +1336,8 @@ export function apply(p) {
     } else if (f.mode === "seed") {
       // A seed is written once: whatever has appeared there, or does the same job, is the repository's.
       if (f.state === "seed-missing" && hashNow(p.targetRoot, f.path) === null && !equivalentsOf(f.entry, p.targetRoot).length) {
-        // What it imports must be what this run planned to leave there: the standard's file, or a kept edit.
-        const needed = p.files.find((x) => x.path === needs(f)?.on);
-        if (needed && hashNow(p.targetRoot, needed.path) !== (p.skipped(needed) ? needed.seen : needed.hash)) refuse(f);
-        else data = f.content;
+        if (intact(f)) data = f.content;
+        else refuse(f);
       }
       absent = true;
     } else if (f.mode === "append-if-absent") {
@@ -1350,9 +1354,7 @@ export function apply(p) {
       absent = cur === null;
       if (cur === f.hash) continue;
       const shadowed = cur === null && equivalentsOf(f.entry, p.targetRoot).length > 0;
-      const needed = p.files.find((x) => x.path === needs(f)?.on);
-      const otherDependency = needed && hashNow(p.targetRoot, needed.path) !== needed.hash;
-      if (cur !== f.seen || shadowed || otherDependency) refuse(f);
+      if (cur !== f.seen || shadowed || !intact(f)) refuse(f);
       else data = f.content;
     }
     if (data === null) continue;
