@@ -378,6 +378,16 @@ class Feedback(unittest.TestCase):
                 for body in self.bodies(posts):
                     self.assertIn("could not be confirmed on this pull request", body)
 
+    def test_replies_are_replaced_when_the_pull_request_cannot_be_read(self):
+        self.threads()
+        self.fixture["remote"] = None
+        # A copy that reports the failed lookup as a check also fails the run.
+        status = 1 if "Could not verify" in WORKFLOW.read_text() else 0
+        posts = self.apply(self.ACTIONS, status=status)
+        self.assertEqual([p["path"] for p in posts], self.ALL)
+        for body in self.bodies(posts):
+            self.assertIn("could not be confirmed on this pull request", body)
+
     def test_replies_for_published_work_are_posted_as_written(self):
         self.threads()
         self.commit({"a.py": "fixed"})
