@@ -18,17 +18,32 @@ node_major() { node -p 'process.versions.node.split(".")[0]' 2>/dev/null; }
 
 # Node replaces the preinstalled one in place, so PATH and global packages keep working.
 install_node() {
-  [ "$(node_major)" = "$NODE_MAJOR" ] && return 0
-  local d f prefix=/usr/local base="https://nodejs.org/dist/latest-v${NODE_MAJOR}.x"
+  local d f rc prefix=/usr/local base="https://nodejs.org/dist/latest-v${NODE_MAJOR}.x"
   command -v node >/dev/null && prefix=$(dirname "$(dirname "$(command -v node)")")
+  # The marker stays behind if a copy stops half way, so the next run repeats it.
+  local marker="$prefix/.tankster-node-incomplete"
+  [ "$(node_major)" = "$NODE_MAJOR" ] && [ ! -e "$marker" ] && return 0
   d=$(mktemp -d)
   (cd "$d" && curl -fsSL -O "$base/SHASUMS256.txt" &&
     f=$(grep -o "node-v[0-9.]*-linux-x64\.tar\.xz" SHASUMS256.txt | head -1) &&
     curl -fsSL -O "$base/$f" && grep " $f\$" SHASUMS256.txt | sha256sum -c - >/dev/null &&
     mkdir node && tar -xJf "$f" -C node --strip-components=1 --no-same-owner &&
-    $SUDO rm -rf "$prefix/lib/node_modules/npm" && $SUDO cp -a --remove-destination node/bin node/include node/lib node/share "$prefix/")
-  rm -rf "$d"; hash -r
-  [ "$(node_major)" = "$NODE_MAJOR" ]
+    $SUDO touch "$marker" && $SUDO rm -rf "$prefix/lib/node_modules/npm" &&
+    $SUDO cp -a --remove-destination node/bin node/include node/lib node/share "$prefix/" &&
+    $SUDO rm -f "$marker")
+  rc=$?; rm -rf "$d"; hash -r
+  [ "$rc" -eq 0 ] && [ "$(node_major)" = "$NODE_MAJOR" ]
+}
+
+install_lefthook() {
+  [ "$(lefthook version 2>/dev/null)" = "$LEFTHOOK_VERSION" ] && return 0
+  local bin
+  npm install -g "lefthook@$LEFTHOOK_VERSION" >/dev/null 2>&1 || return 1
+  bin="$(npm prefix -g)/bin/lefthook"
+  # With a /usr/local prefix this is already the destination.
+  [ "$bin" = /usr/local/bin/lefthook ] || $SUDO ln -sfn "$bin" /usr/local/bin/lefthook || return 1
+  hash -r
+  [ "$(lefthook version 2>/dev/null)" = "$LEFTHOOK_VERSION" ]
 }
 
 release_tool() { # name version url sha256
@@ -52,12 +67,17 @@ install_hooks() {
 #!/bin/sh
 # tankster-hook
 case "$(git config --get remote.origin.url)" in
-  https://github.com/TanksterAI/* | https://github.com/rishitank/* | git@github.com:TanksterAI/* | git@github.com:rishitank/*) ;;
+  https://github.com/TanksterAI/* | https://github.com/rishitank/* | git@github.com:TanksterAI/* | git@github.com:rishitank/* | \
+  ssh://git@github.com/TanksterAI/* | ssh://git@github.com/rishitank/* | \
+  ssh://git@github.com:22/TanksterAI/* | ssh://git@github.com:22/rishitank/*) ;;
   *) exit 0 ;;
 esac
 top=$(git rev-parse --show-toplevel) || exit 0
-for config in lefthook.yml lefthook.yaml .lefthook.yml .lefthook.yaml; do
-  [ -f "$top/$config" ] && exec lefthook run "$(basename "$0")" --no-auto-install "$@"
+for config in "$top"/lefthook.* "$top"/.lefthook.* "$top"/.config/lefthook.*; do
+  case "$config" in *.yml | *.yaml | *.toml | *.json | *.jsonc) ;; *) continue ;; esac
+  [ -f "$config" ] || continue
+  command -v lefthook >/dev/null || { echo "tankster-hook: lefthook is missing, checks skipped" >&2; exit 0; }
+  exec lefthook run "$(basename "$0")" --no-auto-install "$@"
 done
 exit 0
 HOOK
@@ -89,15 +109,14 @@ WRAP
 main() {
   local b
   install_node || failed+=(node)
-  [ "$(lefthook version 2>/dev/null)" = "$LEFTHOOK_VERSION" ] ||
-    { npm install -g "lefthook@$LEFTHOOK_VERSION" >/dev/null 2>&1 &&
-      $SUDO ln -sfn "$(npm prefix -g)/bin/lefthook" /usr/local/bin/lefthook; } || failed+=(lefthook)
+  install_lefthook || failed+=(lefthook)
   command -v shellcheck >/dev/null || { $SUDO apt-get update -q >/dev/null 2>&1; $SUDO apt-get install -y -q shellcheck >/dev/null 2>&1; } || failed+=(shellcheck)
   release_tool actionlint 1.7.7 https://github.com/rhysd/actionlint/releases/download/v1.7.7/actionlint_1.7.7_linux_amd64.tar.gz "$ACTIONLINT_SHA" || failed+=(actionlint)
   release_tool gitleaks 8.30.1 https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/gitleaks_8.30.1_linux_x64.tar.gz "$GITLEAKS_SHA" || failed+=(gitleaks)
-  for b in /usr/lib/postgresql/*/bin/pg_ctl; do
-    [ -x "$b" ] && $SUDO ln -sf "$b" "${b%pg_ctl}initdb" /usr/local/bin/
-  done
+  b=$(printf '%s\n' /usr/lib/postgresql/*/bin/pg_ctl | sort -V | tail -1)
+  if [ -x "$b" ]; then
+    $SUDO ln -sf "$b" "${b%pg_ctl}initdb" /usr/local/bin/ || failed+=(postgresql)
+  fi
   install_hooks || failed+=(hooks)
   install_docker_starter || failed+=(docker)
 
