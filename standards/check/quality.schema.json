@@ -97,6 +97,11 @@
       "minLength": 1,
       "description": "Name of the lint profile the repository adopted. Written by the repository template; check.mjs only validates it and does not read it."
     },
+    "edit_hook": {
+      "description": "Run lint and type-check after each file an agent edits (check.mjs --edit-hook) and stop it with exit 2 on failure. Turn it on once the repository passes both; it cannot be turned off again.",
+      "type": "boolean",
+      "default": false
+    },
     "trunk": {
       "type": "boolean",
       "description": "Whether the repository follows the trunk-based rules. Written by the repository template; check.mjs only validates it, the pull request policy applies the rules."
