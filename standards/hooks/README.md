@@ -16,7 +16,8 @@ of these, per rule and per file:
 
 Findings already in the file do not block, and may only shrink. Files CI does not scan are left
 alone: the ignore list, git-ignored files, and a repository whose `origin` is not ours (`REMOTE` in
-`agents.ts`; a repository with no `origin` is judged). A write to a code file that the hook cannot
+`agents.ts`; a repository with no `origin` is judged). A repository here is a folder with a `.git`.
+No git command reads its config, which can name programs for git to run. A write to a code file that the hook cannot
 read or judge is refused, and so is every code write when the pinned ast-grep is not on `PATH`. Only
 absolute `PATH` entries are searched, and no copy inside the judged repository is ever run.
 
@@ -31,7 +32,12 @@ must match exactly. Codex also accepts differences in spacing and punctuation; t
 - A write tool that is neither named in `WRITE_TOOLS` (`changes.ts`) nor sends a file path with the
   text in a field the reader knows. It is taken for a read and allowed.
 - A repository reached through an address `REMOTE` does not list, such as an SSH host alias: it is
-  taken for another owner's.
+  taken for another owner's. So is one whose `origin` only `url.insteadOf` turns into ours, since the
+  address is read as written.
+- Anything a repository's own config says about what is ignored (`core.excludesFile`,
+  `core.ignoreCase`) or where its work tree is (`core.worktree`): it is not read.
+- A repository that downloaded or unpacked files can carry its own `.git`, and with it any origin and
+  ignore rules.
 - Anything only ESLint, Biome, Ruff, Clippy or a type checker reports.
 - One finding removed while another of the same rule is added.
 - An agent that changes what the hook reads: `.gitignore`, the remote address, the allow-list, the
@@ -58,11 +64,21 @@ only if the agent names its fields in a new way.
 Every adapter is tested with a payload modelled on the vendor's documentation; where the table says
 the write fields are undocumented, the field names are assumed. **None has been run inside its agent.**
 
+<<<<<<< HEAD
 The files under `generated/` are not active. A repository uses one by holding a copy at that path,
 beside this kit at `standards/`. The standards sync does not copy them yet. Each command runs the kit
 of the nearest repository, from the current folder outwards, whose `origin` is ours, so another
 owner's clone inside it cannot supply the script; where there is none (a fork, or no `origin`) every
 write is refused. A downloaded folder whose own `.git` claims our address is trusted.
+=======
+Only Claude's config, the plugin's `hooks.json`, is written here; the others are not active. Each of
+their commands runs the kit at `standards/` of the nearest repository, from the current folder
+outwards, whose `origin` is ours, so another owner's clone inside it cannot supply the script; where
+there is none (a fork, or no `origin`) every write is refused. A downloaded folder whose own `.git`
+claims our address is trusted, and its script is run. A committed folder laid out as a git directory
+is not a repository to these commands. The agent's own git commands, and its own start-up, are outside
+this hook's control: a hostile folder's config can still run programs through those.
+>>>>>>> feat/write-time-hooks
 
 ## Claude setup
 

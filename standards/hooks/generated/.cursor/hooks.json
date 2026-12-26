@@ -3,7 +3,7 @@
   "hooks": {
     "preToolUse": [
       {
-        "command": "k=; d=$(git rev-parse --show-toplevel 2>/dev/null); while [ -n \"$d\" ] && [ -z \"$k\" ]; do if git -C \"$d\" remote get-url origin 2>/dev/null | grep -qiE '^((https?|ssh|git)://([^@/]*@)?(ssh\\.)?github\\.com(:[0-9]+)?/|([^@/]*@)?github\\.com:|https?://([^@/]*@)?(127\\.0\\.0\\.1|localhost)(:[0-9]+)?/git/)(TanksterAI|rishitank)/[^/]+/?$' && [ -f \"$d/standards/hooks/write-guard.ts\" ]; then k=\"$d/standards/hooks/write-guard.ts\"; fi; [ \"$d\" = / ] && break; d=$(git -C \"$d/..\" rev-parse --show-toplevel 2>/dev/null); done; [ -n \"$k\" ] && node \"$k\" cursor || exit 2",
+        "command": "k=; d=$(pwd -P); while [ -z \"$k\" ]; do g=\"$d/.git\"; if [ -f \"$g\" ]; then g=$(sed -n 's/^gitdir: //p' \"$g\"); case \"$g\" in /*) ;; *) g=\"$d/$g\" ;; esac; fi; if [ -f \"$g/commondir\" ]; then c=$(cat \"$g/commondir\"); case \"$c\" in /*) g=\"$c\" ;; *) g=\"$g/$c\" ;; esac; fi; if GIT_DIR=/dev/null git config --file \"$g/config\" --get remote.origin.url 2>/dev/null | grep -qiE '^((https?|ssh|git)://([^@/]*@)?(ssh\\.)?github\\.com(:[0-9]+)?/|([^@/]*@)?github\\.com:|https?://([^@/]*@)?(127\\.0\\.0\\.1|localhost)(:[0-9]+)?/git/)(TanksterAI|rishitank)/[^/]+/?$' && [ -f \"$d/standards/hooks/write-guard.ts\" ]; then k=\"$d/standards/hooks/write-guard.ts\"; fi; [ \"$d\" = / ] && break; d=$(dirname \"$d\"); done; [ -n \"$k\" ] && node \"$k\" cursor || exit 2",
         "matcher": "Write|Edit",
         "failClosed": true,
         "timeout": 60

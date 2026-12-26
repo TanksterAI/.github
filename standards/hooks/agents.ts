@@ -21,13 +21,18 @@ export const REMOTE =
 
 /**
  * Sets $k to the kit of the nearest repository, from here outwards, whose origin is ours. The nearest
- * repository alone may be someone else's clone inside ours, and its "kit" would be run.
+ * repository alone may be someone else's clone inside ours, and its "kit" would be run. No git command
+ * here reads a repository's config, which can name programs to run: a repository is a folder with a
+ * `.git`, which no commit can carry, and `git config --file` reads its origin as plain text.
  */
-const FIND =
-  `k=; d=$(git rev-parse --show-toplevel 2>/dev/null); while [ -n "$d" ] && [ -z "$k" ]; do ` +
-  `if git -C "$d" remote get-url origin 2>/dev/null | grep -qiE '${REMOTE}' && [ -f "$d/standards/hooks/write-guard.ts" ]; ` +
-  `then k="$d/standards/hooks/write-guard.ts"; fi; [ "$d" = / ] && break; ` +
-  `d=$(git -C "$d/.." rev-parse --show-toplevel 2>/dev/null); done; [ -n "$k" ] && node "$k"`;
+const FIND = [
+  `k=; d=$(pwd -P); while [ -z "$k" ]; do g="$d/.git"`,
+  // A linked worktree or submodule: `.git` is a file naming the folder, which may name a shared one.
+  `if [ -f "$g" ]; then g=$(sed -n 's/^gitdir: //p' "$g"); case "$g" in /*) ;; *) g="$d/$g" ;; esac; fi`,
+  `if [ -f "$g/commondir" ]; then c=$(cat "$g/commondir"); case "$c" in /*) g="$c" ;; *) g="$g/$c" ;; esac; fi`,
+  `if GIT_DIR=/dev/null git config --file "$g/config" --get remote.origin.url 2>/dev/null | grep -qiE '${REMOTE}' && [ -f "$d/standards/hooks/write-guard.ts" ]; then k="$d/standards/hooks/write-guard.ts"; fi`,
+  `[ "$d" = / ] && break; d=$(dirname "$d"); done; [ -n "$k" ] && node "$k"`,
+].join("; ");
 /** Any failure to run, a missing Node or kit included, exits 2: the refusal every agent but one reads. */
 const run = (name: string) => `${FIND} ${name} || exit 2`;
 

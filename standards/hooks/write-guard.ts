@@ -3,9 +3,9 @@
 // none is restated here. Each file is judged before and after the call, per rule, so existing findings
 // never block and may only shrink. Anything that cannot be judged is refused.
 import { spawnSync } from "node:child_process";
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { basename, delimiter, dirname, extname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { basename, delimiter, dirname, extname, isAbsolute, join, relative, resolve } from "node:path";
 import { AGENTS, REMOTE } from "./agents.ts";
 import { changes, type Input } from "./changes.ts";
 
@@ -37,10 +37,10 @@ function from(file: string, pattern: RegExp): string {
 
 const pin = (): string => from("python/versions.toml", /^ast-grep-cli = "([^"]+)"/m);
 
-function run(command: string, args: string[], options: { cwd?: string; input?: string } = {}) {
+function run(command: string, args: string[], options: { cwd?: string; input?: string; env?: Record<string, string> } = {}) {
   // A relative PATH entry would run a program out of the folder being judged.
   const PATH = (process.env.PATH ?? "").split(delimiter).filter((entry) => isAbsolute(entry)).join(delimiter);
-  const env = { ...process.env, PATH, LC_ALL: "C" };
+  const env = { ...process.env, ...options.env, PATH, LC_ALL: "C" };
   return spawnSync(command, args, { ...options, encoding: "utf8", timeout: 20_000, maxBuffer: 1 << 28, env });
 }
 
@@ -153,8 +153,54 @@ function real(path: string): string {
   return join(real(dirname(path)), basename(path));
 }
 
-function git(dir: string, ...args: string[]) {
-  return run("git", ["-C", dir, ...args]);
+// No git command here reads the judged folder's config: git runs programs that a config names
+// (core.fsmonitor, core.sshCommand for a lazy fetch), and a committed folder can be laid out to have one.
+
+type Repository = { top: string; gitDir: string; common: string };
+
+/** The work tree holding `dir`, found by its `.git`, which no commit can carry. */
+function repository(dir: string): Repository | null {
+  for (let top = dir; ; top = dirname(top)) {
+    const dot = join(top, ".git");
+    const found = statSync(dot, { throwIfNoEntry: false });
+    if (found) {
+      // A linked worktree or submodule has a file that names the folder.
+      const gitDir = found.isDirectory() ? dot : resolve(top, /^gitdir: (.+)$/m.exec(readFileSync(dot, "utf8"))?.[1] ?? "");
+      if (existsSync(join(gitDir, "HEAD"))) {
+        const link = join(gitDir, "commondir");
+        return { top, gitDir, common: existsSync(link) ? resolve(gitDir, readFileSync(link, "utf8").trim()) : gitDir };
+      }
+    }
+    if (dirname(top) === top) return null;
+  }
+}
+
+/** The `origin` address as the config file says it, or "" when it names none. */
+function origin({ common }: Repository): string {
+  const args = ["config", "--file", join(common, "config"), "--get", "remote.origin.url"];
+  const r = run("git", args, { cwd: AT_HOME, env: { GIT_DIR: "/dev/null" } });
+  if (r.status !== 0 && r.status !== 1) throw new Error(`git did not run: ${r.error?.message ?? r.stderr}`);
+  return r.stdout.trim();
+}
+
+/**
+ * git's own answer, from an empty git directory of ours that borrows the repository's index, so a
+ * tracked file is never ignored, and its info/exclude. Any failure means not ignored: it is judged.
+ */
+function ignored({ top, gitDir, common }: Repository, rel: string): boolean {
+  const own = mkdtempSync(join(tmpdir(), "write-guard-git-"));
+  try {
+    for (const part of ["objects", "refs", "info"]) mkdirSync(join(own, part));
+    writeFileSync(join(own, "HEAD"), "ref: refs/heads/none\n");
+    const exclude = join(common, "info", "exclude");
+    if (existsSync(exclude)) copyFileSync(exclude, join(own, "info", "exclude"));
+    // The settings off here could only come from the user's own config; no missing object is fetched.
+    const args = ["-c", "core.fsmonitor=false", "--git-dir", own, "--work-tree", top, "check-ignore", "-q", "--", rel];
+    const env = { GIT_INDEX_FILE: join(gitDir, "index"), GIT_ALLOW_PROTOCOL: "none" };
+    return run("git", args, { cwd: top, env }).status === 0;
+  } finally {
+    rmSync(own, { recursive: true, force: true });
+  }
 }
 
 /** The file to judge, or null when CI would not: another language, another owner, or git-ignored. */
@@ -165,17 +211,13 @@ function target(filePath: string): Target | null {
   if (!language) return null;
   let dir = dirname(path);
   while (!existsSync(dir)) dir = dirname(dir);
-  const found = git(dir, "rev-parse", "--show-toplevel");
-  if (found.error) throw new Error(`git did not run: ${found.error.message}`);
-  if (found.status !== 0) return { path, rel: join(basename(dirname(path)), basename(path)), top: null, language };
-  const top = found.stdout.trim();
-  const url = git(top, "remote", "get-url", "origin").stdout.trim();
+  const found = repository(dir);
+  if (!found) return { path, rel: join(basename(dirname(path)), basename(path)), top: null, language };
   // No origin is a new repository of ours; any other address is one CI does not scan.
+  const url = origin(found);
   if (url && !new RegExp(REMOTE, "i").test(url)) return null;
-  const rel = relative(top, path);
-  // core.worktree can name a folder the file is not in; the copy to scan would then land outside its own.
-  if (isAbsolute(rel) || rel === ".." || rel.startsWith(`..${sep}`)) throw new Error(`${path} is outside the work tree git names, ${top}`);
-  return git(top, "check-ignore", "-q", "--", rel).status === 0 ? null : { path, rel, top, language };
+  const rel = relative(found.top, path);
+  return ignored(found, rel) ? null : { path, rel, top: found.top, language };
 }
 
 async function findings(command: string, file: Target, content: string): Promise<Finding[]> {
