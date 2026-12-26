@@ -40,7 +40,7 @@ check: osv-scanner covers those). All are free and open source.
 | `mutants.toml` | `.cargo/mutants.toml` | nextest, timeouts, exclusions, sharding notes |
 | `proptest_example.rs` | a crate's `tests/` | the shape of a property test |
 | `commands.toml` | read by CI, hooks and tests | the exact commands every repo exposes; `commands.md` explains them |
-| `versions.toml` | not copied | the pinned toolchain and tool versions, written once |
+| `versions.toml` | `standards/rust/` | the pinned toolchain and tool versions, written once |
 | `test/` | not copied | proves all of the above on a fixture crate and on bad and good samples |
 
 ## Adopt in a repo
