@@ -1,0 +1,16 @@
+{
+  "write-guard": {
+    "PreToolUse": [
+      {
+        "matcher": "write_file|edit_file",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "k=; d=$(git rev-parse --show-toplevel 2>/dev/null); while [ -n \"$d\" ] && [ -z \"$k\" ]; do if git -C \"$d\" remote get-url origin 2>/dev/null | grep -qiE '^((https?|ssh|git)://([^@/]*@)?(ssh\\.)?github\\.com(:[0-9]+)?/|([^@/]*@)?github\\.com:|https?://([^@/]*@)?(127\\.0\\.0\\.1|localhost)(:[0-9]+)?/git/)(TanksterAI|rishitank)/[^/]+/?$' && [ -f \"$d/standards/hooks/write-guard.ts\" ]; then k=\"$d/standards/hooks/write-guard.ts\"; fi; [ \"$d\" = / ] && break; d=$(git -C \"$d/..\" rev-parse --show-toplevel 2>/dev/null); done; [ -n \"$k\" ] && node \"$k\" antigravity || printf '%s' '{\"decision\":\"deny\",\"reason\":\"write-guard could not run\"}'",
+            "timeout": 60
+          }
+        ]
+      }
+    ]
+  }
+}
