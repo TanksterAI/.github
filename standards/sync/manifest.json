@@ -139,10 +139,10 @@
     {"path": "standards/lint/ast-grep/go/rules/test-without-assert.yml", "source": "lint/ast-grep/go/rules/test-without-assert.yml", "root": "standards", "mode": "managed", "bundle": "write-guard"},
     {"path": "standards/go/commands.toml", "source": "go/commands.toml", "root": "standards", "mode": "managed", "bundle": "write-guard"},
     {"path": "standards/rust/unsafe-allowlist.py", "source": "rust/unsafe-allowlist.py", "root": "standards", "mode": "managed", "bundle": "write-guard"},
-    {"path": ".codex/hooks.json", "source": "hooks/generated/.codex/hooks.json", "root": "standards", "mode": "managed", "bundle": "write-guard"},
-    {"path": ".cursor/hooks.json", "source": "hooks/generated/.cursor/hooks.json", "root": "standards", "mode": "managed", "bundle": "write-guard"},
-    {"path": ".github/hooks/write-guard.json", "source": "hooks/generated/.github/hooks/write-guard.json", "root": "standards", "mode": "managed", "bundle": "write-guard"},
-    {"path": ".gemini/settings.json", "source": "hooks/generated/.gemini/settings.json", "root": "standards", "mode": "managed", "bundle": "write-guard"},
-    {"path": ".agents/hooks.json", "source": "hooks/generated/.agents/hooks.json", "root": "standards", "mode": "managed", "bundle": "write-guard"}
+    {"path": ".codex/hooks.json", "source": "hooks/generated/.codex/hooks.json", "root": "standards", "mode": "managed", "bundle": "write-guard", "merge": "json"},
+    {"path": ".cursor/hooks.json", "source": "hooks/generated/.cursor/hooks.json", "root": "standards", "mode": "managed", "bundle": "write-guard", "merge": "json"},
+    {"path": ".github/hooks/write-guard.json", "source": "hooks/generated/.github/hooks/write-guard.json", "root": "standards", "mode": "managed", "bundle": "write-guard", "merge": "json"},
+    {"path": ".gemini/settings.json", "source": "hooks/generated/.gemini/settings.json", "root": "standards", "mode": "managed", "bundle": "write-guard", "merge": "json"},
+    {"path": ".agents/hooks.json", "source": "hooks/generated/.agents/hooks.json", "root": "standards", "mode": "managed", "bundle": "write-guard", "merge": "json"}
   ]
 }

@@ -79,23 +79,9 @@ test("a synced repository with no origin of ours warns and allows, whichever age
   }
 });
 
-for (const [name, agent] of CONFIGS) {
-  test(`${name}: a repository's own config is never written over, and nothing of the bundle goes in beside it`, () => {
-    const target = empty();
-    const path = inRepo(agent.file);
-    put(target, path, '{"own":true}\n');
-    const r = sync(REAL_STANDARDS, target, "--write");
-    assert.equal(r.code, 3, r.stderr);
-    assert.equal(read(target, path), '{"own":true}\n');
-    for (const e of BUNDLE.filter((x) => x.path !== path)) assert.ok(!exists(target, e.path), e.path);
-    assert.match(states(r).get("standards/hooks/write-guard.ts")?.detail ?? "", /together or not at all/);
-    assert.ok(exists(target, ".editorconfig"), "what is not in the bundle is still synced");
-  });
-}
-
 test("files a language needs anyway are written while the bundle is held back", () => {
   const target = makeTarget("node");
-  put(target, ".gemini/settings.json", "{}\n");
+  put(target, ".gemini/settings.json", "// mine\n{}\n");
   assert.equal(sync(REAL_STANDARDS, target, "--write").code, 3);
   assert.ok(exists(target, "standards/lint/house.mjs"));
   assert.ok(exists(target, "standards/lint/lint.config.json"));
@@ -128,22 +114,4 @@ test("a repository's own file inside the kit holds every config back", () => {
   put(target, "standards/hooks/write-guard.ts", "// mine\n");
   assert.equal(sync(REAL_STANDARDS, target, "--write").code, 3);
   for (const [, agent] of CONFIGS) assert.ok(!exists(target, inRepo(agent.file)));
-});
-
-test("a synced config the repository then edits is kept, and stays kept", () => {
-  const target = makeTarget("node");
-  assert.equal(sync(REAL_STANDARDS, target, "--write").code, 0);
-  const own = '{"hooks":{"own":[]}}\n';
-  put(target, ".codex/hooks.json", own);
-  rmSync(join(target, ".cursor/hooks.json"));
-  const lock = read(target, ".github/standards.lock");
-  for (let i = 0; i < 2; i++) {
-    const r = sync(REAL_STANDARDS, target, "--write");
-    assert.equal(r.code, 3, r.stderr);
-    assert.equal(states(r).get(".codex/hooks.json")?.state, "blocked");
-    assert.equal(states(r).get(".cursor/hooks.json")?.state, "blocked");
-  }
-  assert.equal(read(target, ".codex/hooks.json"), own);
-  assert.ok(!exists(target, ".cursor/hooks.json"));
-  assert.equal(read(target, ".github/standards.lock"), lock);
 });

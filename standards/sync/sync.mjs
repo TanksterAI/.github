@@ -21,7 +21,8 @@
 //   * It never replaces a file the lock does not track: a repository's own file is reported as "blocked".
 //   * .claude/settings.json may contain only the three fixed hooks (see validateSettings).
 //   * The files of a bundle are written together or not at all, and a bundle never writes over a local edit
-//     (see holdBundles).
+//     (see holdBundles). A "merge": "json" file that is the repository's gets the standard's entry added
+//     beside its own, and nothing of its own is removed (see merge.mjs).
 //   * append-if-absent adds a marked block to the end of a file, once, and later replaces only the text
 //     between its own start and end markers when the standard moves on; it never edits or removes anything
 //     outside them, and reports "blocked" when the file already holds a conflicting table, when the
@@ -33,6 +34,7 @@ import {
 } from "node:fs";
 import { basename, dirname, join, posix, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
+import { entryHash, entryOf, mergeConfig } from "./merge.mjs";
 
 export const LOCK_PATH = ".github/standards.lock";
 
@@ -278,6 +280,14 @@ function readJson(path, what) {
   }
 }
 
+const holdsOneEntry = (content) => {
+  try {
+    return entryOf(JSON.parse(content.toString("utf8")))?.value !== undefined;
+  } catch {
+    return false;
+  }
+};
+
 /** The profile names a language defines (its default first), or [] when it has none. */
 export const profileNames = (manifest, lang) => {
   const def = manifest.profiles?.[lang];
@@ -382,6 +392,9 @@ export function loadStandards(standardsDir) {
     if (f.bundle !== undefined && !(NAME.test(f.bundle) && f.mode === "managed")) {
       throw new UsageError(`manifest.json: ${f.path}: bundle must be a name, on a managed entry`);
     }
+    if (f.merge !== undefined && !(f.merge === "json" && f.bundle !== undefined)) {
+      throw new UsageError(`manifest.json: ${f.path}: merge must be "json", on a bundle entry`);
+    }
     // A bundle goes to every repository; languages then say which of them need the file without it.
     const langs = f.languages ?? (f.bundle === undefined ? undefined : []);
     if (langs !== "all" && !(Array.isArray(langs) && (langs.length > 0 || f.bundle !== undefined) && langs.every((l) => l in manifest.detect))) {
@@ -452,8 +465,11 @@ export function loadStandards(standardsDir) {
       : null;
     if (f.profile_sources) for (const [name, source] of Object.entries(f.profile_sources)) variants.set(name, readSource(f, rootName, source));
     else variants.set("*", readSource(f, rootName, f.source));
+    if (f.merge !== undefined && ![...variants.values()].every((v) => holdsOneEntry(v.content))) {
+      throw new UsageError(`manifest.json: ${f.path}: a merge source must be JSON with one list holding one entry`);
+    }
     return {
-      path: f.path, root: rootName, mode: f.mode, languages: langs, bundle: f.bundle ?? null,
+      path: f.path, root: rootName, mode: f.mode, languages: langs, bundle: f.bundle ?? null, merge: f.merge !== undefined,
       profiles: f.profiles ?? null, variants,
       marker: f.marker, create: f.create === true,
       conflictTables: f.conflict_tables ?? [], conflictFiles: f.conflict_files ?? [], conflictSections: f.conflict_sections ?? {},
@@ -1218,7 +1234,7 @@ function parseLock(targetRoot) {
   const p = join(targetRoot, LOCK_PATH);
   // Before anything is opened: a link would have the run read a file outside the checkout.
   assertNoSymlinks(targetRoot, LOCK_PATH);
-  if (!existsSync(p)) return { exists: false, text: null, files: {}, leftBehind: {}, profiles: {} };
+  if (!existsSync(p)) return { exists: false, text: null, files: {}, leftBehind: {}, merged: {}, profiles: {} };
   const text = readFileSync(p, "utf8");
   let doc;
   try {
@@ -1227,8 +1243,8 @@ function parseLock(targetRoot) {
     throw new UsageError(`${LOCK_PATH} is not valid JSON; fix or delete it by hand`);
   }
   if (!isObj(doc) || doc.lock_version !== 1 || !isObj(doc.files)) throw new UsageError(`${LOCK_PATH}: unsupported format`);
-  if (doc.left_behind !== undefined && !isObj(doc.left_behind)) throw new UsageError(`${LOCK_PATH}: unsupported format`);
-  for (const [path, hash] of [...Object.entries(doc.files), ...Object.entries(doc.left_behind ?? {})]) {
+  if ([doc.left_behind, doc.merged].some((m) => m !== undefined && !isObj(m))) throw new UsageError(`${LOCK_PATH}: unsupported format`);
+  for (const [path, hash] of [doc.files, doc.left_behind ?? {}, doc.merged ?? {}].flatMap((m) => Object.entries(m))) {
     if (path === LOCK_PATH) throw new UsageError(`${LOCK_PATH}: lists itself`);
     assertAllowedPath(path);
     if (typeof hash !== "string" || !/^[0-9a-f]{64}$/.test(hash)) throw new UsageError(`${LOCK_PATH}: bad hash for ${path}`);
@@ -1236,7 +1252,7 @@ function parseLock(targetRoot) {
   if (doc.profiles !== undefined && !(isObj(doc.profiles) && Object.values(doc.profiles).every((v) => typeof v === "string"))) {
     throw new UsageError(`${LOCK_PATH}: profiles must map a language to a profile name`);
   }
-  return { exists: true, text, files: doc.files, leftBehind: doc.left_behind ?? {}, profiles: doc.profiles ?? {} };
+  return { exists: true, text, files: doc.files, leftBehind: doc.left_behind ?? {}, merged: doc.merged ?? {}, profiles: doc.profiles ?? {} };
 }
 
 // An existing settings file is only ever replaced when it is byte for byte what the lock says the sync wrote (an
@@ -1276,7 +1292,7 @@ function holdBundles(files, order, keepLocal) {
     const stuck = own.filter((f) => f.state === "blocked" || (keepLocal && edited(f))).map((f) => f.path);
     if (stuck.length === 0) continue;
     for (const f of own) {
-      if (!bundleOnly(f) || !["missing", "outdated"].includes(f.state)) continue;
+      if (!bundleOnly(f) || !["missing", "outdated", "merge-pending", "merge-outdated"].includes(f.state)) continue;
       Object.assign(f, { state: "blocked", held: true, detail: `not written: the ${bundle} files go in together or not at all, and ${stuck.slice(0, 3).join(", ")} stays as it is here` });
     }
   }
@@ -1343,7 +1359,10 @@ export function plan({ standardsDir, targetDir, langs, keepLocal = false, profil
     let state;
     let detail;
     let data;
-    if (e.mode === "append-if-absent") ({ state, detail, data } = appendState(e, v.content, cur, targetRoot));
+    // A config that is not byte for byte what the sync wrote is the repository's, to be added to.
+    const theirs = e.merge && C !== null && C !== v.hash && L !== C;
+    if (theirs) ({ state, detail, data } = mergeConfig(cur, v.content, lock.merged[e.path]));
+    else if (e.mode === "append-if-absent") ({ state, detail, data } = appendState(e, v.content, cur, targetRoot));
     else if (C === null) {
       const own = equivalentsOf(e, targetRoot);
       if (e.mode === "seed") state = own.length ? "seed-equivalent" : "seed-missing";
@@ -1358,7 +1377,7 @@ export function plan({ standardsDir, targetDir, langs, keepLocal = false, profil
     } else if (L === C) state = "outdated";
     else if (L === v.hash) state = "locally-edited";
     else state = "diverged";
-    files.push({ path: e.path, mode: e.mode, state, detail, source: v.source, hash: v.hash, seen: C, entry: e, content: v.content, data });
+    files.push({ path: e.path, mode: e.mode, state, detail, source: v.source, hash: v.hash, seen: C, entry: e, content: v.content, data, theirs });
   }
   holdBundles(files, order, keepLocal);
   // The hooks run the check script, so they are not installed while that script is, and stays, another one.
@@ -1400,12 +1419,20 @@ export function plan({ standardsDir, targetDir, langs, keepLocal = false, profil
   // Files left over from another profile are no longer tracked, but what was shipped there is remembered, so that
   // going back to the profile still knows an untouched copy after the standard has moved on.
   const leftBehind = {};
+  // For a merge file: the entry that is in it, so that a later standard can tell its own, unedited, from an edit.
+  const merged = {};
   for (const f of files) {
+    if (f.entry?.merge) {
+      const entry = f.state === "blocked" ? lock.merged[f.path] : entryHash(entryOf(JSON.parse(f.content.toString("utf8"))).value);
+      if (entry) merged[f.path] = entry;
+    }
     const shipped = lock.files[f.path] ?? lock.leftBehind[f.path];
     if (f.state === "orphaned" && shipped) leftBehind[f.path] = shipped;
     if (f.mode !== "managed" || f.state === "orphan" || f.state === "orphaned") continue;
     // Hooks held back for their script were ours before and stay tracked; any other blocked file is not.
     if (f.state === "blocked" && !f.held) continue;
+    // Never tracked whole: the next standard would then write over what the repository has there.
+    if (f.theirs) continue;
     if (skipped(f)) {
       if (lock.files[f.path]) lockFiles[f.path] = lock.files[f.path];
       continue;
@@ -1418,6 +1445,7 @@ export function plan({ standardsDir, targetDir, langs, keepLocal = false, profil
       lock_version: 1, standards_version: manifest.standards_version, languages: order,
       ...(Object.keys(profiles).length ? { profiles } : {}), files: byPath(lockFiles),
       ...(Object.keys(leftBehind).length ? { left_behind: byPath(leftBehind) } : {}),
+      ...(Object.keys(merged).length ? { merged: byPath(merged) } : {}),
     }, null, 2) + "\n";
   assertNoSymlinks(targetRoot, LOCK_PATH);
   files.push({
@@ -1470,6 +1498,10 @@ const hashNow = (root, rel) => {
 function lockAfter(p, planned) {
   const doc = JSON.parse(planned);
   for (const path of p.refused) {
+    if (doc.merged && path in doc.merged) {
+      if (p.lock.merged[path]) doc.merged[path] = p.lock.merged[path];
+      else delete doc.merged[path];
+    }
     if (!(path in doc.files)) continue;
     if (p.lock.files[path]) doc.files[path] = p.lock.files[path];
     else delete doc.files[path];
@@ -1514,6 +1546,14 @@ export function apply(p) {
         const now = appendState(f.entry, f.content, cur, p.targetRoot);
         if (now.state === f.state) data = now.data;
         else if (now.state !== "ok") refuse(f);
+      }
+    } else if (f.theirs) {
+      // Merged again from the bytes now on disk, so what appeared since is kept too.
+      if (f.state === "merge-pending" || f.state === "merge-outdated") {
+        const cur = bytesNow(p.targetRoot, f.path);
+        const now = cur === null ? null : mergeConfig(cur, f.content, p.lock.merged[f.path]);
+        if (now?.state === f.state) data = now.data;
+        else if (now?.state !== "ok") refuse(f);
       }
     } else if (f.state === "ok" && p.lock.files[f.path] === undefined) {
       // The first adoption of a matching file: recorded only while it still is that file.
