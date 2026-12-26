@@ -119,10 +119,10 @@ describe("apply_patch is placed where Codex places it, or refused", () => {
 });
 
 describe("paths and remotes", () => {
-  test("a work tree named elsewhere by core.worktree", () => {
+  test("core.worktree naming another folder changes nothing: the file is judged where it is", () => {
     const dir = repo();
     git(dir, "config", "core.worktree", temp());
-    refused(write(join(dir, "a.ts"), "const a = 1;\n"), /outside the work tree/);
+    refused(write(join(dir, "a.ts"), BAD), / {2}a\.ts:3 no-empty-catch/);
   });
   test("a dangling link is judged by where it points", () => {
     const dir = repo();
