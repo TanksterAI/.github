@@ -8,6 +8,7 @@ import base64
 import json
 import os
 import re
+import shutil
 import subprocess
 import tempfile
 import textwrap
@@ -79,6 +80,21 @@ def step(name):
 
 def restored():
     return re.search(r"RESTORED: >-\n +(.+)", WORKFLOW.read_text()).group(1)
+
+
+# The paths each pinned claude-code-action restores from the base branch (its
+# SENSITIVE_PATHS). A new pin needs its own entry, read from that commit.
+RESTORES = {
+    "2dca132ff0e0c4094ce6048b422c6915a071210b":  # v1.0.247
+        ".claude .mcp.json .claude.json .gitmodules .ripgreprc CLAUDE.md CLAUDE.local.md .husky",
+    "bbf0250c9672175517039bce8e01e0ec1dfc7b23":  # v1.0.298
+        ".claude .mcp.json .claude.json .gitmodules .ripgreprc CLAUDE.md CLAUDE.local.md AGENTS.md .husky",
+}
+
+
+def pinned_restores():
+    pin = re.search(r"anthropics/claude-code-action@([0-9a-f]{40})", WORKFLOW.read_text()).group(1)
+    return RESTORES[pin].split()
 
 
 def trust_step_name():
@@ -226,10 +242,8 @@ class Jobs(unittest.TestCase):
     def test_actions_are_asked_for_even_with_nothing_to_change(self):
         self.assertIn("Write it even when you change nothing", " ".join(WORKFLOW.read_text().split()))
 
-    def test_everything_the_action_restores_is_listed(self):
-        for name in (".claude", ".mcp.json", ".claude.json", ".gitmodules", ".ripgreprc",
-                     "CLAUDE.md", "CLAUDE.local.md", ".husky"):
-            self.assertIn(name, restored().split())
+    def test_exactly_what_the_action_restores_is_listed(self):
+        self.assertEqual(sorted(restored().split()), sorted(pinned_restores()))
 
 
 class Handover(Steps):
@@ -285,6 +299,17 @@ class Handover(Steps):
         self.assertEqual(self.files(self.collect()), {})
         self.write({"CLAUDE.md": "neither\n"})
         self.assertEqual(list(self.files(self.collect())), ["CLAUDE.md"])
+
+    def test_agents_md_set_to_the_base_version_is_a_change_unless_the_action_restores_it(self):
+        self.git("checkout", "-q", "main")
+        self.commit({"AGENTS.md": "base\n"})
+        self.git("update-ref", "refs/remotes/origin/main", "HEAD")
+        self.git("checkout", "-q", "fix/x")
+        self.start = self.commit({"AGENTS.md": "branch\n"})
+        self.hand_over()
+        self.write({"AGENTS.md": "base\n"})
+        expected = [] if "AGENTS.md" in pinned_restores() else ["AGENTS.md"]
+        self.assertEqual(list(self.files(self.collect())), expected)
 
     def test_links_and_nested_repository_files_are_handed_over_to_be_refused(self):
         self.hand_over()
@@ -385,6 +410,30 @@ class Publishing(Steps):
             for path in (f"{folder}/a.md", f"sub/deeper/{folder}/a.md"):
                 self.assert_refused(path, "100644", "x\n")
 
+    def test_codex_settings_are_refused(self):
+        for path in (".codex", ".codex/config.toml", "sub/deeper/.Codex/a.md"):
+            self.assert_refused(path, "100644", "x\n")
+
+    def test_a_path_differing_only_in_case_from_one_on_the_branch_is_refused(self):
+        for path in ("A.py", "Sub/new.py", "sub/C.py", "SUB"):
+            self.assert_refused(path, "100644", "x\n")
+
+    def test_published_paths_differing_only_in_case_are_refused(self):
+        for first, second in (("new.py", "NEW.py"), ("tmp/a.txt", "Tmp/b.txt"), ("d/e/f", "d/E")):
+            with self.subTest(first=first, second=second):
+                self.hand((first, "100644", "x\n"), (second, "100644", "y\n"))
+                self.publish(status=1)
+                self.assertIn("::error title=Changes not published::", self.log)
+                self.assertEqual(self.tip("fix/x"), self.start)
+
+    def test_names_already_differing_only_in_case_can_still_be_edited(self):
+        self.start = self.commit({"Twin.py": "1\n", "twin.py": "2\n"})
+        self.git("push", "-q", str(self.remote), "fix/x")
+        self.git("pull", "-q", cwd=self.fresh)
+        self.hand(("twin.py", "100644", "fixed\n"), ("sub/new.py", "100644", "n\n"))
+        self.publish()
+        self.assertEqual(self.git("--git-dir", str(self.remote), "show", "fix/x:twin.py"), "fixed\n")
+
     def test_anything_but_a_plain_relative_path_is_refused(self):
         for path in ("/etc/x", "../x", "sub/../../x", "sub//x", "./x", "x/", "a\nb", "a\\b", ".git ", "x."):
             self.assert_refused(path, "100644", "x\n")
@@ -395,13 +444,24 @@ class Publishing(Steps):
             self.assert_refused(path, mode, "x\n")
         self.assertFalse((self.temp / "x").exists())
 
-    def test_no_program_runs(self):
+    def test_no_filter_runs(self):
         marker = self.temp / "ran"
         self.git("config", "--global", "filter.probe.clean", f"touch {marker}; cat")
         self.assert_refused("data.bin", "100644", "x\n")
-        hook = self.fresh / ".git/hooks/post-index-change"
-        hook.write_text(f"#!/bin/sh\ntouch {marker}\n")
         self.assertFalse(marker.exists())
+
+    def test_no_hook_runs(self):
+        marker = self.temp / "ran"
+        for name in ("post-index-change", "pre-push", "reference-transaction"):
+            hook = self.fresh / ".git/hooks" / name
+            hook.parent.mkdir(exist_ok=True)
+            hook.write_text(f"#!/bin/sh\necho {name} >> {marker}\n")
+            hook.chmod(0o755)
+        self.hand(("a.py", "100644", "fixed\n"))
+        self.publish()
+        self.assertNotEqual(self.tip("fix/x"), self.start)
+        # The receiving repository has no hooks, so any entry comes from the publishing side.
+        self.assertEqual(marker.read_text() if marker.exists() else "", "")
 
     def test_too_much_is_refused(self):
         self.assert_refused("big", "100644", "x" * 4_000_001)
@@ -443,10 +503,11 @@ class Publishing(Steps):
 
     def test_the_push_is_not_given_the_job_token(self):
         seen = self.temp / "seen"
-        hook = self.fresh / ".git/hooks/pre-push"
-        hook.parent.mkdir(exist_ok=True)
-        hook.write_text(f"#!/bin/sh\nenv > {seen}\n")
-        hook.chmod(0o755)
+        # A stand-in for git, first on PATH, records what the push is given.
+        wrapper = self.temp / "git"
+        wrapper.write_text(f'#!/bin/sh\ncase " $* " in *" push "*) env > {seen};; esac\n'
+                           f'exec {shutil.which("git")} "$@"\n')
+        wrapper.chmod(0o755)
         self.hand(("a.py", "100644", "fixed\n"))
         with mock.patch.dict(os.environ, {"GH_TOKEN": "fake-job-token"}):
             self.publish()
