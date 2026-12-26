@@ -68,16 +68,3 @@ ban-relative-imports = "parents"
 
 [tool.ruff.format]
 docstring-code-format = true
-
-[tool.coverage.report]
-# Starting floor for a new repo. An existing repo sets its current number here
-# and only ever raises it.
-fail_under = 80
-show_missing = true
-skip_covered = true
-exclude_also = [
-  "if TYPE_CHECKING:",
-  "raise NotImplementedError",
-  "@overload",
-  "\\.\\.\\.$",
-]

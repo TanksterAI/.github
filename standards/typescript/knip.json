@@ -17,6 +17,7 @@
     "eslint-plugin-unicorn",
     "fast-check",
     "knip",
+    "lefthook",
     "typescript-eslint"
   ],
   "ignore": ["standards/**"],

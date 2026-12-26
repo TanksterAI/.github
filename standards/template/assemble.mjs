@@ -116,6 +116,11 @@ try {
   const blocked = p.files.filter((f) => f.state === "blocked");
   if (blocked.length) fail(`the sync would refuse ${blocked.map((f) => `${f.path} (${f.detail})`).join("; ")}`);
   changed = apply(p);
+  // The seeded tables name a placeholder package, which fails the import contracts until it is the real one.
+  if (lang === "python") {
+    const file = join(outReal, "pyproject.toml");
+    writeFileSync(file, readFileSync(file, "utf8").replaceAll("your_package", "template_python"));
+  }
 } catch (e) {
   fail(e.message);
 }

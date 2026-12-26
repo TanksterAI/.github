@@ -560,3 +560,21 @@ test('a uv that cannot start the helper is a failure, though it exits with the c
   assert.equal(r.code, 1, r.all);
   assert.match(r.out, /FAIL\s+python\s+ratchet\s+ratchet: exit 1/);
 });
+
+// A step the kit cannot run for a language it detected is not a step that passed.
+
+test('enforced, a step with no command file next to check.mjs is MISSING and fails, not SKIP', () => {
+  const dir = topic(PY);   // the bare copy of the script: no standards/python beside it
+  const r = run(dir, ['--enforce', '--base', 'main'], { bin: makeTools(ALL).bin });
+  assert.equal(r.code, 1, r.all);
+  for (const step of ['imports', 'deadcode', 'ast', 'ratchet'])
+    assert.match(r.out, new RegExp(`MISSING\\s+python\\s+${step}\\s+no standards/python/commands\\.toml`), step);
+  assert.doesNotMatch(r.out, /^SKIP\s+python/m);
+});
+
+test('enforced, a step the base branch already skips is still skipped, command file or not', () => {
+  const dir = topic({ ...PY, '.github/quality.json': q({ skip: ['imports', 'deadcode', 'ast', 'ratchet', 'coverage'] }) });
+  const r = run(dir, ['--enforce', '--base', 'main'], { bin: makeTools(ALL).bin });
+  assert.equal(r.code, 0, r.all);
+  assert.match(r.out, /SKIP\s+python\s+imports\s+skipped in quality\.json/);
+});

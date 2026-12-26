@@ -105,6 +105,9 @@ test("a new Python repository passes its own CI and the baseline's gate", (ctx) 
   passes(repo, `${env} && ${input(repo, "python-ci.yml", "verify")}`);
   // the baseline's typecheck and coverage commands, with nothing installed but the template's own dev group
   passes(repo, `${env} && python -m mypy && python -m pytest --cov`);
+  // and the organisation's own gate, as the enforce lane runs it: no step may be missing, only passed.
+  const gate = passes(repo, `${env} && node standards/check/check.mjs --enforce --base main`);
+  assert.doesNotMatch(gate, /^(MISSING|WARN) /m, gate.slice(-4000));
   nothingToCommit(repo);
 });
 

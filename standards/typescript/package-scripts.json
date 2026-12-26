@@ -48,6 +48,7 @@
         "eslint-plugin-unicorn",
         "fast-check",
         "knip",
+        "lefthook",
         "typescript",
         "typescript-eslint",
         "vitest"
@@ -97,6 +98,7 @@
         "eslint-plugin-unicorn",
         "fast-check",
         "knip",
+        "lefthook",
         "typescript",
         "typescript-eslint",
         "vitest",
@@ -146,6 +148,7 @@
         "eslint-plugin-unicorn",
         "fast-check",
         "knip",
+        "lefthook",
         "typescript",
         "typescript-eslint",
         "vitest"
