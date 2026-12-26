@@ -376,6 +376,15 @@ class Publishing(Steps):
             for path in (name, f"sub/deeper/{name}"):
                 self.assert_refused(path, "100644", "x\n")
 
+    def test_reviewer_instruction_files_are_refused(self):
+        for name in (".cursorrules", ".windsurfrules", ".clinerules", "GEMINI.md", "AGENT.md", "REVIEW.md",
+                     ".CursorRules", "gemini.MD", "Agent.md", "review.md"):
+            for path in (name, f"sub/deeper/{name}"):
+                self.assert_refused(path, "100644", "x\n")
+        for folder in (".clinerules", ".rules", ".gemini", ".greptile", ".agents", ".Gemini", ".AGENTS"):
+            for path in (f"{folder}/a.md", f"sub/deeper/{folder}/a.md"):
+                self.assert_refused(path, "100644", "x\n")
+
     def test_anything_but_a_plain_relative_path_is_refused(self):
         for path in ("/etc/x", "../x", "sub/../../x", "sub//x", "./x", "x/", "a\nb", "a\\b", ".git ", "x."):
             self.assert_refused(path, "100644", "x\n")
@@ -431,6 +440,17 @@ class Publishing(Steps):
         self.assertEqual(self.tip("fix/x"), self.start)
         self.fixture["remote"] = self.start
         self.run_step("Check the branch", status=1, START=self.start)
+
+    def test_the_push_is_not_given_the_job_token(self):
+        seen = self.temp / "seen"
+        hook = self.fresh / ".git/hooks/pre-push"
+        hook.parent.mkdir(exist_ok=True)
+        hook.write_text(f"#!/bin/sh\nenv > {seen}\n")
+        hook.chmod(0o755)
+        self.hand(("a.py", "100644", "fixed\n"))
+        with mock.patch.dict(os.environ, {"GH_TOKEN": "fake-job-token"}):
+            self.publish()
+        self.assertNotIn("fake-job-token", seen.read_text())
 
     def test_the_branch_is_looked_up_again(self):
         env = {"START": self.start}
@@ -488,6 +508,17 @@ class Publishing(Steps):
                  "@\u200ba @\u200bb @\u200bc @\u200bd @\u200be")
         posts = self.reply({"replies": [{"comment_id": 1, "body": text}], "comment": text})
         self.assertEqual(self.bodies(posts), [quiet, quiet])
+
+    def test_mentions_written_without_a_semicolon_are_neutralised(self):
+        text = "&#64a &#064b &#x40g &#X040z"
+        quiet = "@\u200ba @\u200bb @\u200bg @\u200bz"
+        posts = self.reply({"replies": [{"comment_id": 1, "body": text}], "comment": text})
+        self.assertEqual(self.bodies(posts), [quiet, quiet])
+
+    def test_other_character_references_are_left_alone(self):
+        text = "&#640; &#x40a; &#x400; &#6; &commat"
+        posts = self.reply({"replies": [{"comment_id": 1, "body": text}]})
+        self.assertEqual(self.bodies(posts), [text])
 
     def test_a_reply_that_is_not_a_string_carries_nothing(self):
         posts = self.reply({"replies": [{"comment_id": 1, "body": ["@claude"]}]})
