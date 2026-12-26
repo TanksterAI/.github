@@ -1,0 +1,16 @@
+{
+  "write-guard": {
+    "PreToolUse": [
+      {
+        "matcher": "write_file|edit_file",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"$(git rev-parse --show-toplevel)/standards/hooks/write-guard.ts\" antigravity || printf '%s' '{\"decision\":\"deny\",\"reason\":\"write-guard could not run\"}'",
+            "timeout": 60
+          }
+        ]
+      }
+    ]
+  }
+}

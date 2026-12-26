@@ -1,0 +1,13 @@
+{
+  "version": 1,
+  "hooks": {
+    "preToolUse": [
+      {
+        "command": "node \"$(git rev-parse --show-toplevel)/standards/hooks/write-guard.ts\" cursor || exit 2",
+        "matcher": "Write|Edit",
+        "failClosed": true,
+        "timeout": 60
+      }
+    ]
+  }
+}

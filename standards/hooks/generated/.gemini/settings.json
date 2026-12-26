@@ -1,0 +1,17 @@
+{
+  "hooks": {
+    "BeforeTool": [
+      {
+        "matcher": "write_file|replace",
+        "hooks": [
+          {
+            "name": "write-guard",
+            "type": "command",
+            "command": "node \"$(git rev-parse --show-toplevel)/standards/hooks/write-guard.ts\" gemini || exit 2",
+            "timeout": 60000
+          }
+        ]
+      }
+    ]
+  }
+}

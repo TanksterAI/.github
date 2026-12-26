@@ -6,6 +6,11 @@
       "name": "no-new-js",
       "source": "./plugins/no-new-js",
       "description": "New code is TypeScript: refuse JavaScript before it is written."
+    },
+    {
+      "name": "write-guard",
+      "source": "./standards",
+      "description": "Refuse a write that breaks the shared rules CI runs."
     }
   ]
 }

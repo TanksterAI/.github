@@ -1,0 +1,13 @@
+{
+  "version": 1,
+  "hooks": {
+    "PreToolUse": [
+      {
+        "type": "command",
+        "command": "node \"$(git rev-parse --show-toplevel)/standards/hooks/write-guard.ts\" copilot || exit 2",
+        "matcher": "Write|Edit",
+        "timeoutSec": 60
+      }
+    ]
+  }
+}
