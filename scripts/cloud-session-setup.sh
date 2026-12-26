@@ -2,7 +2,8 @@
 # Give a Claude cloud session the tools Tankster repositories expect.
 # Run it from the environment's setup script. What it installs stays in the
 # environment snapshot; running processes and later clones do not, so git hooks
-# and Docker are wired to start themselves on first use. Safe to run twice.
+# come from a clone template and the `docker` command starts the daemon.
+# Tools that use the Docker socket directly need `docker info` run first. Safe to run twice.
 set -uo pipefail
 
 NODE_MAJOR=26
@@ -25,7 +26,7 @@ install_node() {
     f=$(grep -o "node-v[0-9.]*-linux-x64\.tar\.xz" SHASUMS256.txt | head -1) &&
     curl -fsSL -O "$base/$f" && grep " $f\$" SHASUMS256.txt | sha256sum -c - >/dev/null &&
     mkdir node && tar -xJf "$f" -C node --strip-components=1 --no-same-owner &&
-    $SUDO rm -rf "$prefix/lib/node_modules/npm" && $SUDO cp -a node/bin node/include node/lib node/share "$prefix/")
+    $SUDO rm -rf "$prefix/lib/node_modules/npm" && $SUDO cp -a --remove-destination node/bin node/include node/lib node/share "$prefix/")
   rm -rf "$d"; hash -r
   [ "$(node_major)" = "$NODE_MAJOR" ]
 }
@@ -39,28 +40,36 @@ release_tool() { # name version url sha256
   local rc=$?; rm -rf "$d"; return $rc
 }
 
-# Git hooks for every clone, made before or after this runs: a repository with a
-# lefthook file runs it; any other hook a repository has still runs.
+# Git hooks without a per-clone step. Later clones get them from a template,
+# existing clones are filled in here. They are ordinary .git/hooks files, so
+# `lefthook install` replaces them safely. Only our own repositories' hook
+# configuration is run: cloning someone else's must not execute it.
 install_hooks() {
-  local dir=/usr/local/share/tankster-hooks name
-  $SUDO mkdir -p "$dir" || return 1
-  $SUDO tee "$dir/dispatch" >/dev/null <<'HOOK'
+  local dir=/usr/local/share/tankster-git-template name repo
+  $SUDO mkdir -p "$dir/hooks" || return 1
+  for name in pre-commit prepare-commit-msg commit-msg pre-push; do
+    $SUDO tee "$dir/hooks/$name" >/dev/null <<'HOOK' && $SUDO chmod 0755 "$dir/hooks/$name" || return 1
 #!/bin/sh
-name=$(basename "$0")
-top=$(git rev-parse --show-toplevel 2>/dev/null)
-# Not `ls a b`: it fails when either pattern matches nothing.
-for config in "$top"/lefthook.yml "$top"/lefthook.yaml "$top"/.lefthook.yml "$top"/.lefthook.yaml; do
-  [ -n "$top" ] && [ -f "$config" ] && exec lefthook run "$name" --no-auto-install "$@"
+# tankster-hook
+case "$(git config --get remote.origin.url)" in
+  https://github.com/TanksterAI/* | https://github.com/rishitank/* | git@github.com:TanksterAI/* | git@github.com:rishitank/*) ;;
+  *) exit 0 ;;
+esac
+top=$(git rev-parse --show-toplevel) || exit 0
+for config in lefthook.yml lefthook.yaml .lefthook.yml .lefthook.yaml; do
+  [ -f "$top/$config" ] && exec lefthook run "$(basename "$0")" --no-auto-install "$@"
 done
-own="$(git rev-parse --git-common-dir)/hooks/$name"
-[ -x "$own" ] && exec "$own" "$@"
 exit 0
 HOOK
-  $SUDO chmod 0755 "$dir/dispatch"
-  for name in pre-commit prepare-commit-msg commit-msg post-commit pre-merge-commit pre-rebase post-checkout post-merge post-rewrite pre-push; do
-    $SUDO ln -sfn dispatch "$dir/$name" || return 1
   done
-  $SUDO git config --system core.hooksPath "$dir"
+  $SUDO git config --system init.templateDir "$dir" || return 1
+  for repo in /home/claude/*/ "$HOME"/*/; do
+    [ -d "$repo.git/hooks" ] || continue
+    for name in "$dir"/hooks/*; do
+      # Never replace a hook the repository already has.
+      [ -e "$repo.git/hooks/${name##*/}" ] || cp "$name" "$repo.git/hooks/" || return 1
+    done
+  done
 }
 
 # The daemon does not survive the snapshot, so `docker` starts it when needed.
@@ -92,7 +101,9 @@ main() {
   install_hooks || failed+=(hooks)
   install_docker_starter || failed+=(docker)
 
-  if [ ${#failed[@]} -eq 0 ]; then echo "session setup: ok"; else echo "session setup: FAILED: ${failed[*]}"; fi
+  local status="session setup: ok"
+  [ ${#failed[@]} -eq 0 ] || status="session setup: FAILED: ${failed[*]}"
+  echo "$status" | $SUDO tee /var/log/tankster-setup.log
 }
 
 main </dev/null
