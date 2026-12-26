@@ -213,7 +213,8 @@ const answers: Ask = {
 const deaf: Ask = { alias: () => null, top: () => null };
 
 // What Rust's `char::is_whitespace` counts: unlike `\s`, U+0085 and not U+FEFF.
-const padding = /^\p{White_Space}+|\p{White_Space}+$/gu;
+// The lookbehind starts a trailing match only where a run starts, so a long line stays linear.
+const padding = /^\p{White_Space}+|(?<!\p{White_Space})\p{White_Space}+$/gu;
 
 /** The files a patch adds or renames to. As Codex does, only a newline ends a line, and each is trimmed. */
 function patchTargets(patch: string): string[] {

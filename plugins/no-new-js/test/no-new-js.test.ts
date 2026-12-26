@@ -1380,9 +1380,23 @@ test("apply_patch: lines are split and trimmed as Codex does, by Rust's whitespa
     // Only a newline ends a line, so these are part of the name.
     "*** Add File: a\u2028b.js\n+x",
     "*** Add File: a\rb.js\n+x",
+    // A second space is part of the name, so this is a new file, not old.mjs.
+    "*** Add File:  old.mjs\n+x",
   ]) {
     assert.equal(patch(body).status, 2, JSON.stringify(body));
   }
+});
+
+test("apply_patch: a long run of spaces inside a line is read in linear time", () => {
+  const started = performance.now();
+  const body = `*** Begin Patch\n*** Add File: a.ts\n+${" ".repeat(300_000)}x\n*** End Patch`;
+  assert.equal(pre("apply_patch", { command: body }, repo()).status, 0);
+  assert.ok(performance.now() - started < 10_000, "took 10 s or more");
+});
+
+test("`applypatch`, Codex's other name for apply_patch, is read the same way", () => {
+  const body = "<<'EOF'\n*** Begin Patch\n*** Add File: n.js\n+x\n*** End Patch\nEOF";
+  refused([`true; applypatch ${body}`, `cd . && ls; applypatch ${body}`], repo());
 });
 
 describe("a remote that is not called `origin`", () => {
