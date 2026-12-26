@@ -78,8 +78,6 @@ jobs:
     # run: see "Light lane" in the README.
     runs-on: >-
       ${{ inputs.runs-on
-      || (inputs.light && vars.CI_LIGHT_RUNNER == 'tankster-light'
-      && format('tankster-light-{0}-{1}', github.run_id, github.run_attempt))
       || vars.CI_RUNNER || 'ubuntu-latest' }}
     timeout-minutes: 10
     permissions:
