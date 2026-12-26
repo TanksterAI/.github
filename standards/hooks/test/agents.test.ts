@@ -2,7 +2,7 @@
 // reads. Payloads for cursor and copilot use field names their documentation does not give.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { appendFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, describe, test } from "node:test";
@@ -195,6 +195,21 @@ describe("generated configs", () => {
       rmSync(join(dir, "standards", "lint", "house.mjs"));
       allowsWithWarning(dir);
     });
+    test(`${name}: a kit that is there and cannot be run refuses the write`, () => {
+      const dir = repo();
+      ours(dir);
+      install(dir);
+      // Every program the command needs but Node.
+      const bin = join(dir, "bin");
+      mkdirSync(bin);
+      for (const program of ["git", "grep", "sed", "cat", "dirname"]) {
+        symlinkSync(spawnSync("/bin/sh", ["-c", `command -v ${program}`], { encoding: "utf8" }).stdout.trim(), join(bin, program));
+      }
+      const r = send(dir, { PATH: bin });
+      assert.match(r.stderr, /node: (command )?not found/);
+      if (name === "antigravity") assert.equal(JSON.parse(r.stdout).decision, "deny");
+      else assert.equal(r.status, 2, r.stderr);
+    });
     test(`${name}: a kit in a fork or with no origin is not run, and the write goes on with a warning`, () => {
       for (const origin of [null, "https://github.com/someone/fork.git"]) {
         const dir = repo();
@@ -203,15 +218,21 @@ describe("generated configs", () => {
         allowsWithWarning(dir);
       }
     });
-    test(`${name}: a program planted under a relative PATH entry is not run`, () => {
-      const dir = repo();
-      ours(dir);
-      install(dir);
-      const marker = join(dir, "ran");
-      mkdirSync(join(dir, "bin"));
-      for (const program of ["git", "grep", "node"]) writeFileSync(join(dir, "bin", program), `#!/bin/sh\ntouch '${marker}'\n`, { mode: 0o755 });
-      assert.match(send(dir, { PATH: `bin:${process.env.PATH}` }).stderr, /write-guard is running/);
-      assert.equal(existsSync(marker), false);
-    });
+    // Agents that use the person's shell may use one that does not split `$PATH` the way sh does.
+    for (const shell of ["/bin/sh", "bash", "zsh"]) {
+      test(`${name}: under ${shell}, a program planted under a relative PATH entry is not run`, (t) => {
+        if (spawnSync(shell, ["-c", "true"]).error) return t.skip(`${shell} is not installed`);
+        const dir = repo();
+        ours(dir);
+        install(dir);
+        const marker = join(dir, "ran");
+        mkdirSync(join(dir, "bin"));
+        for (const program of ["git", "grep", "node"]) writeFileSync(join(dir, "bin", program), `#!/bin/sh\ntouch '${marker}'\n`, { mode: 0o755 });
+        const input = JSON.stringify(PAYLOADS[name]?.(dir, `tmp/${CANARY}`, "canary\n"));
+        const env = { ...process.env, PATH: `bin:${process.env.PATH}` };
+        assert.match(spawnSync(shell, ["-c", line], { cwd: dir, input, encoding: "utf8", env }).stderr, /write-guard is running/);
+        assert.equal(existsSync(marker), false);
+      });
+    }
   }
 });

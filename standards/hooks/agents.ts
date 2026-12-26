@@ -49,17 +49,22 @@ const FIND = [
   `if GIT_DIR=/dev/null git config --file "$g/config" --get remote.origin.url 2>/dev/null | grep -qiE '${REMOTE}'; then if (while read -r f; do [ -f "$d/standards/$f" ] || exit 1; done < "$d/standards/hooks/kit.txt") 2>/dev/null; then k="$d/standards/hooks/write-guard.ts"; fi; fi`,
   '[ "$d" = / ] && break; d=$(dirname "$d"); done',
 ].join("; ");
+/** zsh does not split `$PATH` and fish does not read this at all, so each is only asked to start sh. */
+const underSh = (script: string) => `/bin/sh -c '${script.replaceAll("'", "'\\''")}'`;
 /**
  * The command of a config held in a repository. A failure to run the guard, a missing Node included, takes
  * `failed`: exit 2, the refusal every agent but one reads. Where there is no complete kit of ours (files
  * missing, a fork, no origin) the command warns and answers yes: CI is the gate, and work goes on.
+ * Some agents run a command with the person's own shell, so the script names the shell it is written for.
  */
 const inRepository = (name: string, allow: Verdict = quiet, failed = "exit 2") =>
-  [
-    FIND,
-    `if [ -n "$k" ]; then node "$k" ${name} || ${failed}`,
-    `else echo '${MISSING}' >&2; printf '%s' '${allow.stdout}'; fi`,
-  ].join("; ");
+  underSh(
+    [
+      FIND,
+      `if [ -n "$k" ]; then node "$k" ${name} || ${failed}`,
+      `else echo '${MISSING}' >&2; printf '%s' '${allow.stdout}'; fi`,
+    ].join("; "),
+  );
 
 export const AGENTS: Record<string, Agent> = {
   claude: {

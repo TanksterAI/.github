@@ -1282,6 +1282,10 @@ function holdBundles(files, order, keepLocal) {
   }
 }
 
+/** The first directory `rel` needs that is something else here: nothing could be written below it. */
+const inTheWay = (root, rel) => rel.split("/").slice(0, -1).map((_, i, parts) => parts.slice(0, i + 1).join("/"))
+  .find((dir) => lstatOrNull(join(root, dir))?.isDirectory() === false);
+
 /** Computes the plan. Reads the target, writes nothing. */
 export function plan({ standardsDir, targetDir, langs, keepLocal = false, profile = null }) {
   let targetRoot;
@@ -1297,6 +1301,9 @@ export function plan({ standardsDir, targetDir, langs, keepLocal = false, profil
   const below = langs ? {} : languagesBelow(targetRoot, manifest, order);
   for (const l of order) if (!(l in manifest.detect)) throw new UsageError(`unknown language ${JSON.stringify(l)}`);
   const lock = parseLock(targetRoot);
+  // The lock is written last, so a run that could not write it must not start.
+  const noLock = inTheWay(targetRoot, LOCK_PATH);
+  if (noLock !== undefined) throw new UsageError(`${noLock} is not a directory, so ${LOCK_PATH} cannot be written`);
   for (const [lang, name] of Object.entries(lock.profiles)) {
     if (!profileNames(manifest, lang).includes(name)) throw new UsageError(`${LOCK_PATH}: unknown profile ${JSON.stringify(name)} for ${JSON.stringify(lang)}`);
   }
@@ -1322,6 +1329,12 @@ export function plan({ standardsDir, targetDir, langs, keepLocal = false, profil
   const files = [];
   for (const { entry: e, v } of chosen.values()) {
     assertNoSymlinks(targetRoot, e.path);
+    // Found now, not by a write that fails halfway through a bundle.
+    const file = inTheWay(targetRoot, e.path);
+    if (file !== undefined) {
+      files.push({ path: e.path, mode: e.mode, state: "blocked", detail: `not written: ${file} is not a directory here`, source: v.source, hash: v.hash, seen: null, entry: e });
+      continue;
+    }
     const abs = join(targetRoot, e.path);
     const cur = existsSync(abs) ? readFileSync(abs) : null;
     const C = cur ? sha256(cur) : null;

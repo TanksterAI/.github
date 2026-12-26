@@ -51,7 +51,8 @@ for (const kind of ["node", "python", "rust", "other"]) {
     const again = sync(REAL_STANDARDS, target, "--check");
     assert.equal(again.code, 0, again.stdout);
     assert.deepEqual(again.json.warnings ?? [], [], "the kit is not taken for a language of the repository");
-    if (spawnSync("ast-grep", ["--version"]).error) return t.skip("ast-grep is not installed");
+    // CI installs it; a run that must use the real tools fails without it instead of skipping.
+    if (spawnSync("ast-grep", ["--version"]).error && !process.env.REQUIRE_HEADS) return t.skip("ast-grep is not installed");
     const config = JSON.parse(read(target, ".codex/hooks.json"));
     const command: string = config.hooks.PreToolUse[0].hooks[0].command;
     const samples = { "a.ts": "try {\n  run();\n} catch {}\n", "a.py": "# ast-grep-ignore\n", "a.go": "// TICKET-123\n", "a.rs": "// ast-grep-ignore\n" };
@@ -100,6 +101,26 @@ test("files a language needs anyway are written while the bundle is held back", 
   assert.ok(exists(target, "standards/lint/lint.config.json"));
   assert.ok(!exists(target, "standards/python/versions.toml"));
   assert.ok(!exists(target, "standards/hooks/kit.txt"));
+});
+
+for (const folder of [".codex", ".cursor", ".gemini", ".agents", "standards"]) {
+  test(`a file where the ${folder} folder goes holds the whole bundle back`, () => {
+    const target = empty();
+    put(target, folder, "a file\n");
+    const r = sync(REAL_STANDARDS, target, "--write");
+    assert.equal(r.code, 3, r.stderr);
+    for (const e of BUNDLE.filter((x) => !x.path.startsWith(`${folder}/`))) assert.ok(!exists(target, e.path), e.path);
+    assert.equal(read(target, folder), "a file\n");
+  });
+}
+
+test("a file where .github goes stops the run before anything is written", () => {
+  const target = empty();
+  put(target, ".github", "a file\n");
+  const r = sync(REAL_STANDARDS, target, "--write");
+  assert.equal(r.code, 2, r.stdout);
+  assert.match(r.stderr, /\.github is not a directory/);
+  assert.ok(!exists(target, ".editorconfig"));
 });
 
 test("a repository's own file inside the kit holds every config back", () => {
