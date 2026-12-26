@@ -358,6 +358,12 @@ const NEVER = new Set(["PYTHONSTARTUP", "NODE_OPTIONS"]);
 // A URL with user[:password]@ in it carries a credential whatever the variable is called.
 const URL_CREDENTIALS = /:\/\/[^/\s@]*@/;
 
+// Under --enforce, the only uv variables passed on: where to fetch, cache and find Python, and what not to build. Any other could choose the
+// project that is read or switch a check off (UV_PROJECT, UV_WORKING_DIR, UV_NO_SYNC, and whatever a later uv adds).
+const UV_ENFORCED =
+  /^UV_(CACHE_DIR|NO_CACHE|NO_BUILD|NO_BUILD_PACKAGE|OFFLINE|DEFAULT_INDEX|INDEX(_.*)?|EXTRA_INDEX_URL|FIND_LINKS|KEYRING_PROVIDER|SYSTEM_CERTS|NATIVE_TLS|TLS_CA_STORE|HTTP_TIMEOUT|CONCURRENT_.*|LINK_MODE|COMPILE_BYTECODE|PYTHON(_.*)?|MANAGED_PYTHON|NO_MANAGED_PYTHON|PROJECT_ENVIRONMENT)$/;
+let enforced = false; // set once from --enforce, for the probes as well as the steps
+
 /** What a command gets: a short allow-list, never anything that looks like a secret. */
 export function childEnv(source, extra = {}, refused = null) {
   const out = {};
@@ -373,6 +379,7 @@ export function childEnv(source, extra = {}, refused = null) {
       if (refused && named.has(k)) refused.push(k);
       continue;
     }
+    if (enforced && k.startsWith("UV_") && !UV_ENFORCED.test(k)) continue;
     if (ENV_EXACT.has(k) || ENV_PREFIX.some((p) => k.startsWith(p)) || named.has(k)) out[k] = v;
   }
   return { ...out, ...extra };
@@ -686,16 +693,20 @@ function tomlPlan(lang, step, ctx) {
   let text = (k) => T.commands[k];
   if (lang === "python") {
     const uv = existsSync(join(cwd, "uv.lock"));
-    runner = uv ? ["uv", "run", "--frozen"] : [];
-    const run = uv ? "uv run --frozen" : "python -m";
-    const bin = uv ? "uv run --frozen" : "";
-    const script = uv ? "uv run --frozen python" : "python";
+    // --frozen runs an outdated lock as it is; an enforced run refuses one.
+    const lock = ctx.enforce ? "--locked" : "--frozen";
+    runner = uv ? ["uv", "run", lock] : [];
+    const run = uv ? `uv run ${lock}` : "python -m";
+    const bin = uv ? `uv run ${lock}` : "";
+    const script = uv ? `uv run ${lock} python` : "python";
     text = (k) =>
       T.commands[k]
         .replaceAll("{run}", run)
         .replaceAll("{bin}", bin)
         .replaceAll("{script}", script);
   }
+  // As the Clippy step in rust-ci.yml: a member that inherits no workspace lints is a Cargo warning, not a Clippy one.
+  if (lang === "rust" && step === "lint" && ctx.enforce) env.CARGO_BUILD_WARNINGS = "deny";
   if (lang === "rust") {
     if (!probe(cwd, ["cargo"])) return missing("cargo");
     const tool = {
@@ -787,8 +798,33 @@ function withTrustedScripts(command, ctx) {
   return { text, own };
 }
 
+// What a step becomes when the lock check refused it: uv's own message and code. It can never pass, because nothing of
+// the step runs: a check that failed once (no network, the probe limit) and succeeds now exits 1.
+const LOCK_REFUSAL = {
+  cmd: [
+    "sh",
+    "-c",
+    'uv lock --check; s=$?; [ "$s" -ne 0 ] || { echo "uv lock --check failed once and then succeeded: the step did not run, so run the check again" >&2; s=1; }; exit "$s"',
+  ],
+};
+
 /** Plans one step for one language: a command to run, or a reason not to. */
 function plan(lang, step, ctx) {
+  const planned = planStep(lang, step, ctx);
+  // Asked of uv itself, once, before any enforced Python step. `uv run --locked` exits 0 over an outdated lock when the
+  // project says `managed = false`, and a lock uv cannot read sends the tool lookup to PATH. The step is then this check.
+  if (
+    ctx.enforce &&
+    lang === "python" &&
+    (planned.cmd || planned.shell || planned.status === "missing") &&
+    existsSync(join(ctx.cwd, "uv.lock")) &&
+    !probe(ctx.cwd, ["uv", "lock"], ["--check"])
+  )
+    return LOCK_REFUSAL;
+  return planned;
+}
+
+function planStep(lang, step, ctx) {
   const { cwd, scope, base } = ctx;
   const files = scope ? scope.filter((f) => EXT[lang].test(f)) : null;
   const scoped = step === "format" || step === "lint";
@@ -842,7 +878,12 @@ function plan(lang, step, ctx) {
   }
 
   if (lang === "python") {
-    const need = (t) => pyTool(cwd, t);
+    // Tools are found and probed without judging the lock: plan() judges it, and the command runs with --locked.
+    const locked = (found) =>
+      found && ctx.enforce && found[0] === "uv"
+        ? ["uv", "run", "--locked", ...found.slice(3)]
+        : found;
+    const need = (t) => locked(pyTool(cwd, t));
     const tgt = scoped && files ? safeNames(files) : ["."];
     if (step === "format" || step === "lint") {
       const ruff = need("ruff");
@@ -863,10 +904,11 @@ function plan(lang, step, ctx) {
       return { cmd: [...mypy, ...(/\[tool\.mypy\][^[]*\nfiles\s*=/.test(toml) ? [] : ["."])] };
     }
     if (step === "test" || step === "coverage") {
-      const py = need("pytest");
-      if (!py) return missing("pytest");
+      const found = pyTool(cwd, "pytest");
+      if (!found) return missing("pytest");
+      const py = locked(found);
       if (step === "test") return { cmd: [...py, "-q"] };
-      const help = probe(cwd, py, ["--help"]);
+      const help = probe(cwd, found, ["--help"]);
       if (!help || !/--cov\b/.test(help.stdout))
         return missing("pytest-cov", "plugin is not installed");
       const f = ctx.cfg.floors.coverage_lines;
@@ -890,7 +932,7 @@ function plan(lang, step, ctx) {
       const uv = existsSync(join(cwd, "uv.lock")) ? [["uv", "run", "--frozen", "python"]] : [];
       const py = wrapper && [...uv, ["python3"], ["python"]].find((c) => probe(cwd, c));
       if (wrapper && py && base)
-        return { cmd: [...py, wrapper, "--base", base, "--run"], skipOnExit3: true };
+        return { cmd: [...locked(py), wrapper, "--base", base, "--run"], skipOnExit3: true };
       return {
         cmd: [...m, "run"],
         note: "unscoped: no mutmut-diff.py wrapper found, so mutmut mutates everything",
@@ -2389,6 +2431,8 @@ export function main(argv, cwd = process.cwd(), env = process.env) {
 
 function mainRun(argv, cwd, env, cleanups) {
   const { o, bad } = parseArgs(argv);
+  enforced = Boolean(o.enforce);
+  probed.clear();
   if (bad.length) {
     console.error(`check: ${bad.join("; ")}\n\n${HELP}`);
     return 2;

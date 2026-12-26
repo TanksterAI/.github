@@ -22,7 +22,7 @@ and the pinned ast-grep version come from `versions.toml` there. ast-grep is
 checked against that pin and reported MISSING on a mismatch; this script makes
 no network call, so it never installs it. Go's `arch` step runs only for a
 repository that has a `.go-arch-lint.yml`. In a repository with a `uv.lock`,
-Python's own commands are looked for, and run, through `uv run --frozen` first.
+Python's own commands are looked for through `uv run --frozen` first, and run through it (`--locked` under `--enforce`). Under `--enforce`, every Python step there first needs `uv lock --check` to pass, so an outdated, unreadable or unmanaged (`[tool.uv] managed = false`) project fails (a step refused that way never passes: if the check succeeds when run again, the step still fails); deleting `uv.lock` is not caught; only the `UV_` variables that say where to fetch, cache and find Python, or what not to build, are passed on; and it runs the Rust lint with `CARGO_BUILD_WARNINGS=deny`, as CI does: from Cargo 1.100, a workspace member that inherits no `[workspace.lints]` then fails. Older Cargo passes it. `CARGO_BUILD_WARNINGS=deny` fails on every warning, rustc and Clippy ones included: a caller of `rust-ci.yml` whose `clippy-args` lack `-D warnings` now fails on those too.
 
 A command that is not installed is MISSING. One that is installed and itself
 exits with the shell's "not found" code has failed.

@@ -520,7 +520,7 @@ function counting(during, helper = null) {
   write(dirname(dirname(script)), 'lint/ratchet.py', readFileSync(join(import.meta.dirname, '../../lint/ratchet.py'), 'utf8'));
   const t = makeTools(['uv', 'python', 'python3']);
   const real = spawnSync('sh', ['-c', 'command -v python3'], { encoding: 'utf8' }).stdout.trim();
-  const python_ = helper ?? `"run --frozen python "*) shift 3; exec "${real}" "$@";;`;
+  const python_ = helper ?? `"run --locked python "*) shift 3; exec "${real}" "$@";;`;
   shim(t.bin, 'uv', `case "$*" in *"ruff check"*) ${during}; echo '[{"code":"E501"},{"code":"E501"}]';; ${python_} esac\nexit 0`);
   shim(t.bin, 'python', 'exit 127');
   shim(t.bin, 'python3', 'exit 127');
@@ -556,7 +556,7 @@ test('a branch level with its base is told nothing of the sort', () => {
 });
 
 test('a uv that cannot start the helper is a failure, though it exits with the code for "nothing compared"', () => {
-  const r = counting(':', '"run --frozen python "*) echo "error: failed to sync" >&2; exit 2;;');
+  const r = counting(':', '"run --locked python "*) echo "error: failed to sync" >&2; exit 2;;');
   assert.equal(r.code, 1, r.all);
   assert.match(r.out, /FAIL\s+python\s+ratchet\s+ratchet: exit 1/);
 });
