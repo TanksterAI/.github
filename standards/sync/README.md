@@ -60,6 +60,16 @@ Only the root of the repository is managed. A language found only in subdirector
 (`languages-in-subdirectories`); when no language is at the root at all, nothing was compared for them, so the run is
 never reported as clean (exit 3). `--lang` says the choice is deliberate and turns the search off.
 
+## Bundles
+
+Entries that share a `bundle` name are written together or not at all, to every repository whatever its
+languages. `languages`, when such an entry has it, names the repositories that need the file without the
+bundle: those get it as usual even when the bundle is held back. A bundle is held back when one of its files
+is blocked, or is kept by `--keep-local`; a file that only the bundle brings is never written over a local
+edit, and counts as blocked. The write-time guard and the agent hook configs that run it are one bundle
+(see `../hooks/README.md`).
+The kit carries a `package.json`, which the search for languages below the root does not count.
+
 ## Profiles
 
 A language may define repo types in `manifest.json` (`profiles`): the TypeScript set has a plain Node library, a

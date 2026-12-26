@@ -191,7 +191,7 @@ describe("a generated command never runs another owner's kit", () => {
   for (const name of Object.keys(AGENTS).filter((agent) => agent !== "claude")) {
     test(`${name}: from a clone inside our repository`, () => {
       const outer = repo();
-      for (const part of ["hooks", "lint", "python", "rust"]) {
+      for (const part of ["hooks", "lint", "python", "rust", "go"]) {
         cpSync(join(hooks, "..", part), join(outer, "standards", part), { recursive: true });
       }
       const nested = repo("https://github.com/someone/else.git", join(outer, "clones", "else"));

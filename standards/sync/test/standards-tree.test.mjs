@@ -29,7 +29,7 @@ test("the real manifest loads, and every entry is in the allow-list", () => {
 });
 
 // ast-grep reads its rules as YAML and nothing else; only these rule folders may be.
-const LINT_RULE = /^(standards\/lint\/ast-grep\/typescript|\.ast-grep\/(python|rust))\/(sgconfig|rules\/[a-z0-9-]+)\.yml$/;
+const LINT_RULE = /^(standards\/lint\/ast-grep\/(typescript|python|rust|go)|\.ast-grep\/(python|rust))\/(sgconfig|rules\/[a-z0-9-]+)\.yml$/;
 
 test("no manifest entry, and nothing in the allow-list, is a workflow file", () => {
   const { entries } = loadStandards(STD);

@@ -21,7 +21,8 @@
       "!**/worker-configuration.d.ts",
       "!**/package-lock.json",
       "!eslint-suppressions.json",
-      "!**/standards/**/*.yml"
+      "!**/standards/**/*.yml",
+      "!**/standards/hooks"
     ]
   },
   "formatter": {
