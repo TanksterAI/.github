@@ -189,25 +189,27 @@ install_npm_shim() {
   local new="$bin/.npm.tankster"
   printf '#!/bin/bash\n# tankster-npm\ncli=%q\n' "$cli" | $SUDO tee "$new" >/dev/null &&
     $SUDO tee -a "$new" >/dev/null <<'SHIM' && $SUDO chmod 0755 "$new" && $SUDO mv -f "$new" "$bin/npm"
-# Options may come before or after the command; the command is the first word
-# that is neither an option nor an option's value.
-command="" dir=$PWD prev="" config=()
-for arg in "$@"; do
-  case "$prev" in
-    --prefix | -C) dir=$arg config+=("--prefix=$arg") ;;
-    --cache | --userconfig | --globalconfig) config+=("$prev=$arg") ;;
-    --workspace | -w | --registry | --loglevel) ;;
-    *)
-      case "$arg" in
-        --prefix=*) dir=${arg#--prefix=} config+=("$arg") ;;
-        --cache=* | --userconfig=* | --globalconfig=*) config+=("$arg") ;;
-        -*) ;;
-        *) [ -n "$command" ] || command=$arg ;;
-      esac
-      ;;
-  esac
-  prev=$arg
-done
+# Read the arguments with npm's own option rules, so an option's value is never
+# mistaken for the command. One line each: command, prefix, cache, userconfig,
+# globalconfig. If npm's parser ever moves, nothing is prepared and npm runs.
+# shellcheck disable=SC2016
+mapfile -t parsed < <(node -e '
+  const [npm, ...args] = process.argv.slice(1);
+  const lib = (name) => require(`${npm}/node_modules/${name}`);
+  const { definitions, shorthands } = lib("@npmcli/config/lib/definitions");
+  const types = {}, short = { ...shorthands };
+  for (const [key, def] of Object.entries(definitions)) {
+    types[key] = def.type;
+    if (def.short) short[def.short] = [`--${key}`];
+  }
+  const got = require(`${npm}/node_modules/nopt`)(types, short, args, 0);
+  for (const value of [got.argv.remain[0], got.prefix, got.cache, got.userconfig, got.globalconfig]) console.log(value ?? "");
+' -- "${cli%/bin/npm-cli.js}" "$@" 2>/dev/null)
+command=${parsed[0]:-} dir=${parsed[1]:-$PWD} config=()
+[ -n "${parsed[1]:-}" ] && config+=("--prefix=${parsed[1]}")
+[ -n "${parsed[2]:-}" ] && config+=("--cache=${parsed[2]}")
+[ -n "${parsed[3]:-}" ] && config+=("--userconfig=${parsed[3]}")
+[ -n "${parsed[4]:-}" ] && config+=("--globalconfig=${parsed[4]}")
 case "$command" in
   ci | clean-install | install | i | add)
     if [ -z "${TANKSTER_PACKAGES_RUNNING:-}" ] && dir=$(cd "$dir" 2>/dev/null && pwd); then
