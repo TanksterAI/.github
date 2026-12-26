@@ -187,19 +187,26 @@ install_npm_shim() {
     printf '#!/bin/sh\n# tankster-npm\ncli=%s\n' "$cli" | $SUDO tee "$bin/npm" >/dev/null &&
     $SUDO tee -a "$bin/npm" >/dev/null <<'SHIM' && $SUDO chmod 0755 "$bin/npm"
 # The command and any --prefix may come in either order.
-install= dir=$PWD prev=
+install= dir=$PWD prev= prefix_flag= cache_flag=
 for arg in "$@"; do
-  case "$prev" in --prefix | -C) dir=$arg ;; esac
+  case "$prev" in
+    --prefix | -C) dir=$arg prefix_flag="--prefix=$arg" ;;
+    --cache) cache_flag="--cache=$arg" ;;
+  esac
   case "$arg" in
     ci | install | i) install=1 ;;
-    --prefix=*) dir=${arg#--prefix=} ;;
+    --prefix=*) dir=${arg#--prefix=} prefix_flag=$arg ;;
+    --cache=*) cache_flag=$arg ;;
   esac
   prev=$arg
 done
 if [ -n "$install" ] && [ -z "${TANKSTER_PACKAGES_RUNNING:-}" ] && dir=$(cd "$dir" 2>/dev/null && pwd); then
   while [ "$dir" != / ] && [ ! -f "$dir/package-lock.json" ]; do dir=$(dirname "$dir"); done
   if grep -qs '"node_modules/@tanksterai/' "$dir/package-lock.json"; then
-    TANKSTER_PACKAGES_RUNNING=1 tankster-packages "$dir/package-lock.json" >&2 || true
+    # --prefix also moves npm's global config, and with it the cache: seed the one
+    # this command will read.
+    cache=$(node "$cli" config get cache ${prefix_flag:+"$prefix_flag"} ${cache_flag:+"$cache_flag"} --workspaces=false 2>/dev/null)
+    TANKSTER_PACKAGES_RUNNING=1 npm_config_cache=$cache tankster-packages "$dir/package-lock.json" >&2 || true
   fi
 fi
 exec node "$cli" "$@"
