@@ -1000,14 +1000,14 @@ const LINTS = '[workspace.lints.rust]\nunsafe_code = "forbid"\n';
 const LINTS_NEXT = '[workspace.lints.rust]\nunsafe_code = "deny"\n';
 
 /** A repository synced while the block held `was`, then edited, and synced again once the report table has moved. */
-function movedOut({ was, edit }) {
+function movedOut({ was, edit, next = LINTS_NEXT, seed = `${SEED}\n${REPORT}` }) {
   const s = seedStd({}, was);
   const t = cargoRepo();
   assert.equal(sync(s, t, "--write").code, 0);
   put(t, "Cargo.toml", edit(read(t, "Cargo.toml")));
   const before = read(t, "Cargo.toml");
-  put(s, "rust/lints.fragment.toml", LINTS_NEXT);
-  put(s, "rust/repo-owned.toml", `${SEED}\n${REPORT}`);
+  put(s, "rust/lints.fragment.toml", next);
+  put(s, "rust/repo-owned.toml", seed);
   const r = cargoState(t, s, "--write");
   return { r, before, now: read(t, "Cargo.toml") };
 }
@@ -1045,6 +1045,28 @@ test("moved table: keys that would change table whatever is done block the updat
   const was = `${LINTS}\n${REPORT}\n[tool.gone]\na = 1\n`;
   const { r, before, now } = movedOut({ was, edit: (text) => `${withoutRegion(text)}mine = 2\n` });
   assert.equal(r.state.state, "blocked", JSON.stringify(r.state));
+  assert.match(r.state.detail, /table header above them/);
+  assert.equal(now, before);
+});
+
+const MYPY = "[tool.mypy]\nstrict = true\n";
+
+test("moved table: a key of the repository's that the new block also sets is not hidden under the table: blocked", () => {
+  const { r, before, now } = movedOut({
+    was: `${REPORT}\n${MYPY}`, next: `${MYPY}warn_unreachable = true\n`,
+    edit: (text) => `${withoutRegion(text)}warn_unreachable = false\n`,
+  });
+  assert.equal(r.state.state, "blocked", now);
+  assert.match(r.state.detail, /tool\.mypy\.warn_unreachable/);
+  assert.equal(now, before);
+});
+
+test("a new block that ends in another table is not written over keys that would follow it there", () => {
+  const { r, before, now } = movedOut({
+    was: MYPY, next: `${MYPY}\n[tool.vulture]\nmin_confidence = 60\n`, seed: SEED,
+    edit: (text) => `${withoutRegion(text)}mine = 2\n`,
+  });
+  assert.equal(r.state.state, "blocked", now);
   assert.match(r.state.detail, /table header above them/);
   assert.equal(now, before);
 });

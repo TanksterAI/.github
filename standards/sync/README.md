@@ -124,6 +124,7 @@ The sync changes an existing region in one case only: a table that has moved fro
 or a block put back, so a repository synced before the move never loses the floor it carries.
 A table header takes the keys that follow it, so where the usual place would move one of the repository's keys into
 another table, the table goes further down; when no place keeps them all, the file is `blocked` and nothing is written.
+The same holds for a block update on its own: it is not written if a key of the repository's would change table.
 
 Line endings are not part of a block's version: a whole-file CRLF/LF conversion, or a lone CR at the end of a block line, is not counted as an edit.
 

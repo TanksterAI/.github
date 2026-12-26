@@ -893,6 +893,12 @@ function repoKeys(text, block) {
   return counts;
 }
 
+/** Whether each of the repository's keys (`keep`) still has its full path in `after`, outside the block. */
+function keepsKeys(after, marker, keep) {
+  const now = repoKeys(after, findBlock(after, marker));
+  return [...keep].every(([key, c]) => (now.get(key) ?? 0) >= c);
+}
+
 /**
  * Where `tables` can go in `after`: at the end of the repo-owned region, or right after the block when there is
  * no region. A table header takes every key that follows it, so when that would move one of the repository's
@@ -912,8 +918,7 @@ function placeTables(after, tables, { marker, at, eol, keep, added }) {
     const scan = scanToml(text);
     const headers = new Set(scan.headers.map((h) => h.key));
     if (scan.uncertain || !added.every((name) => headers.has(name.replaceAll(".", NUL)))) return false;
-    const now = keyCounts(text);
-    return [...keep].every(([key, c]) => (now.get(key) ?? 0) >= c);
+    return keepsKeys(text, marker, keep);
   };
   for (const text of places()) if (keepsAll(text)) return text;
   return null;
@@ -933,7 +938,7 @@ function restoreMoved(after, { seed, ...where }) {
   return { text: placeTables(after, tables, { ...where, added }), added };
 }
 
-const unplaced = (added) => `not written: [${added.join("], [")}] cannot be added without moving settings of yours into another table; put a table header above them, then run the sync again`;
+const wouldMove = (added) => `not written: ${added.length ? `[${added.join("], [")}] cannot be added` : "the block cannot be updated"} without moving settings of yours into another table; put a table header above them, then run the sync again`;
 
 const restoredNote = (added) => (added.length ? `; [${added.join("], [")}], now the repository's own, is added to the repo-owned tables` : "");
 
@@ -962,10 +967,12 @@ function appendState(e, content, cur, targetRoot) {
     if (found.version === version) return { state: "ok" };
     const block = blockText(e.marker, body, found.eol);
     const replaced = text.slice(0, found.from) + block + text.slice(found.to);
-    const { text: after, added } = seed === null ? { text: replaced, added: [] } : restoreMoved(replaced, { seed, marker: e.marker, at: found.from + block.length, eol: found.eol, keep: repoKeys(text, found) });
-    if (after === null) return blocked(unplaced(added));
+    const keep = repoKeys(text, found);
+    const { text: after, added } = seed === null ? { text: replaced, added: [] } : restoreMoved(replaced, { seed, marker: e.marker, at: found.from + block.length, eol: found.eol, keep });
+    if (after === null) return blocked(wouldMove(added));
     const detail = `block v${found.version} is replaced by v${version}${added.length ? restoredNote(added) : "; nothing outside the markers changes"}`;
-    return guard(after) ?? { state: "append-outdated", detail, data: Buffer.from(after, "latin1") };
+    const moved = keepsKeys(after, e.marker, keep) ? null : blocked(wouldMove(added));
+    return guard(after) ?? moved ?? { state: "append-outdated", detail, data: Buffer.from(after, "latin1") };
   }
   if (scan.uncertain) return blocked("the file could not be read as TOML (a line the scanner does not understand), so nothing is appended; fix the file or merge the block by hand");
   const region = seed === null ? null : repoRegion(text, e.marker, scan);
@@ -990,7 +997,7 @@ function appendState(e, content, cur, targetRoot) {
   const eol = eolOf(text);
   const block = blockText(e.marker, body, eol);
   const { text: after, added } = restoreMoved(text.slice(0, region.from) + block + eol + eol + text.slice(region.from), { seed, marker: e.marker, at: region.from + block.length, eol, keep: repoKeys(text, null) });
-  if (after === null) return blocked(unplaced(added));
+  if (after === null) return blocked(wouldMove(added));
   const detail = added.length ? `the block is appended${restoredNote(added)}` : undefined;
   return guard(after) ?? { state: "append-pending", detail, data: Buffer.from(after, "latin1") };
 }
