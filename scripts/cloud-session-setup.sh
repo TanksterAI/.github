@@ -120,12 +120,17 @@ locks=("$@")
 [ ${#locks[@]} -gt 0 ] ||
   mapfile -t locks < <(find /home/claude -maxdepth 4 -name package-lock.json -not -path '*/node_modules/*' 2>/dev/null)
 [ ${#locks[@]} -gt 0 ] || exit 0
+# npm refuses some commands inside a workspace project, so leave it first.
+mapfile -t locks < <(realpath -e -- "${locks[@]}")
+cd "$HOME" || exit 1
 
 # One line for each private package any lockfile names: name version integrity
 wanted=$(node -e '
   const fs = require("fs"), seen = new Set();
   for (const file of process.argv.slice(1)) {
-    for (const [path, p] of Object.entries(JSON.parse(fs.readFileSync(file, "utf8")).packages ?? {})) {
+    let lock;
+    try { lock = JSON.parse(fs.readFileSync(file, "utf8")); } catch { console.error(`tankster-packages: cannot read ${file}, skipped`); continue; }
+    for (const [path, p] of Object.entries(lock.packages ?? {})) {
       const name = path.split("node_modules/").pop();
       if (/^@tanksterai\/[a-z0-9-]+$/.test(name) && /^https:\/\/npm\.pkg\.github\.com\//.test(p.resolved ?? "") &&
           /^\d+\.\d+\.\d+$/.test(p.version) && /^sha512-[A-Za-z0-9+\/=]+$/.test(p.integrity ?? "")) seen.add(`${name} ${p.version} ${p.integrity}`);
@@ -169,6 +174,29 @@ exit "$failed"
 TOOL
 }
 
+# Makes plain `npm ci` and `npm install` work in any session: fetch what this
+# project's lockfile needs first, then hand over to the real npm.
+install_npm_shim() {
+  local bin cli
+  bin=$(dirname "$(command -v node)")
+  cli="$(dirname "$bin")/lib/node_modules/npm/bin/npm-cli.js"
+  [ -f "$cli" ] || return 1
+  $SUDO rm -f "$bin/npm" &&
+    printf '#!/bin/sh\n# tankster-npm\ncli=%s\n' "$cli" | $SUDO tee "$bin/npm" >/dev/null &&
+    $SUDO tee -a "$bin/npm" >/dev/null <<'SHIM' && $SUDO chmod 0755 "$bin/npm"
+case "${1:-}" in
+  ci | install | i)
+    dir=$PWD
+    while [ "$dir" != / ] && [ ! -f "$dir/package-lock.json" ]; do dir=$(dirname "$dir"); done
+    if [ -z "${TANKSTER_PACKAGES_RUNNING:-}" ] && grep -qs '"node_modules/@tanksterai/' "$dir/package-lock.json"; then
+      TANKSTER_PACKAGES_RUNNING=1 tankster-packages "$dir/package-lock.json" >&2 || true
+    fi
+    ;;
+esac
+exec node "$cli" "$@"
+SHIM
+}
+
 main() {
   local b
   install_node || failed+=(node)
@@ -183,7 +211,7 @@ main() {
   install_hooks || failed+=(hooks)
   install_docker_starter || failed+=(docker)
 
-  { install_packages_tool && /usr/local/bin/tankster-packages; } || failed+=(packages)
+  { install_packages_tool && install_npm_shim && /usr/local/bin/tankster-packages; } || failed+=(packages)
   local status="session setup: ok"
   [ ${#failed[@]} -eq 0 ] || status="session setup: FAILED: ${failed[*]}"
   echo "$status" | $SUDO tee /var/log/tankster-setup.log
