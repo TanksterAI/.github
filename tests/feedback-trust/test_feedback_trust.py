@@ -414,6 +414,54 @@ class Wrapper(unittest.TestCase):
         self.assertFalse(out.exists())
         self.assertEqual(self.remote_ref("fix/x"), "")
 
+    def add_links(self):
+        outside = self.root / "outside"
+        outside.mkdir()
+        (outside / "kept").write_text("kept\n")
+        (self.dir / "sub").mkdir()
+        (self.dir / "sub/b").write_text("b\n")
+        (self.dir / "out").symlink_to(outside)
+        (self.dir / "sub/out").symlink_to("../../outside")
+        (self.dir / "file-link").symlink_to(outside / "kept")
+        (self.dir / "inside").symlink_to("sub")
+        (self.dir / "git-dir").symlink_to(".git")
+        self.sh("git", "add", "-A")
+        self.sh("git", "commit", "-qm", "links")
+        return outside
+
+    def test_paths_through_a_symlink_are_refused(self):
+        outside = self.add_links()
+        for args in (["mv", "a", "out/a"], ["mv", "a", "out"], ["mv", "a", "out/"],
+                     ["mv", "a", "./out/new"], ["mv", "a", "sub/out/a"], ["mv", "a", "sub//out"],
+                     ["mv", "a", "file-link"], ["mv", "out/kept", "taken"], ["mv", "a", "inside/a"],
+                     ["mv", "a", "sub/b", "out"], ["mv", "a", "git-dir/x"], ["mv", "a", ".git/x"],
+                     ["mv", "a", "sub/.GIT"], ["rm", "out/kept"], ["rm", "sub/out/kept"],
+                     ["rm", "file-link"], ["add", "out/kept"], ["add", ":/out/kept"],
+                     ["diff", "out/kept", "a"], ["log", "out/kept"], ["show", "sub/out/kept"]):
+            with self.subTest(args=args):
+                result = self.wrapper(*args)
+                self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertEqual([f.name for f in outside.iterdir()], ["kept"])
+        self.assertEqual((outside / "kept").read_text(), "kept\n")
+        self.assertEqual(self.sh("git", "status", "--porcelain"), "")
+
+    def test_a_move_into_a_directory_checks_the_name_written(self):
+        self.add_links()
+        (self.dir / "out2").write_text("x\n")
+        (self.dir / "sub/out2").symlink_to("../../outside")
+        self.assertEqual(self.wrapper("mv", "out2", "sub").returncode, 2)
+
+    def test_paths_beside_symlinks_still_work(self):
+        self.add_links()
+        for args in (["mv", "a", "sub/a"], ["mv", "sub/a", "c"], ["rm", "sub/b"], ["add", "."]):
+            with self.subTest(args=args):
+                result = self.wrapper(*args)
+                self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_patterns_are_taken_literally(self):
+        self.assertNotEqual(self.wrapper("rm", "*").returncode, 0)
+        self.assertTrue((self.dir / "a").exists())
+
     def test_the_default_branch_is_never_pushed(self):
         self.env["BRANCH"] = "main"
         self.write_wrapper()
