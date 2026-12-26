@@ -64,21 +64,14 @@ only if the agent names its fields in a new way.
 Every adapter is tested with a payload modelled on the vendor's documentation; where the table says
 the write fields are undocumented, the field names are assumed. **None has been run inside its agent.**
 
-<<<<<<< HEAD
 The files under `generated/` are not active. A repository uses one by holding a copy at that path,
 beside this kit at `standards/`. The standards sync does not copy them yet. Each command runs the kit
 of the nearest repository, from the current folder outwards, whose `origin` is ours, so another
 owner's clone inside it cannot supply the script; where there is none (a fork, or no `origin`) every
-write is refused. A downloaded folder whose own `.git` claims our address is trusted.
-=======
-Only Claude's config, the plugin's `hooks.json`, is written here; the others are not active. Each of
-their commands runs the kit at `standards/` of the nearest repository, from the current folder
-outwards, whose `origin` is ours, so another owner's clone inside it cannot supply the script; where
-there is none (a fork, or no `origin`) every write is refused. A downloaded folder whose own `.git`
-claims our address is trusted, and its script is run. A committed folder laid out as a git directory
-is not a repository to these commands. The agent's own git commands, and its own start-up, are outside
-this hook's control: a hostile folder's config can still run programs through those.
->>>>>>> feat/write-time-hooks
+write is refused. A downloaded folder whose own `.git` claims our address is trusted, and its script
+is run. A committed folder laid out as a git directory is not a repository to these commands. The
+agent's own git commands, and its own start-up, are outside this hook's control: a hostile folder's
+config can still run programs through those.
 
 ## Claude setup
 
