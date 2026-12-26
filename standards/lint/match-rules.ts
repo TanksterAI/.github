@@ -107,11 +107,19 @@ const isCalled = (node: Node): boolean => {
   return outer.parent.type === 'CallExpression' && outer.parent.callee === outer;
 };
 
-/** Whether match() or P goes on from here under another name, or out of the file. */
+/** Where a type names P or Pattern, so that nothing of it is held. */
+const TYPE_POSITIONS = new Set(['TSClassImplements', 'TSInterfaceHeritage', 'TSTypeReference']);
+
+/** Whether match() or P, taken whole, goes on from here: anything but reading a member of it. */
 const isPassedOn = (node: Node): boolean => {
-  const { parent } = outwards(node);
-  if (parent.type === 'VariableDeclarator') return parent.id.type === 'Identifier';
-  if (parent.type !== 'ExportSpecifier') return parent.type === 'ExportDefaultDeclaration';
+  const outer = outwards(node);
+  const { parent } = outer;
+  if (parent.type === 'MemberExpression') return parent.object !== outer;
+  // `const { string } = P` reads members; `...rest` takes the wildcards along under another name.
+  if (parent.type === 'VariableDeclarator' && parent.id.type === 'ObjectPattern') {
+    return parent.id.properties.some(({ type }: Node) => type === 'RestElement');
+  }
+  if (parent.type !== 'ExportSpecifier') return !TYPE_POSITIONS.has(parent.type);
   return parent.exportKind !== 'type' && parent.parent.exportKind !== 'type';
 };
 

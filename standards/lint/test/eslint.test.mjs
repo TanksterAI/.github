@@ -125,6 +125,28 @@ untyped.push(
   })),
 );
 
+// P handed on whole, where its wildcards would be read under a name the rules do not know.
+untyped.push(
+  ...[
+    "import { P } from 'ts-pattern';\n\nexport const a = useAll(P, mode);\n",
+    "import * as tp from 'ts-pattern';\n\nexport const a = useAll(tp.P, mode);\n",
+    "import { P } from 'ts-pattern';\n\nexport const a = (Q = P) => Q;\n",
+    "import { P } from 'ts-pattern';\n\nrun(() => {\n  held.value = P;\n});\n",
+    "import { P } from 'ts-pattern';\n\nexport const a = { p: P };\n",
+    "import { Pattern } from 'ts-pattern';\n\nexport const a = { Pattern };\n",
+    "import { P } from 'ts-pattern';\n\nexport const a = [P];\n",
+    "import { P } from 'ts-pattern';\n\nexport const a = { ...P };\n",
+    "import { P } from 'ts-pattern';\n\nconst { number, ...rest } = P;\nexport const a = [number, rest];\n",
+    "import { P } from 'ts-pattern';\n\nexport const a = () => P;\n",
+    "import { P } from 'ts-pattern';\n\nexport const a = flag ? P : undefined;\n",
+    "import * as tp from 'ts-pattern';\n\nexport const a = { p: tp.P as unknown };\n",
+  ].map((bad) => ({
+    rule: 'house/exhaustive-match',
+    bad,
+    good: "import { match, P, Pattern } from 'ts-pattern';\n\nexport const a = useAll(P._, P.union('a'), Pattern.string, mode);\nexport const b = { p: (P as typeof P).number };\nexport type A = Pattern<string> | Pattern.Pattern<string> | typeof P;\nexport interface B extends Pattern<string> {}\nexport type { P };\n",
+  })),
+);
+
 /** Lints every case in one project, so the tool starts once, and returns the rules per file. */
 const judge = (table, tier) => {
   const dir = makeLintProject();
