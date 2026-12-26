@@ -149,14 +149,16 @@ cached() { node -e '
   process.exit(fs.existsSync(path.join(cache, "_cacache/content-v2/sha512", hex.slice(0, 2), hex.slice(2, 4), hex.slice(4))) ? 0 : 1);
 ' "$(npm config get cache)" "$1"; }
 
+# One preparation at a time: they share the clone.
+mkdir -p "$(dirname "$src")" && exec 9>"$src.lock" && flock -w 600 9 || exit 1
 failed=0
 for version in $(echo "$wanted" | awk '{print $2}' | sort -uV); do
   need=$(while read -r name v integrity; do [ "$v" = "$version" ] && ! cached "$integrity" && echo "$name $integrity"; done <<<"$wanted")
   [ -n "$need" ] || continue
   [ -d "$src/.git" ] || git clone -q "$repo_url" "$src" || { echo "tankster-packages: cannot read $repo_url; attach it to the session" >&2; exit 1; }
   work=$(mktemp -d)
-  git -C "$src" fetch -q origin "refs/tags/@tanksterai/css@$version:refs/tags/@tanksterai/css@$version" 2>/dev/null
-  if git -C "$src" worktree add -q --detach "$work/src" "refs/tags/@tanksterai/css@$version" &&
+  if git -C "$src" fetch -q --force "$repo_url" "refs/tags/@tanksterai/css@$version:refs/tags/@tanksterai/css@$version" &&
+    git -C "$src" worktree add -q --detach "$work/src" "refs/tags/@tanksterai/css@$version" &&
     (cd "$work/src" && npm ci >/dev/null 2>&1 && npm run build >/dev/null 2>&1 &&
       mkdir ../out && npm pack --workspaces --pack-destination ../out --ignore-scripts >/dev/null 2>&1); then
     while read -r name integrity; do
@@ -183,32 +185,41 @@ install_npm_shim() {
   bin=$(dirname "$(command -v node)")
   cli="$(dirname "$bin")/lib/node_modules/npm/bin/npm-cli.js"
   [ -f "$cli" ] || return 1
-  $SUDO rm -f "$bin/npm" &&
-    printf '#!/bin/sh\n# tankster-npm\ncli=%s\n' "$cli" | $SUDO tee "$bin/npm" >/dev/null &&
-    $SUDO tee -a "$bin/npm" >/dev/null <<'SHIM' && $SUDO chmod 0755 "$bin/npm"
-# The command and any --prefix may come in either order.
-install= dir=$PWD prev= prefix_flag= cache_flag=
+  # Written beside it and renamed, so npm is never missing or half written.
+  local new="$bin/.npm.tankster"
+  printf '#!/bin/bash\n# tankster-npm\ncli=%q\n' "$cli" | $SUDO tee "$new" >/dev/null &&
+    $SUDO tee -a "$new" >/dev/null <<'SHIM' && $SUDO chmod 0755 "$new" && $SUDO mv -f "$new" "$bin/npm"
+# Options may come before or after the command; the command is the first word
+# that is neither an option nor an option's value.
+command="" dir=$PWD prev="" config=()
 for arg in "$@"; do
   case "$prev" in
-    --prefix | -C) dir=$arg prefix_flag="--prefix=$arg" ;;
-    --cache) cache_flag="--cache=$arg" ;;
-  esac
-  case "$arg" in
-    ci | install | i) install=1 ;;
-    --prefix=*) dir=${arg#--prefix=} prefix_flag=$arg ;;
-    --cache=*) cache_flag=$arg ;;
+    --prefix | -C) dir=$arg config+=("--prefix=$arg") ;;
+    --cache | --userconfig | --globalconfig) config+=("$prev=$arg") ;;
+    --workspace | -w | --registry | --loglevel) ;;
+    *)
+      case "$arg" in
+        --prefix=*) dir=${arg#--prefix=} config+=("$arg") ;;
+        --cache=* | --userconfig=* | --globalconfig=*) config+=("$arg") ;;
+        -*) ;;
+        *) [ -n "$command" ] || command=$arg ;;
+      esac
+      ;;
   esac
   prev=$arg
 done
-if [ -n "$install" ] && [ -z "${TANKSTER_PACKAGES_RUNNING:-}" ] && dir=$(cd "$dir" 2>/dev/null && pwd); then
-  while [ "$dir" != / ] && [ ! -f "$dir/package-lock.json" ]; do dir=$(dirname "$dir"); done
-  if grep -qs '"node_modules/@tanksterai/' "$dir/package-lock.json"; then
-    # --prefix also moves npm's global config, and with it the cache: seed the one
-    # this command will read.
-    cache=$(node "$cli" config get cache ${prefix_flag:+"$prefix_flag"} ${cache_flag:+"$cache_flag"} --workspaces=false 2>/dev/null)
-    TANKSTER_PACKAGES_RUNNING=1 npm_config_cache=$cache tankster-packages "$dir/package-lock.json" >&2 || true
-  fi
-fi
+case "$command" in
+  ci | clean-install | install | i | add)
+    if [ -z "${TANKSTER_PACKAGES_RUNNING:-}" ] && dir=$(cd "$dir" 2>/dev/null && pwd); then
+      while [ "$dir" != / ] && [ ! -f "$dir/package-lock.json" ]; do dir=$(dirname "$dir"); done
+      if grep -qs '"node_modules/@tanksterai/' "$dir/package-lock.json"; then
+        # These options can move the cache: seed the one this command will read.
+        cache=$(node "$cli" config get cache "${config[@]}" --workspaces=false 2>/dev/null)
+        TANKSTER_PACKAGES_RUNNING=1 npm_config_cache=$cache tankster-packages "$dir/package-lock.json" >&2 || true
+      fi
+    fi
+    ;;
+esac
 exec node "$cli" "$@"
 SHIM
 }
