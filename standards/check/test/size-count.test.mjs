@@ -29,7 +29,7 @@ test('comment-only and blank lines are not source; they still count toward the t
   write(dir, 'a.ts', ['const a = 1;', '// a comment', '', '/* block', '   still block */', 'const b = 2;', 'const c = 3; // trailing', ''].join('\n'));
   commit(dir);
   const out = sa(dir);
-  assert.match(out, /ok 2\/400 source lines.*6\/2000 total/);
+  assert.match(out, /ok 2\/600 source lines.*6\/2000 total/);
   assert.match(out, /3 comment and 1 blank lines not counted/);
 });
 
@@ -37,7 +37,7 @@ test('whitespace-only changes are not counted (diff -w)', () => {
   const dir = topic(withLimits({}, { 'a.ts': 'const a = 1;\nconst b = 2;\n' }));
   write(dir, 'a.ts', '  const a = 1;\nconst b =   2;\n');
   commit(dir);
-  assert.match(sa(dir), /ok 0\/400 source lines/);
+  assert.match(sa(dir), /ok 0\/600 source lines/);
 });
 
 test('a changed line inside an unchanged block comment is a comment (state carries across lines)', () => {
@@ -46,42 +46,42 @@ test('a changed line inside an unchanged block comment is a comment (state carri
   write(dir, 'a.ts', body('B edited'));
   commit(dir);
   const out = sa(dir);
-  assert.match(out, /ok 0\/400 source lines/);
+  assert.match(out, /ok 0\/600 source lines/);
   assert.match(out, /2 comment/);   // one removed, one added
 });
 
 test('a Python docstring is a string, so it counts as source; a # comment does not', () => {
   const dir = topic(withLimits());
   write(dir, 'm.py', '"""doc\nstring"""\n# note\nx = 1\n');
-  assert.match(sa(dir), /ok 3\/400 source lines.*4\/2000 total/);
+  assert.match(sa(dir), /ok 3\/600 source lines.*4\/2000 total/);
 });
 
 test('nested block comments count as one comment where the language nests them (Rust)', () => {
   const dir = topic(withLimits());
   write(dir, 'm.rs', '/* a /* b */ still comment */\nfn main() {}\n');
-  assert.match(sa(dir), /ok 1\/400 source lines/);
+  assert.match(sa(dir), /ok 1\/600 source lines/);
 });
 
 test('removed lines are classified in the merge-base file: deleting comments is not source', () => {
   const dir = topic(withLimits({}, { 'a.ts': '// one\n// two\nconst a = 1;\n' }));
   write(dir, 'a.ts', 'const a = 1;\n');
   commit(dir);
-  assert.match(sa(dir), /ok 0\/400 source lines.*2\/2000 total/);
+  assert.match(sa(dir), /ok 0\/600 source lines.*2\/2000 total/);
 });
 
 test('an unknown extension is all source, blank lines aside (the conservative reading)', () => {
   const dir = topic(withLimits());
   write(dir, 'x.weird', '# looks like a comment\n\nstuff\n');
-  assert.match(sa(dir), /ok 2\/400 source lines/);
+  assert.match(sa(dir), /ok 2\/600 source lines/);
 });
 
 test('a file over max_classify_bytes, and one that is not UTF-8, count every non-blank line as source', () => {
   const dir = topic(withLimits({ max_classify_bytes: 50 }));
   write(dir, 'big.ts', '// c\n'.repeat(30));
-  assert.match(sa(dir), /ok 30\/400 source lines/);
+  assert.match(sa(dir), /ok 30\/600 source lines/);
   const dir2 = topic(withLimits());
   writeFileSync(join(dir2, 'bad.ts'), Buffer.from([0xff, 0xfe, 0x2f, 0x2f, 0x20, 0x78, 0x0a, 0x2f, 0x2f, 0x20, 0x79, 0x0a]));
-  assert.match(sa(dir2), /ok 2\/400 source lines/);
+  assert.match(sa(dir2), /ok 2\/600 source lines/);
 });
 
 test('a binary file (a NUL near the start, not UTF-8) counts nothing, committed or untracked', () => {
@@ -89,7 +89,7 @@ test('a binary file (a NUL near the start, not UTF-8) counts nothing, committed 
   writeFileSync(join(dir, 'blob.dat'), Buffer.from([0xff, 0, 0x62, 0x0a, 0x63, 0x0a]));
   commit(dir);
   writeFileSync(join(dir, 'new.dat'), Buffer.from([0xff, 0, 0x62, 0x0a]));
-  assert.match(sa(dir), /ok 0\/400 source lines.*0\/2000 total/);
+  assert.match(sa(dir), /ok 0\/600 source lines.*0\/2000 total/);
 });
 
 test('a NUL byte does not make a source file or a text file binary', () => {
@@ -98,14 +98,14 @@ test('a NUL byte does not make a source file or a text file binary', () => {
   writeFileSync(join(dir, 'b.dat'), 'x\0\ny\n');
   commit(dir);
   writeFileSync(join(dir, 'c.ts'), Buffer.from([0xff, 0, 0x0a]));
-  assert.match(sa(dir), /ok 5\/400 source lines.*5\/2000 total/);
+  assert.match(sa(dir), /ok 5\/600 source lines.*5\/2000 total/);
 });
 
 test('no comment table in the limits file: every non-blank line is source', () => {
   const j = real(); delete j.comment_syntax;
   const dir = topic({ 'standards/pr-policy/limits.json': JSON.stringify(j) });
   write(dir, 'a.ts', '// c\nconst a = 1;\n');
-  assert.match(sa(dir), /ok 2\/400 source lines/);
+  assert.match(sa(dir), /ok 2\/600 source lines/);
 });
 
 test('code groups (tests, snapshots, generated, lockfiles) apply to any file; docs and fixtures only to non-code', () => {
@@ -117,7 +117,7 @@ test('code groups (tests, snapshots, generated, lockfiles) apply to any file; do
   write(dir, 'fixtures/f.ts', 'a\n');            // fixtures likewise
   write(dir, 'docs/guide.md', 'a\nb\n');         // not code: docs applies
   write(dir, 'fixtures/f.json', 'a\n');
-  assert.match(sa(dir), /ok 5\/400 source lines.*10\/2000 total/);
+  assert.match(sa(dir), /ok 5\/600 source lines.*10\/2000 total/);
 });
 
 test('is_test: a markdown file under tests/ is a doc, not a test; a *_test.go is a test', () => {
@@ -154,7 +154,7 @@ test('a repository file tightens max_source_lines, max_changed_lines and max_cha
 
 test('a repository value above the org limit is ignored, with a note; a null org limit is tightened', () => {
   const out = alarm({ max_source_lines: 99999999, max_changed_files: 50 }, { 'a.ts': 'x\n' });
-  assert.match(out, /ok 1\/400 source lines/);
+  assert.match(out, /ok 1\/600 source lines/);
   assert.match(out, /max_source_lines above the org limit/);
   assert.match(out, /1\/50 files/);
 });
@@ -162,7 +162,7 @@ test('a repository value above the org limit is ignored, with a note; a null org
 test('an unknown key, a wrong type or a boolean makes the file unreadable and it is ignored', () => {
   for (const bad of [{ max_source_lines: 5, surprise: 1 }, { max_source_lines: '5' }, { max_source_lines: true }, { max_source_lines: 1.5 }, { coverage_floor: 'high' }, { coverage_floor: 120 }]) {
     const out = alarm(bad, { 'a.ts': 'x\n'.repeat(20) });
-    assert.match(out, /ok 20\/400 source lines/, JSON.stringify(bad));
+    assert.match(out, /ok 20\/600 source lines/, JSON.stringify(bad));
     assert.match(out, /pr-policy\.json unreadable/, JSON.stringify(bad));
   }
 });
@@ -175,7 +175,7 @@ test('trunk, require_test_change, tdd_evidence and exempt_authors are read and i
 
 test('extra_exclude is ignored, with a note: a repository may not hide files', () => {
   const out = alarm({ extra_exclude: ['*.data', '*.ts'] }, { 'a.data': 'x\n'.repeat(30), 'b.ts': 'x\n'.repeat(5) });
-  assert.match(out, /ok 35\/400 source lines.*35\/2000 total/);
+  assert.match(out, /ok 35\/600 source lines.*35\/2000 total/);
   assert.match(out, /extra_exclude is ignored/);
 });
 
