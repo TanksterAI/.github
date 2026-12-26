@@ -8,6 +8,13 @@ on:
   pull_request:
     paths:
       - "standards/check/**"
+      - "standards/hooks/**"
+      - "standards/rust/unsafe-allowlist.py"
+      - "standards/go/test/lint-cases/**"
+      - "standards/python/test/lint-cases/**"
+      - "standards/rust/test/lint-cases/**"
+      - "standards/.claude-plugin/**"
+      - ".claude-plugin/marketplace.json"
       - "standards/lint/**"
       - "standards/pr-policy/**"
       - "standards/typescript/**"
@@ -59,3 +66,35 @@ jobs:
         env:
           REQUIRE_REAL: "1"
         run: node --test "standards/check/test/*.test.{mjs,ts}"
+
+  write-guard:
+    name: Write-time hook tests
+    runs-on: ${{ vars.CI_RUNNER || 'ubuntu-latest' }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Resolve the latest stable Node
+        id: node
+        uses: ./.github/actions/node-stable
+
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: ${{ steps.node.outputs.version }}
+
+      - name: Install the pinned ast-grep and type-checker
+        run: |
+          pin() { node -p "require('./standards/typescript/versions.json').tools['$1']"; }
+          npm install -g --no-audit --no-fund "@ast-grep/cli@$(pin @ast-grep/cli)"
+          npm install --prefix "$RUNNER_TEMP/tsc" --no-audit --no-fund --ignore-scripts \
+            "typescript@$(pin typescript)" "@types/node@$(pin @types/node)"
+
+      - name: Type-check
+        run: |
+          "$RUNNER_TEMP/tsc/node_modules/.bin/tsc" -p standards/hooks/test/tsconfig.json --noEmit \
+            --typeRoots "$RUNNER_TEMP/tsc/node_modules/@types"
+
+      - name: Run the tests
+        run: node --test "standards/hooks/test/*.test.ts"
