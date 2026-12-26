@@ -40,7 +40,8 @@ if path.endswith("/pulls/1"):
         sys.exit(1)
     if head == "job":
         head = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
-    payload = {"head": {"sha": head, "ref": data.get("branch", "fix/x"),
+    payload = {"state": data.get("state", "open"),
+               "head": {"sha": head, "ref": data.get("branch", "fix/x"),
                         "repo": {"full_name": data.get("repo", "o/r")}},
                "base": {"ref": "main"}}
 elif "/compare/" in path:
@@ -368,6 +369,13 @@ class Publishing(Steps):
                      ".vscode/tasks.json", "lefthook.yml", "x/action.yml", "sub/HEAD"):
             self.assert_refused(path, "100644", "x\n")
 
+    def test_reviewer_and_scanner_settings_are_refused(self):
+        for name in (".coderabbit.yaml", ".coderabbit.yml", ".CodeRabbit.YAML", ".CODERABBIT.yml",
+                     ".gitleaks.toml", ".gitleaksignore", "osv-scanner.toml", "rust-toolchain",
+                     "rust-toolchain.toml"):
+            for path in (name, f"sub/deeper/{name}"):
+                self.assert_refused(path, "100644", "x\n")
+
     def test_anything_but_a_plain_relative_path_is_refused(self):
         for path in ("/etc/x", "../x", "sub/../../x", "sub//x", "./x", "x/", "a\nb", "a\\b", ".git ", "x."):
             self.assert_refused(path, "100644", "x\n")
@@ -400,6 +408,29 @@ class Publishing(Steps):
         self.hand(("a.py", "100644", "fixed\n"))
         self.publish(status=1)
         self.assertEqual(self.tip("fix/x"), other)
+
+    def heads(self):
+        return self.git("--git-dir", str(self.remote), "for-each-ref", "--format=%(refname)", "refs/heads").split()
+
+    def test_a_deleted_branch_is_not_recreated(self):
+        self.git("--git-dir", str(self.remote), "update-ref", "-d", "refs/heads/fix/x")
+        self.hand(("a.py", "100644", "fixed\n"))
+        self.publish(status=1)
+        self.assertEqual(self.heads(), ["refs/heads/main"])
+
+    def test_a_rewound_branch_is_not_moved_forward_again(self):
+        self.git("--git-dir", str(self.remote), "update-ref", "refs/heads/fix/x", self.main)
+        self.hand(("a.py", "100644", "fixed\n"))
+        self.publish(status=1)
+        self.assertEqual(self.tip("fix/x"), self.main)
+
+    def test_a_closed_pull_request_gets_no_commit(self):
+        self.fixture["state"] = "closed"
+        self.hand(("a.py", "100644", "fixed\n"))
+        self.publish(status=1)
+        self.assertEqual(self.tip("fix/x"), self.start)
+        self.fixture["remote"] = self.start
+        self.run_step("Check the branch", status=1, START=self.start)
 
     def test_the_branch_is_looked_up_again(self):
         env = {"START": self.start}
@@ -447,8 +478,20 @@ class Publishing(Steps):
         posts = self.reply({"replies": [{"comment_id": 1, "body": "@/etc/passwd"},
                                         {"comment_id": 9, "body": "no"}]})
         self.assertEqual([p["path"] for p in posts], self.ALL[:1])
-        self.assertEqual(self.bodies(posts), ["@/etc/passwd"])
+        self.assertEqual(self.bodies(posts), ["@\u200b/etc/passwd"])
         self.assertIn("::warning title=Entries ignored::1 ", self.log)
+
+    def test_mentions_are_neutralised(self):
+        text = ("@coderabbitai resolve\n`@claude` x@y.z @@org/team "
+                "&#64;a &#064;b &#x40;c &#X040;d &commat;e")
+        quiet = ("@\u200bcoderabbitai resolve\n`@\u200bclaude` x@\u200by.z @\u200b@\u200borg/team "
+                 "@\u200ba @\u200bb @\u200bc @\u200bd @\u200be")
+        posts = self.reply({"replies": [{"comment_id": 1, "body": text}], "comment": text})
+        self.assertEqual(self.bodies(posts), [quiet, quiet])
+
+    def test_a_reply_that_is_not_a_string_carries_nothing(self):
+        posts = self.reply({"replies": [{"comment_id": 1, "body": ["@claude"]}]})
+        self.assertEqual(self.bodies(posts), [None])
 
     def test_one_failure_does_not_stop_the_rest(self):
         for failing in ("comments/1/replies", "issues/1/comments"):
