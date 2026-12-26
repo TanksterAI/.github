@@ -45,6 +45,12 @@ jobs:
         with:
           python-version: "3.x"
 
+      # The write-guard tests judge a real write with the synced kit.
+      - name: Install the pinned ast-grep
+        run: |
+          pin() { node -p "require('./standards/typescript/versions.json').tools['$1']"; }
+          npm install -g --no-audit --no-fund "@ast-grep/cli@$(pin @ast-grep/cli)"
+
       - name: Type-check the TypeScript tests
         run: |
           pin() { node -p "require('./standards/typescript/versions.json').tools['$1']"; }

@@ -41,15 +41,16 @@ must match exactly. Codex also accepts differences in spacing and punctuation; t
 - Anything only ESLint, Biome, Ruff, Clippy or a type checker reports.
 - One finding removed while another of the same rule is added.
 - An agent that changes what the hook reads: `.gitignore`, the remote address, the allow-list, the
-  hook's own config, or the `ast-grep` on `PATH`.
+  hook's own config, the kit's files, or the `ast-grep` on `PATH`.
 - A file changed between the hook's reading it and the agent's writing it.
 - A person or policy that turns hooks off.
 
 ## Agents
 
 `agents.ts` is the only list. Each entry is one adapter: config file, config and answer.
-`node generate.ts` writes the configs, and `--check` (run in CI) fails when one differs. To add an
-agent, add an entry and a payload in `test/agents.test.ts`. The input reader in `changes.ts` changes
+`node generate.ts` writes the configs and `kit.txt`, and `--check` (run in CI) fails when one differs. To
+add an agent, add an entry and a payload in `test/agents.test.ts`, and list its config in the sync's
+manifest and allow-list; a test fails until it is there. The input reader in `changes.ts` changes
 only if the agent names its fields in a new way.
 
 | Agent | Config | Still gets through |
@@ -64,14 +65,22 @@ only if the agent names its fields in a new way.
 Every adapter is tested with a payload modelled on the vendor's documentation; where the table says
 the write fields are undocumented, the field names are assumed. **None has been run inside its agent.**
 
-The files under `generated/` are not active. A repository uses one by holding a copy at that path,
-beside this kit at `standards/`. The standards sync does not copy them yet. Each command runs the kit
-of the nearest repository, from the current folder outwards, whose `origin` is ours, so another
-owner's clone inside it cannot supply the script; where there is none (a fork, or no `origin`) every
-write is refused. A downloaded folder whose own `.git` claims our address is trusted, and its script
-is run. A committed folder laid out as a git directory is not a repository to these commands. The
-agent's own git commands, and its own start-up, are outside this hook's control: a hostile folder's
-config can still run programs through those.
+Only Claude's config, the plugin's `hooks.json`, is active here. The [standards sync](../sync/README.md)
+copies the files under `generated/` into each repository at those paths, together with the kit (the files
+`kit.txt` lists) under `standards/`:
+
+- All of it is written, or none. While one file is blocked, such as a repository's own hook config at one
+  of those paths, none of the agents above is set up there, and the sync says which file holds it back.
+- A hook config is never written over, edited or not.
+
+Each command runs the kit of the nearest repository, from the current folder outwards, whose `origin` is
+ours and that holds the whole kit, so another owner's clone cannot supply the script. Where there is no
+such kit (files missing, a fork, or no `origin`) it warns and allows the write, and CI is the gate. A
+downloaded folder whose own `.git` claims our address is trusted, and its script is run. A committed folder
+laid out as a git directory is not a repository to these commands. The agent's own git commands, and its
+own start-up, are outside this hook's control: a hostile folder's config can still run programs through those.
+
+A machine that has the kit still needs Node 22.18 or later and the pinned ast-grep, or code writes are refused.
 
 ## Claude setup
 

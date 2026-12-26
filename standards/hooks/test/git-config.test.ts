@@ -157,7 +157,7 @@ describe("what git's ignore rules say still holds", () => {
   for (const name of Object.keys(AGENTS).filter((agent) => agent !== "claude")) {
     test(`${name}: the kit is found from a linked worktree`, () => {
       const main = repo(OURS);
-      for (const part of ["hooks", "lint", "python", "rust"]) {
+      for (const part of ["hooks", "lint", "python", "rust", "go"]) {
         cpSync(join(hooks, "..", part), join(main, "standards", part), { recursive: true });
       }
       git(main, "add", "-A");

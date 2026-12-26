@@ -2,11 +2,11 @@
 // reads. Payloads for cursor and copilot use field names their documentation does not give.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { appendFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, describe, test } from "node:test";
-import { AGENTS } from "../agents.ts";
+import { AGENTS, MISSING } from "../agents.ts";
 import { CANARY } from "../write-guard.ts";
 
 const hooks = join(import.meta.dirname, "..");
@@ -149,10 +149,12 @@ describe("apply_patch", () => {
 
 describe("generated configs", () => {
   const generate = (dir: string) => spawnSync(process.execPath, [join(dir, "generate.ts"), "--check"], { encoding: "utf8" });
-  test("match agents.ts", () => assert.equal(generate(hooks).status, 0, generate(hooks).stderr));
+  test("the generated files match generate.ts", () => assert.equal(generate(hooks).status, 0, generate(hooks).stderr));
   test("a hand edit is drift, and so is a missing file", () => {
-    const copy = join(repo(), "hooks");
+    const root = repo();
+    const copy = join(root, "hooks");
     cpSync(hooks, copy, { recursive: true });
+    cpSync(join(hooks, "..", "lint"), join(root, "lint"), { recursive: true });
     appendFileSync(join(copy, "generated/.codex/hooks.json"), "\n");
     rmSync(join(copy, "generated/.cursor/hooks.json"));
     const r = generate(copy);
@@ -164,22 +166,73 @@ describe("generated configs", () => {
     const own = (value as { command?: unknown }).command;
     return typeof own === "string" && own.includes("write-guard") ? own : Object.values(value).map(command).find(Boolean);
   };
+  const install = (dir: string) => {
+    cpSync(hooks, join(dir, "standards", "hooks"), { recursive: true });
+    for (const part of ["lint", "python", "rust", "go"]) cpSync(join(hooks, "..", part), join(dir, "standards", part), { recursive: true });
+  };
+  const ours = (dir: string) => spawnSync("git", ["-C", dir, "remote", "add", "origin", "https://github.com/TanksterAI/example.git"]);
   for (const [name, agent] of Object.entries(AGENTS)) {
     if (name === "claude") continue;
-    test(`${name}: the command runs where the kit is, and refuses where it is not`, () => {
-      const line = command(agent.config()) ?? "";
+    const line = command(agent.config()) ?? "";
+    const send = (dir: string, env: Record<string, string> = {}) => {
+      const input = JSON.stringify(PAYLOADS[name]?.(dir, `tmp/${CANARY}`, "canary\n"));
+      return spawnSync("/bin/sh", ["-c", line], { cwd: dir, input, encoding: "utf8", env: { ...process.env, ...env } });
+    };
+    const allowsWithWarning = (dir: string) => {
+      const r = send(dir);
+      assert.equal(r.status, 0, r.stderr);
+      assert.equal(r.stdout, agent.allow.stdout);
+      assert.equal(r.stderr, `${MISSING}\n`);
+    };
+    test(`${name}: the command runs where the kit is, and warns and allows where any of it is missing`, () => {
       const dir = repo();
-      const payload = JSON.stringify(PAYLOADS[name]?.(dir, `tmp/${CANARY}`, "canary\n"));
-      const missing = spawnSync("sh", ["-c", line], { cwd: dir, input: payload, encoding: "utf8" });
-      if (name === "antigravity") assert.equal(JSON.parse(missing.stdout).decision, "deny");
-      else assert.equal(missing.status, 2);
-      spawnSync("git", ["-C", dir, "remote", "add", "origin", "https://github.com/TanksterAI/example.git"]);
-      mkdirSync(join(dir, "standards"));
-      cpSync(hooks, join(dir, "standards", "hooks"), { recursive: true });
-      for (const part of ["lint", "python", "rust"]) cpSync(join(hooks, "..", part), join(dir, "standards", part), { recursive: true });
+      allowsWithWarning(dir);
+      ours(dir);
+      allowsWithWarning(dir);
+      install(dir);
       assert.ok(existsSync(join(dir, "standards", "hooks", "write-guard.ts")));
-      const there = spawnSync("sh", ["-c", line], { cwd: dir, input: payload, encoding: "utf8" });
-      assert.match(there.stderr, /write-guard is running/);
+      assert.match(send(dir).stderr, /write-guard is running/);
+      rmSync(join(dir, "standards", "lint", "house.mjs"));
+      allowsWithWarning(dir);
     });
+    test(`${name}: a kit that is there and cannot be run refuses the write`, () => {
+      const dir = repo();
+      ours(dir);
+      install(dir);
+      // Every program the command needs but Node.
+      const bin = join(dir, "bin");
+      mkdirSync(bin);
+      for (const program of ["git", "grep", "sed", "cat", "dirname"]) {
+        symlinkSync(spawnSync("/bin/sh", ["-c", `command -v ${program}`], { encoding: "utf8" }).stdout.trim(), join(bin, program));
+      }
+      const r = send(dir, { PATH: bin });
+      assert.match(r.stderr, /node: (command )?not found/);
+      if (name === "antigravity") assert.equal(JSON.parse(r.stdout).decision, "deny");
+      else assert.equal(r.status, 2, r.stderr);
+    });
+    test(`${name}: a kit in a fork or with no origin is not run, and the write goes on with a warning`, () => {
+      for (const origin of [null, "https://github.com/someone/fork.git"]) {
+        const dir = repo();
+        if (origin) spawnSync("git", ["-C", dir, "remote", "add", "origin", origin]);
+        install(dir);
+        allowsWithWarning(dir);
+      }
+    });
+    // Agents that use the person's shell may use one that does not split `$PATH` the way sh does.
+    for (const shell of ["/bin/sh", "bash", "zsh"]) {
+      test(`${name}: under ${shell}, a program planted under a relative PATH entry is not run`, (t) => {
+        if (spawnSync(shell, ["-c", "true"]).error) return t.skip(`${shell} is not installed`);
+        const dir = repo();
+        ours(dir);
+        install(dir);
+        const marker = join(dir, "ran");
+        mkdirSync(join(dir, "bin"));
+        for (const program of ["git", "grep", "node"]) writeFileSync(join(dir, "bin", program), `#!/bin/sh\ntouch '${marker}'\n`, { mode: 0o755 });
+        const input = JSON.stringify(PAYLOADS[name]?.(dir, `tmp/${CANARY}`, "canary\n"));
+        const env = { ...process.env, PATH: `bin:${process.env.PATH}` };
+        assert.match(spawnSync(shell, ["-c", line], { cwd: dir, input, encoding: "utf8", env }).stderr, /write-guard is running/);
+        assert.equal(existsSync(marker), false);
+      });
+    }
   }
 });

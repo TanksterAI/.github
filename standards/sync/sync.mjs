@@ -20,6 +20,8 @@
 //   * It never follows a symlink, never deletes a file, never leaves the target.
 //   * It never replaces a file the lock does not track: a repository's own file is reported as "blocked".
 //   * .claude/settings.json may contain only the three fixed hooks (see validateSettings).
+//   * The files of a bundle are written together or not at all, and a bundle never writes over a local edit
+//     (see holdBundles).
 //   * append-if-absent adds a marked block to the end of a file, once, and later replaces only the text
 //     between its own start and end markers when the standard moves on; it never edits or removes anything
 //     outside them, and reports "blocked" when the file already holds a conflicting table, when the
@@ -124,6 +126,56 @@ export const ALLOWED_PATHS = Object.freeze([
   "standards/check/check.mjs",
   "standards/check/quality.schema.json",
   "standards/pr-policy/limits.json",
+  // The write-guard kit and the agent configs that run it.
+  "standards/hooks/kit.txt",
+  "standards/hooks/write-guard.ts",
+  "standards/hooks/agents.ts",
+  "standards/hooks/changes.ts",
+  "standards/hooks/package.json",
+  "standards/lint/eslint.shared.mjs",
+  "standards/lint/ast-grep/python/sgconfig.yml",
+  "standards/lint/ast-grep/python/rules/cast-any.yml",
+  "standards/lint/ast-grep/python/rules/comment-banner.yml",
+  "standards/lint/ast-grep/python/rules/comment-ticket-id.yml",
+  "standards/lint/ast-grep/python/rules/except-swallowed.yml",
+  "standards/lint/ast-grep/python/rules/hypothesis-settings-in-profiles.yml",
+  "standards/lint/ast-grep/python/rules/ignore-needs-reason.yml",
+  "standards/lint/ast-grep/python/rules/mypy-inline-config.yml",
+  "standards/lint/ast-grep/python/rules/nested-ternary.yml",
+  "standards/lint/ast-grep/python/rules/pytest-skip-banned.yml",
+  "standards/lint/ast-grep/python/rules/suppress-blind.yml",
+  "standards/lint/ast-grep/python/rules/test-sleep.yml",
+  "standards/lint/ast-grep/python/rules/test-unseeded-random.yml",
+  "standards/lint/ast-grep/python/rules/test-wall-clock.yml",
+  "standards/lint/ast-grep/python/rules/test-without-assert.yml",
+  "standards/lint/ast-grep/rust/sgconfig.yml",
+  "standards/lint/ast-grep/rust/rules/bool-flag-wrapped.yml",
+  "standards/lint/ast-grep/rust/rules/comment-banner.yml",
+  "standards/lint/ast-grep/rust/rules/comment-commented-out-code.yml",
+  "standards/lint/ast-grep/rust/rules/comment-markers.yml",
+  "standards/lint/ast-grep/rust/rules/comment-ticket-id.yml",
+  "standards/lint/ast-grep/rust/rules/ignore-banned.yml",
+  "standards/lint/ast-grep/rust/rules/positional-params.yml",
+  "standards/lint/ast-grep/rust/rules/swallowed-err.yml",
+  "standards/lint/ast-grep/rust/rules/test-sleep.yml",
+  "standards/lint/ast-grep/rust/rules/test-unseeded-random.yml",
+  "standards/lint/ast-grep/rust/rules/test-wall-clock.yml",
+  "standards/lint/ast-grep/rust/rules/test-without-assert.yml",
+  "standards/lint/ast-grep/rust/rules/unsafe-code.yml",
+  "standards/lint/ast-grep/go/sgconfig.yml",
+  "standards/lint/ast-grep/go/rules/comment-banner.yml",
+  "standards/lint/ast-grep/go/rules/comment-ticket-id.yml",
+  "standards/lint/ast-grep/go/rules/test-sleep.yml",
+  "standards/lint/ast-grep/go/rules/test-unseeded-random.yml",
+  "standards/lint/ast-grep/go/rules/test-wall-clock.yml",
+  "standards/lint/ast-grep/go/rules/test-without-assert.yml",
+  "standards/go/commands.toml",
+  "standards/rust/unsafe-allowlist.py",
+  ".codex/hooks.json",
+  ".cursor/hooks.json",
+  ".github/hooks/write-guard.json",
+  ".gemini/settings.json",
+  ".agents/hooks.json",
   LOCK_PATH,
   "AGENTS.md",
   "CLAUDE.md",
@@ -148,7 +200,7 @@ export class UsageError extends Error {}
 
 // Where a manifest source is read from: "template" (the default) is standards/template/, "standards"
 // is the standards tree itself, limited to the directories of the files it carries into target repos.
-const SOURCE_ROOTS = Object.freeze({ template: null, standards: ["check", "pr-policy", "typescript", "lint", "rust", "python"] });
+const SOURCE_ROOTS = Object.freeze({ template: null, standards: ["check", "pr-policy", "typescript", "lint", "rust", "python", "go", "hooks"] });
 
 const MODES = Object.freeze(["managed", "seed", "append-if-absent"]);
 const NAME = /^[a-z][a-z0-9-]*$/;
@@ -327,8 +379,12 @@ export function loadStandards(standardsDir) {
     if (!isObj(f)) throw new UsageError(`manifest.json: files[${i}] must be an object`);
     assertAllowedPath(f.path);
     if (!MODES.includes(f.mode)) throw new UsageError(`manifest.json: ${f.path}: mode must be one of ${MODES.join(", ")}`);
-    const langs = f.languages === "all" ? "all" : f.languages;
-    if (langs !== "all" && !(Array.isArray(langs) && langs.length > 0 && langs.every((l) => l in manifest.detect))) {
+    if (f.bundle !== undefined && !(NAME.test(f.bundle) && f.mode === "managed")) {
+      throw new UsageError(`manifest.json: ${f.path}: bundle must be a name, on a managed entry`);
+    }
+    // A bundle goes to every repository; languages then say which of them need the file without it.
+    const langs = f.languages ?? (f.bundle === undefined ? undefined : []);
+    if (langs !== "all" && !(Array.isArray(langs) && (langs.length > 0 || f.bundle !== undefined) && langs.every((l) => l in manifest.detect))) {
       throw new UsageError(`manifest.json: ${f.path}: languages must be "all" or a list of detected languages`);
     }
 
@@ -397,7 +453,7 @@ export function loadStandards(standardsDir) {
     if (f.profile_sources) for (const [name, source] of Object.entries(f.profile_sources)) variants.set(name, readSource(f, rootName, source));
     else variants.set("*", readSource(f, rootName, f.source));
     return {
-      path: f.path, root: rootName, mode: f.mode, languages: langs,
+      path: f.path, root: rootName, mode: f.mode, languages: langs, bundle: f.bundle ?? null,
       profiles: f.profiles ?? null, variants,
       marker: f.marker, create: f.create === true,
       conflictTables: f.conflict_tables ?? [], conflictFiles: f.conflict_files ?? [], conflictSections: f.conflict_sections ?? {},
@@ -456,7 +512,8 @@ function filesBelow(root, names, enter = () => true) {
 /** Languages found below the root but not at it: { language: [files] }. The sync only manages the root. */
 function languagesBelow(targetRoot, manifest, atRoot) {
   const rest = Object.entries(manifest.detect).filter(([lang, files]) => !atRoot.includes(lang) && Array.isArray(files));
-  const found = filesBelow(targetRoot, rest.flatMap(([, files]) => files));
+  // The kit's package.json only says its files are modules: it is no language of the repository.
+  const found = filesBelow(targetRoot, rest.flatMap(([, files]) => files), (dir) => dir !== "standards/hooks");
   return Object.fromEntries(rest.map(([lang, files]) => [lang, found.filter((f) => files.includes(basename(f)))]).filter(([, hits]) => hits.length));
 }
 
@@ -1201,6 +1258,34 @@ const canonical = (v) =>
   : isObj(v) ? Object.fromEntries(Object.keys(v).sort().map((k) => [k, canonical(v[k])]))
   : v;
 
+/**
+ * A bundle is written whole or not at all. When one of its files is blocked, or kept as it is, the files the
+ * repository would get only through the bundle are held back; a file its languages get anyway is written as
+ * usual. Such a file is also never written over a local edit: a hook config may hold the repository's hooks.
+ */
+function holdBundles(files, order, keepLocal) {
+  const edited = (f) => f.state === "locally-edited" || f.state === "diverged";
+  const bundleOnly = (f) => f.entry.languages !== "all" && !f.entry.languages.some((l) => order.includes(l));
+  const members = files.filter((f) => f.entry?.bundle);
+  for (const f of members) {
+    if (!edited(f) || !bundleOnly(f)) continue;
+    Object.assign(f, { state: "blocked", held: true, detail: "edited here since the sync wrote it, so it is never replaced; to accept the standard, delete it and run the sync again" });
+  }
+  for (const bundle of new Set(members.map((f) => f.entry.bundle))) {
+    const own = members.filter((f) => f.entry.bundle === bundle);
+    const stuck = own.filter((f) => f.state === "blocked" || (keepLocal && edited(f))).map((f) => f.path);
+    if (stuck.length === 0) continue;
+    for (const f of own) {
+      if (!bundleOnly(f) || !["missing", "outdated"].includes(f.state)) continue;
+      Object.assign(f, { state: "blocked", held: true, detail: `not written: the ${bundle} files go in together or not at all, and ${stuck.slice(0, 3).join(", ")} stays as it is here` });
+    }
+  }
+}
+
+/** The first directory `rel` needs that is something else here: nothing could be written below it. */
+const inTheWay = (root, rel) => rel.split("/").slice(0, -1).map((_, i, parts) => parts.slice(0, i + 1).join("/"))
+  .find((dir) => lstatOrNull(join(root, dir))?.isDirectory() === false);
+
 /** Computes the plan. Reads the target, writes nothing. */
 export function plan({ standardsDir, targetDir, langs, keepLocal = false, profile = null }) {
   let targetRoot;
@@ -1216,6 +1301,9 @@ export function plan({ standardsDir, targetDir, langs, keepLocal = false, profil
   const below = langs ? {} : languagesBelow(targetRoot, manifest, order);
   for (const l of order) if (!(l in manifest.detect)) throw new UsageError(`unknown language ${JSON.stringify(l)}`);
   const lock = parseLock(targetRoot);
+  // The lock is written last, so a run that could not write it must not start.
+  const noLock = inTheWay(targetRoot, LOCK_PATH);
+  if (noLock !== undefined) throw new UsageError(`${noLock} is not a directory, so ${LOCK_PATH} cannot be written`);
   for (const [lang, name] of Object.entries(lock.profiles)) {
     if (!profileNames(manifest, lang).includes(name)) throw new UsageError(`${LOCK_PATH}: unknown profile ${JSON.stringify(name)} for ${JSON.stringify(lang)}`);
   }
@@ -1233,7 +1321,7 @@ export function plan({ standardsDir, targetDir, langs, keepLocal = false, profil
     return e.variants.get("*") ?? e.variants.get(profiles[e.languages[0]]);
   };
   for (const e of [...entries].sort((a, b) => rank(a) - rank(b))) {
-    if (rank(e) === Infinity || chosen.has(e.path)) continue;
+    if ((rank(e) === Infinity && !e.bundle) || chosen.has(e.path)) continue;
     const v = variantOf(e);
     if (v) chosen.set(e.path, { entry: e, v });
   }
@@ -1241,6 +1329,12 @@ export function plan({ standardsDir, targetDir, langs, keepLocal = false, profil
   const files = [];
   for (const { entry: e, v } of chosen.values()) {
     assertNoSymlinks(targetRoot, e.path);
+    // Found now, not by a write that fails halfway through a bundle.
+    const file = inTheWay(targetRoot, e.path);
+    if (file !== undefined) {
+      files.push({ path: e.path, mode: e.mode, state: "blocked", detail: `not written: ${file} is not a directory here`, source: v.source, hash: v.hash, seen: null, entry: e });
+      continue;
+    }
     const abs = join(targetRoot, e.path);
     const cur = existsSync(abs) ? readFileSync(abs) : null;
     const C = cur ? sha256(cur) : null;
@@ -1266,6 +1360,7 @@ export function plan({ standardsDir, targetDir, langs, keepLocal = false, profil
     else state = "diverged";
     files.push({ path: e.path, mode: e.mode, state, detail, source: v.source, hash: v.hash, seen: C, entry: e, content: v.content, data });
   }
+  holdBundles(files, order, keepLocal);
   // The hooks run the check script, so they are not installed while that script is, and stays, another one.
   const script = files.find((f) => f.path === CHECK_PATH);
   const hooks = files.find((f) => f.path === SETTINGS_PATH);
