@@ -1,10 +1,10 @@
 // The one list of agents. Each entry is that agent's whole adapter: where its config lives, what the
-// config says, and how it is told yes or no.
+// config says, and how it is told yes or no. Run `node generate.ts` after changing an entry.
 
 export type Verdict = { stdout: string; status: number };
 
 export type Agent = {
-  /** Where the config belongs, from this folder. */
+  /** Where the config is written, from this folder. */
   file: string;
   config: () => object;
   allow: Verdict;

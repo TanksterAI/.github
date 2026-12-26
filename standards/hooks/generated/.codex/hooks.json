@@ -1,0 +1,16 @@
+{
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "^apply_patch$",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "k=; d=$(pwd -P); while [ -z \"$k\" ]; do g=\"$d/.git\"; if [ -f \"$g\" ]; then g=$(sed -n 's/^gitdir: //p' \"$g\"); case \"$g\" in /*) ;; *) g=\"$d/$g\" ;; esac; fi; if [ -f \"$g/commondir\" ]; then c=$(cat \"$g/commondir\"); case \"$c\" in /*) g=\"$c\" ;; *) g=\"$g/$c\" ;; esac; fi; if GIT_DIR=/dev/null git config --file \"$g/config\" --get remote.origin.url 2>/dev/null | grep -qiE '^((https?|ssh|git)://([^@/]*@)?(ssh\\.)?github\\.com(:[0-9]+)?/|([^@/]*@)?github\\.com:|https?://([^@/]*@)?(127\\.0\\.0\\.1|localhost)(:[0-9]+)?/git/)(TanksterAI|rishitank)/[^/]+/?$' && [ -f \"$d/standards/hooks/write-guard.ts\" ]; then k=\"$d/standards/hooks/write-guard.ts\"; fi; [ \"$d\" = / ] && break; d=$(dirname \"$d\"); done; [ -n \"$k\" ] && node \"$k\" codex || exit 2",
+            "timeout": 60
+          }
+        ]
+      }
+    ]
+  }
+}
