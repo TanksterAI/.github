@@ -167,6 +167,11 @@ jobs:
         if: ${{ !cancelled() }}
         run: python3 -m unittest discover -s tests/refs -v
 
+      # The jobs that give a model the checkout remove its git data at the end.
+      - name: Test the checkout cleanup
+        if: ${{ !cancelled() }}
+        run: python3 -m unittest discover -s tests/checkout-cleanup -v
+
       # The verification action's rules (risk tier, test integrity), each
       # shown catching what it is for and passing what it should allow, on
       # real git repositories.
