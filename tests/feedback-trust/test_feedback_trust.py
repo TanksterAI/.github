@@ -175,7 +175,7 @@ class Feedback(unittest.TestCase):
         # No allowed command names gh, behind an environment prefix or not.
         for command in re.findall(r"Bash\(([^)]*)\)", allowed):
             self.assertNotRegex(command, r"(^|[\s/])gh([\s:]|$)")
-        self.assertIn('"Bash(gh:*),WebFetch,WebSearch"', text.split("--disallowedTools")[1])
+        self.assertIn('"Bash(gh:*),', text.split("--disallowedTools")[1])
 
     def apply(self, actions, status=0):
         (self.dir / ".claude-feedback").mkdir(exist_ok=True)
@@ -341,11 +341,94 @@ class Feedback(unittest.TestCase):
         self.assertIn("Write it even when you fix and push nothing", text)
         self.assertNotIn("just stop", text)
 
-    def test_git_is_allowed_by_subcommand_only(self):
-        allowed = WORKFLOW.read_text().split("--allowedTools")[1].split("--disallowedTools")[0]
-        self.assertNotIn("Bash(git:*)", allowed)
-        self.assertEqual(re.findall(r"Bash\(git (\w+):\*\)", allowed),
-                         "status diff log show add rm mv commit push".split())
+    def test_git_is_allowed_through_the_wrapper_only(self):
+        text = WORKFLOW.read_text()
+        allowed = text.split("--allowedTools")[1].split("--disallowedTools")[0]
+        self.assertEqual(re.findall(r"Bash\(([^)]*)\)", allowed),
+                         ["${{ runner.temp }}/pr-git/pr-git:*"])
+        denied = text.split("--disallowedTools")[1].split("\n")[1]
+        for rule in ("Bash(git:*)", "Edit(./.git/**)"):
+            self.assertIn(rule, denied)
+
+
+class Wrapper(unittest.TestCase):
+    """The script the workflow writes, against a local bare repository."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.remote, self.dir = self.root / "remote.git", self.root / "work"
+        self.env = dict(os.environ, HOME=str(self.root), GIT_CONFIG_NOSYSTEM="1",
+                        GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@example.invalid",
+                        GIT_COMMITTER_NAME="t", GIT_COMMITTER_EMAIL="t@example.invalid",
+                        RUNNER_TEMP=str(self.root), BRANCH="fix/x", DEFAULT_BRANCH="main")
+        self.sh("git", "init", "-q", "--bare", str(self.remote), cwd=self.root)
+        self.sh("git", "init", "-q", "-b", "main", str(self.dir), cwd=self.root)
+        (self.dir / "a").write_text("1\n")
+        for args in (["add", "a"], ["commit", "-qm", "one"],
+                     ["remote", "add", "origin", str(self.remote)],
+                     ["push", "-q", "origin", "main"], ["checkout", "-qb", "fix/x"]):
+            self.sh("git", *args)
+        self.write_wrapper()
+
+    def sh(self, *args, cwd=None):
+        return subprocess.run(args, cwd=cwd or self.dir, env=self.env, check=True,
+                              capture_output=True, text=True).stdout
+
+    def write_wrapper(self):
+        self.sh("bash", "-c", step("Write the git wrapper"))
+
+    def wrapper(self, *args):
+        return subprocess.run([str(self.root / "pr-git/pr-git"), *args], cwd=self.dir,
+                              env=self.env, capture_output=True, text=True)
+
+    def remote_ref(self, name):
+        return self.sh("git", "--git-dir", str(self.remote), "for-each-ref",
+                       "--format=%(objectname)", f"refs/heads/{name}").strip()
+
+    def test_commit_and_push_to_the_pull_request_branch(self):
+        main = self.remote_ref("main")
+        (self.dir / "a").write_text("2\n")
+        for args in (["status"], ["diff", "--stat"], ["add", "a"], ["diff", "--cached"],
+                     ["commit", "-m", "two"], ["log", "-n", "1", "--oneline"],
+                     ["show", "--stat", "HEAD"], ["push"]):
+            with self.subTest(args=args):
+                result = self.wrapper(*args)
+                self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.remote_ref("fix/x"), self.sh("git", "rev-parse", "HEAD").strip())
+        self.assertEqual(self.remote_ref("main"), main)
+
+    def test_other_arguments_are_refused(self):
+        out = self.root / "out"
+        for args in (["push", "origin", "main"], ["push", "--force"], ["push", "--tags"],
+                     ["push", f"--receive-pack=touch {out}"], ["diff", f"--output={out}"],
+                     ["log", f"--output={out}"], ["show", f"--output={out}"],
+                     ["diff", "--no-index", "a", "a"], ["diff", "/etc/hostname", "a"],
+                     ["diff", "../out", "a"], ["add", "-A"], ["rm", "-r", "a"],
+                     ["commit", "-F", "/etc/hostname"], ["commit", "-m", "x", "--amend"],
+                     ["commit"], ["config", "user.name", "x"], ["fetch"], ["-c", "a=b", "status"],
+                     ["status", "-s"], ["log", "-n", "x"], []):
+            with self.subTest(args=args):
+                self.assertEqual(self.wrapper(*args).returncode, 2)
+        self.assertFalse(out.exists())
+        self.assertEqual(self.remote_ref("fix/x"), "")
+
+    def test_the_default_branch_is_never_pushed(self):
+        self.env["BRANCH"] = "main"
+        self.write_wrapper()
+        self.assertEqual(self.wrapper("push").returncode, 2)
+
+    def test_repository_hooks_are_not_run(self):
+        marker = self.root / "ran"
+        for name in ("pre-commit", "pre-push", "post-commit"):
+            hook = self.dir / ".git/hooks" / name
+            hook.write_text(f"#!/bin/sh\ntouch {marker}\n")
+            hook.chmod(0o755)
+        (self.dir / "a").write_text("2\n")
+        for args in (["add", "a"], ["commit", "-m", "two"], ["push"]):
+            self.assertEqual(self.wrapper(*args).returncode, 0)
+        self.assertFalse(marker.exists())
 
 
 if __name__ == "__main__":
