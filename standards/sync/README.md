@@ -110,14 +110,18 @@ the file keeps the permission bits it had.
 A fragment's repo-specific lines (import roots, paths, a file the repo's own tools fill in) must not sit in the
 versioned block, because the block is only ever the part the standards own and the sync never asks anyone to edit it.
 An entry may name a second source, `seed_source`: it is written once, right after the block, between its own
-`repo-owned` marker lines, and is never hashed or updated again. The repo edits it freely and a tool such as
+`repo-owned` marker lines, and is never hashed again. The repo edits it freely and a tool such as
 the mutation-diff script may fill it. The sync does read it as part of the whole-file TOML check: a region that is
 not valid TOML, or holds an unterminated string, blocks the append, and a marker line of the block written inside
 it counts as the block. A region whose start marker has no end marker is blocked with its own reason. The two
 sources must not define the same table, and the repo-owned source must start with a table header (a bare key first
 would join the block's last table); both are refused when the manifest is read, and the composed-file check refuses
 a file that repeats one. If the block is damaged, deleting it and running the sync again puts a fresh block back right
-before the region and leaves the region alone.
+before the region.
+
+The sync changes an existing region in one case only: a table that has moved from the block to the repo-owned source
+(the Python coverage report table) is added to the end of the region when the file no longer has it, on a block update
+or a block put back, so a repository synced before the move never loses the floor it carries.
 
 Line endings are not part of a block's version: a whole-file CRLF/LF conversion, or a lone CR at the end of a block line, is not counted as an edit.
 
@@ -242,7 +246,7 @@ repo-settings reconcile work) can start the same run for one new repo.
 ## Tests
 
 ```sh
-node --test standards/sync/test/*.test.mjs
+node --test "standards/sync/test/*.test.{mjs,ts}"
 ```
 
 Fixture repositories are built in temp directories, removed when each test ends or the run is interrupted.

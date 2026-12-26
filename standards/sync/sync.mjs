@@ -79,6 +79,40 @@ export const ALLOWED_PATHS = Object.freeze([
   "pyproject.toml",
   "scripts/mutmut-diff.py",
   "Cargo.toml",
+  "standards/python/commands.toml",
+  "standards/python/versions.toml",
+  "ruff-ratchet.toml",
+  "scripts/ratchet.py",
+  ".ast-grep/python/sgconfig.yml",
+  ".ast-grep/python/rules/cast-any.yml",
+  ".ast-grep/python/rules/comment-banner.yml",
+  ".ast-grep/python/rules/comment-ticket-id.yml",
+  ".ast-grep/python/rules/except-swallowed.yml",
+  ".ast-grep/python/rules/hypothesis-settings-in-profiles.yml",
+  ".ast-grep/python/rules/ignore-needs-reason.yml",
+  ".ast-grep/python/rules/mypy-inline-config.yml",
+  ".ast-grep/python/rules/nested-ternary.yml",
+  ".ast-grep/python/rules/pytest-skip-banned.yml",
+  ".ast-grep/python/rules/suppress-blind.yml",
+  ".ast-grep/python/rules/test-sleep.yml",
+  ".ast-grep/python/rules/test-unseeded-random.yml",
+  ".ast-grep/python/rules/test-wall-clock.yml",
+  ".ast-grep/python/rules/test-without-assert.yml",
+  "scripts/unsafe-allowlist.py",
+  ".ast-grep/rust/sgconfig.yml",
+  ".ast-grep/rust/rules/bool-flag-wrapped.yml",
+  ".ast-grep/rust/rules/comment-banner.yml",
+  ".ast-grep/rust/rules/comment-commented-out-code.yml",
+  ".ast-grep/rust/rules/comment-markers.yml",
+  ".ast-grep/rust/rules/comment-ticket-id.yml",
+  ".ast-grep/rust/rules/ignore-banned.yml",
+  ".ast-grep/rust/rules/positional-params.yml",
+  ".ast-grep/rust/rules/swallowed-err.yml",
+  ".ast-grep/rust/rules/test-sleep.yml",
+  ".ast-grep/rust/rules/test-unseeded-random.yml",
+  ".ast-grep/rust/rules/test-wall-clock.yml",
+  ".ast-grep/rust/rules/test-without-assert.yml",
+  ".ast-grep/rust/rules/unsafe-code.yml",
   "deny.toml",
   "rustfmt.toml",
   "clippy.toml",
@@ -765,7 +799,8 @@ function* markerLines(text, scan) {
 
 /**
  * The repo-owned region next to a block (its own marker pair), or null; `broken` when its end marker is missing.
- * The sync never changes or hashes the region's text. It does read it: the whole-file TOML check covers it (a
+ * The sync never hashes the region's text, and changes it only to add a table that moved there from the block
+ * (restoreMoved). It does read it: the whole-file TOML check covers it (a
  * region that is not valid TOML, or holds an unterminated string, blocks the append), and a marker line of the
  * block written inside it would count as the block.
  */
@@ -844,6 +879,31 @@ function shadowing(e, targetRoot) {
   return out;
 }
 
+// Tables that were once in a standard block and are now repo-owned. They carry a gate, so a repository synced
+// before the move never ends up without one.
+const MOVED_TO_REPO = ["tool.coverage.report"];
+
+/**
+ * `after` with each moved table it lacks added from the seed: at the end of the repo-owned region, or right after
+ * the block (`at`) when there is no region. `added` names what was added. This is the one time the sync writes
+ * into a region that exists.
+ */
+function restoreMoved(after, { seed, marker, at, eol }) {
+  const present = scanToml(after).paths;
+  const parts = lf(seed).split(/^(?=\[)/m);
+  const added = MOVED_TO_REPO.filter((name) => !present.has(name) && parts.some((p) => p.startsWith(`[${name}]`)));
+  if (added.length === 0) return { text: after, added };
+  const tables = added.map((name) => `${parts.find((p) => p.startsWith(`[${name}]`)).trimEnd()}\n`.replace(/\n/g, eol)).join(eol);
+  const region = repoRegion(after, marker, scanToml(after));
+  const to = region && !region.broken ? after.lastIndexOf(`# end ${marker} repo-owned`, region.to) : null;
+  const text = to === null
+    ? `${after.slice(0, at)}${eol}${eol}${tables}${after.slice(at)}`
+    : `${after.slice(0, to)}${eol}${tables}${after.slice(to)}`;
+  return { text, added };
+}
+
+const restoredNote = (added) => (added.length ? `; [${added.join("], [")}], now the repository's own, is added to the repo-owned tables` : "");
+
 /**
  * The state of an append-if-absent file: ok, append-pending, append-outdated or blocked (with the reason),
  * plus the bytes to write for the two pending states. Nothing is written here. The file is handled one byte
@@ -867,8 +927,11 @@ function appendState(e, content, cur, targetRoot) {
     if (scan.uncertain) return blocked("the file could not be read as TOML, so the block cannot be checked safely; fix the file by hand");
     if (!found.intact) return blocked(`the block was edited or emptied after it was written (its text no longer matches the version v${found.version} in its marker), and the sync never rewrites an edit; ${HOW_TO_RESTORE}`);
     if (found.version === version) return { state: "ok" };
-    const after = text.slice(0, found.from) + blockText(e.marker, body, found.eol) + text.slice(found.to);
-    return guard(after) ?? { state: "append-outdated", detail: `block v${found.version} is replaced by v${version}; nothing outside the markers changes`, data: Buffer.from(after, "latin1") };
+    const block = blockText(e.marker, body, found.eol);
+    const replaced = text.slice(0, found.from) + block + text.slice(found.to);
+    const { text: after, added } = seed === null ? { text: replaced, added: [] } : restoreMoved(replaced, { seed, marker: e.marker, at: found.from + block.length, eol: found.eol });
+    const detail = `block v${found.version} is replaced by v${version}${added.length ? restoredNote(added) : "; nothing outside the markers changes"}`;
+    return guard(after) ?? { state: "append-outdated", detail, data: Buffer.from(after, "latin1") };
   }
   if (scan.uncertain) return blocked("the file could not be read as TOML (a line the scanner does not understand), so nothing is appended; fix the file or merge the block by hand");
   const region = seed === null ? null : repoRegion(text, e.marker, scan);
@@ -886,10 +949,15 @@ function appendState(e, content, cur, targetRoot) {
     return blocked(`${why.join(" and ")}; merge the standard's block by hand (it is never edited over)`);
   }
   // A deleted block comes back right before the region (the order the first append wrote); with no region the block and the region are appended.
-  const data = region
-    ? Buffer.from(text.slice(0, region.from) + blockText(e.marker, body, eolOf(text)) + eolOf(text) + eolOf(text) + text.slice(region.from), "latin1")
-    : appendBlock(e, body, seed, cur);
-  return guard(data.toString("latin1")) ?? { state: "append-pending", data };
+  if (!region) {
+    const data = appendBlock(e, body, seed, cur);
+    return guard(data.toString("latin1")) ?? { state: "append-pending", data };
+  }
+  const eol = eolOf(text);
+  const block = blockText(e.marker, body, eol);
+  const { text: after, added } = restoreMoved(text.slice(0, region.from) + block + eol + eol + text.slice(region.from), { seed, marker: e.marker, at: region.from + block.length, eol });
+  const detail = added.length ? `the block is appended${restoredNote(added)}` : undefined;
+  return guard(after) ?? { state: "append-pending", detail, data: Buffer.from(after, "latin1") };
 }
 
 /** The file's bytes plus the block (and the repo-owned region when it is not there yet): existing bytes are never touched. */
@@ -1310,6 +1378,9 @@ export function apply(p) {
         if (now.state === f.state) data = now.data;
         else if (now.state !== "ok") refuse(f);
       }
+    } else if (f.state === "ok" && p.lock.files[f.path] === undefined) {
+      // The first adoption of a matching file: recorded only while it still is that file.
+      if (hashNow(p.targetRoot, f.path) !== f.hash) refuse(f);
     } else if (["missing", "outdated", "locally-edited", "diverged"].includes(f.state) && !p.skipped(f)) {
       const cur = hashNow(p.targetRoot, f.path);
       absent = cur === null;
