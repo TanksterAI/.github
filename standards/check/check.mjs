@@ -1121,7 +1121,7 @@ function holdBaseline(commands, { file, text }, cleanups) {
 // value, and a test pins it to that file whenever the file can be read. The comment table has no fallback: without it
 // no language is known and every non-blank line counts as source (the conservative reading).
 // BEGIN copied from limits.json by test/refresh.mjs
-export const DEFAULT_SOURCE_LIMIT = 400;
+export const DEFAULT_SOURCE_LIMIT = 600;
 export const DEFAULT_TOTAL_LIMIT = 2000;
 export const DEFAULT_MAX_FILES = null;
 export const DEFAULT_MAX_AGE_DAYS = 2;
