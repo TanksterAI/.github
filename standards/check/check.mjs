@@ -202,6 +202,12 @@ export function ratchet(base, head, strict = false) {
   if (b.lint_scope === "all" && h.lint_scope !== "all")
     violations.push('ratchet: lint_scope went from "all" back to "diff"');
   if (base.shipped_ui && !head.shipped_ui) violations.push("ratchet: shipped_ui was removed");
+  else if (base.shipped_ui) {
+    const trim = (d) => d.replace(/\/+$/, "");
+    const kept = new Set(head.shipped_ui.map(trim));
+    for (const d of base.shipped_ui.map(trim))
+      if (!kept.has(d)) violations.push(`ratchet: shipped_ui lost "${d}"`);
+  }
   if (base.edit_hook && !head.edit_hook) violations.push("ratchet: edit_hook was turned off");
   return { violations, effective: eff };
 }
@@ -1074,7 +1080,8 @@ const INLINE_SCRIPT =
 const PAGE_SHELL = /<!doctype html|<html[\s>]|<\/head>|<body[\s>]|<\/body>/i;
 const COMMENT_LINE = /^\s*(\/\/|\/?\*|#).*$/gm;
 const BUILT_SCRIPT = /\.[cm]?js$/;
-const LITERAL = /(["'`])((?:(?!\1|\\|\$\{).){10,}?)\1/g;
+// Every quoted string, whatever its length, so that quotes stay paired and the code between two is never taken for one.
+const LITERAL = /"((?:[^"\\]|\\.)*)"|'((?:[^'\\]|\\.)*)'|`((?:[^`\\]|\\.)*)`/g;
 const NOT_LITERAL_LINE = /^\s*(\/\/|\/?\*|import\b|export\b.*\bfrom\b)/;
 // An obfuscator leaves some literals as they were (javascript-obfuscator moves three in four by default), so one file is
 // readable only when nearly all of a handful are there. Files too small to judge alone are judged together.
@@ -1152,7 +1159,7 @@ function shippedScripts(dir) {
   for (const e of entries.filter((x) => x.isFile())) {
     const text = () => readText(join(e.parentPath, e.name));
     if (BUILT_SCRIPT.test(e.name)) out.scripts.push(text());
-    else if (e.name.endsWith(".html")) {
+    else if (/\.html?$/i.test(e.name)) {
       out.pages++;
       out.scripts.push(...inlineScripts(text()));
     }
@@ -1163,7 +1170,12 @@ function shippedScripts(dir) {
 function literalsOf(text) {
   const found = new Set();
   for (const line of text.split("\n"))
-    if (!NOT_LITERAL_LINE.test(line)) for (const m of line.matchAll(LITERAL)) found.add(m[2]);
+    if (!NOT_LITERAL_LINE.test(line))
+      for (const [, double, single, template] of line.matchAll(LITERAL)) {
+        const s = double ?? single ?? template;
+        // Short, escaped and interpolated strings are not evidence: a build may write them differently.
+        if (s.length >= 10 && !s.includes("\\") && !s.includes("${")) found.add(s);
+      }
   return [...found];
 }
 
@@ -1184,8 +1196,9 @@ export function readableSources(sources, shipped) {
     total += literals.length;
     if (literals.length >= FILE_SAMPLE) {
       if (seen >= literals.length * READABLE_SHARE) readable.push(path);
-    } else if (seen) {
-      small.files.push(path);
+    } else {
+      // Every small file counts, or the few literals an obfuscator left would be the whole pool.
+      if (seen) small.files.push(path);
       small.total += literals.length;
       small.seen += seen;
     }
@@ -1245,6 +1258,20 @@ function judgeShippedUi({ cwd, files, shipped, why, build }) {
       detail: "too few string literals in the source to judge the build",
     };
   return { status: "pass", detail: `${scripts.length} shipped script(s) do not show the source` };
+}
+
+/** Whether the base names shipped directories: removing them is the ratchet's to report, UI detected or not. */
+function baseNamesShippedUi(cwd, explicit, env) {
+  const base = resolveBase(cwd, explicit, env);
+  if (!base) return false;
+  let file = baseFile(cwd, base, ".github/quality.json");
+  const was = file.absent ? movedFrom(cwd, base) : null;
+  if (was !== null) file = baseFile(repoTop(cwd), base, join(was, ".github/quality.json"));
+  try {
+    return Boolean(JSON.parse(file.text)?.shipped_ui);
+  } catch {
+    return false;
+  }
 }
 
 /** The obfuscation row, or null for a repository with no UI. A skipped one builds nothing. */
@@ -3002,7 +3029,7 @@ function mainRun(o, cwd, env, cleanups) {
   const uiOnly = o.only?.length === 1 && o.only[0] === "obfuscation";
   if (uiOnly && !cfgFile.raw?.shipped_ui && isRepo(cwd)) {
     const all = names(git(cwd, "ls-files", "-z", "--cached", "--others", "--exclude-standard"));
-    if (all && !findUi(cwd, all)) {
+    if (all && !findUi(cwd, all) && !baseNamesShippedUi(cwd, o.base, env)) {
       console.log("check: no browser UI here");
       return 0;
     }

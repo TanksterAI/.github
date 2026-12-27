@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
-import { makeRepo, run } from './helpers.mjs';
+import { makeRepo, run, write } from './helpers.mjs';
 
 const WORDS = ['open the settings', 'your files were saved', 'could not reach server', 'choose a project', 'delete this entry', 'sign in to continue'];
 const source = `const labels = [${WORDS.map((w) => `"${w}"`).join(', ')}];\nexport default labels;\n`;
@@ -158,4 +158,44 @@ test('with no UI, the step alone ignores a bad quality.json and a missing base',
   const dir = makeRepo({ 'package.json': { private: true }, '.github/quality.json': '{ nope' });
   const r = run(dir, ['--only', 'obfuscation', '--enforce', '--base', 'absent'], { bin });
   assert.equal(r.code, 0, r.all);
+});
+
+test('many one-literal files with a quarter left readable are not a readable build', async () => {
+  const { readableSources } = await import('../check.mjs');
+  const sources = Array.from({ length: 32 }, (_, i) => ({ path: `src/${i}.js`, text: `export const label = "label number ${i} here";` }));
+  const survivors = sources.slice(0, 8).map((_, i) => `"label number ${i} here"`).join();
+  assert.deepEqual(readableSources(sources, [survivors]).readable, []);
+  const all = sources.map((_, i) => `"label number ${i} here"`).join();
+  assert.equal(readableSources(sources, [all]).readable.length, 32);
+});
+
+test('code between two short strings is not a literal, so a minified build still fails', async () => {
+  const { readableSources } = await import('../check.mjs');
+  const calls = Array.from({ length: 8 }, (_, i) => `t("ok", someLongArgumentName${i}, 'no', \`x\`, "a\\"b");`).join('\n');
+  const text = `${source}${calls}`;
+  const minified = `const l=[${WORDS.map((w) => `"${w}"`).join()}];t("ok",a,"no")`;
+  const { readable, total } = readableSources([{ path: 'src/app.js', text }], [minified]);
+  assert.deepEqual([readable, total], [['src/app.js'], WORDS.length]);
+});
+
+test('a built .htm page is inspected', () => {
+  const dir = ui(page.replace('index.html', 'index.HTM'), { 'dist/app.js': hidden });
+  const { row } = judge(dir);
+  assert.equal(row.status, 'fail', row.detail);
+});
+
+test('removing shipped_ui fails the step alone, even where no UI is detected', () => {
+  const dir = makeRepo({ 'package.json': { private: true }, '.github/quality.json': quality });
+  write(dir, '.github/quality.json', JSON.stringify({ version: 1 }));
+  const r = run(dir, ['--only', 'obfuscation', '--enforce', '--base', 'main'], { bin });
+  assert.equal(r.code, 1, r.all);
+  assert.match(r.all, /shipped_ui was removed/);
+});
+
+test('no shipped_ui directory may be dropped or replaced; a trailing slash or an addition is fine', async () => {
+  const { ratchet } = await import('../check.mjs');
+  const of = (...shipped_ui) => ({ version: 1, shipped_ui });
+  for (const head of [of('dist/app'), of('dist/app', 'stub')])
+    assert.match(ratchet(of('dist/app', 'dist/admin'), head).violations.join(), /shipped_ui lost "dist\/admin"/);
+  assert.deepEqual(ratchet(of('dist/app/'), of('dist/app', 'dist/more')).violations, []);
 });

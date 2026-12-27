@@ -72,6 +72,7 @@ To adopt:
    Content-Security-Policy still works. Minifying alone does not pass.
 2. Set `"shipped_ui": ["dist/client"]` (your output directories) in
    `.github/quality.json`.
+   Once set, the ratchet keeps every entry: dropping or replacing one fails.
 3. Run `node standards/check/check.mjs --only obfuscation --enforce`.
 
 A server that writes its page's script itself has to move that script into a
