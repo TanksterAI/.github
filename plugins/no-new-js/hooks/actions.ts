@@ -468,7 +468,7 @@ export function actions(command: string, cwd: string, ask: Ask): Actions {
       const next = copy(state);
       if (c >= 0) inner(flags[c + 1] ?? "", next);
       else if (flags.every((f) => f.startsWith("-"))) for (const source of input) inner(source, next);
-    } else if (program === "apply_patch") {
+    } else if (program === "apply_patch" || program === "applypatch") {
       found.patches.push(...input, ...flags);
     } else if (program === "gh") {
       // `-R owner/repo` may stand before or between the words.
