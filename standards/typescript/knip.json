@@ -15,6 +15,7 @@
     "eslint-plugin-sonarjs",
     "fast-check",
     "knip",
+    "lefthook",
     "typescript-eslint"
   ],
   "ignore": ["standards/**"],

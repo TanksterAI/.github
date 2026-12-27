@@ -1,0 +1,11 @@
+{
+  "name": "tankster",
+  "owner": { "name": "Tankster AI" },
+  "plugins": [
+    {
+      "name": "no-new-js",
+      "source": "./plugins/no-new-js",
+      "description": "New code is TypeScript: refuse JavaScript before it is written."
+    }
+  ]
+}

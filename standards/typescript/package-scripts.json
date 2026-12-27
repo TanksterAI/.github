@@ -46,6 +46,7 @@
         "eslint-plugin-sonarjs",
         "fast-check",
         "knip",
+        "lefthook",
         "typescript",
         "typescript-eslint",
         "vitest"
@@ -93,6 +94,7 @@
         "eslint-plugin-sonarjs",
         "fast-check",
         "knip",
+        "lefthook",
         "typescript",
         "typescript-eslint",
         "vitest",
@@ -140,6 +142,7 @@
         "eslint-plugin-sonarjs",
         "fast-check",
         "knip",
+        "lefthook",
         "typescript",
         "typescript-eslint",
         "vitest"

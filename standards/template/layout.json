@@ -27,6 +27,10 @@
     { "to": "src/title.ts", "from": "lang/node/astro/src/title.ts", "languages": ["node"], "profiles": ["astro"] },
     { "to": "test/title.test.ts", "from": "lang/node/astro/test/title.test.ts", "languages": ["node"], "profiles": ["astro"] },
     { "to": "src/template_python/__init__.py", "from": "lang/python/src/template_python/__init__.py", "languages": ["python"] },
+    { "to": "src/template_python/api/__init__.py", "from": "lang/python/src/template_python/api/__init__.py", "languages": ["python"] },
+    { "to": "src/template_python/service/__init__.py", "from": "lang/python/src/template_python/service/__init__.py", "languages": ["python"] },
+    { "to": "src/template_python/domain/__init__.py", "from": "lang/python/src/template_python/domain/__init__.py", "languages": ["python"] },
+    { "to": "ratchet-baseline.json", "from": "lang/python/ratchet-baseline.json", "languages": ["python"] },
     { "to": "tests/test_clamp.py", "from": "lang/python/tests/test_clamp.py", "languages": ["python"] }
   ]
 }
