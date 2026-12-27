@@ -31,6 +31,17 @@ test("merging twice changes nothing more", () => {
   assert.deepEqual(mergePackage(once, fragment).pkg, once);
 });
 
+test("the vulnerable versions are overridden without replacing the repository's own overrides", () => {
+  const own = { ws: "8.23.1", "deepmerge-ts": "9.0.0" };
+  assert.deepEqual(mergePackage({ overrides: own }, fragment).pkg["overrides"], {
+    ...own,
+    "@stryker-mutator/core": { minimatch: "^11.0.8" },
+    qs: "^6.16.1",
+  });
+  const direct = mergePackage({ dependencies: { qs: "6.16.1" } }, fragment).pkg["overrides"] as Record<string, unknown>;
+  assert.equal(direct["qs"], undefined);
+});
+
 const workflow = `jobs:
   ci:
     runs-on: x

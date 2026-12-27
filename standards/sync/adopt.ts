@@ -23,6 +23,13 @@ const NPM = "npm@12.2.3";
 const VITEST_ONLY = ["@cloudflare/vitest-plugin", "@fast-check/vitest", "@stryker-mutator/vitest-runner", "@vitest/coverage-v8", "vitest"];
 const BASELINES = { eslint: "eslint-suppressions.json", counts: "lint-ratchet.json" };
 const HOOKS = "standards/check/lefthook.yml";
+// The kit's tools pull in versions with known vulnerabilities, and no newer release of the tools moves off
+// them: the repository's security scan would fail on adoption. Drop an entry once its parent does.
+const OVERRIDES: Record<string, string | Entries> = {
+  "@stryker-mutator/core": { minimatch: "^11.0.8" },
+  "deepmerge-ts": "^8.0.3",
+  qs: "^6.16.1",
+};
 
 type Entries = Record<string, string>;
 export type Package = { scripts?: Entries; dependencies?: Entries; devDependencies?: Entries; [key: string]: unknown };
@@ -55,11 +62,18 @@ export function mergePackage(pkg: Package, fragment: Fragment): { nodeTest: bool
     }
     return Object.fromEntries(Object.entries(out).sort(([a], [b]) => a.localeCompare(b)));
   };
+  // The repository's own override wins, and npm refuses one that contradicts a direct dependency.
+  const overrides: Record<string, unknown> = { ...(pkg["overrides"] as object | undefined) };
+  for (const [name, wanted] of Object.entries(OVERRIDES)) {
+    if (typeof wanted !== "string") overrides[name] = typeof overrides[name] === "string" ? overrides[name] : { ...wanted, ...(overrides[name] as object | undefined) };
+    else if (!Object.hasOwn(overrides, name) && !(name in have)) overrides[name] = wanted;
+  }
   return {
     nodeTest,
     pkg: {
       ...pkg,
       scripts,
+      overrides,
       dependencies: added(fragment.dependencies, pkg.dependencies),
       devDependencies: added(fragment.devDependencies, pkg.devDependencies),
     },
@@ -213,7 +227,10 @@ function adopt({ target, verbatim, commit, install }: Options): void {
   const merged = mergePackage(readJson(at("package.json")), fragment);
   writeJson(at("package.json"), merged.pkg);
   if (merged.nodeTest && first) {
-    cpSync(join(standards, "typescript", "stryker.config.command-runner.example.json"), at("stryker.config.json"));
+    const stryker = readJson(join(standards, "typescript", "stryker.config.command-runner.example.json"));
+    // The repository's own test script may build first; a bare \`node --test\` would not.
+    stryker.commandRunner.command = "npm test";
+    writeJson(at("stryker.config.json"), stryker);
   }
 
   // 4. Typed lint must see every tsconfig; the project service only finds tsconfig.json.

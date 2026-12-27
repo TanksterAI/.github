@@ -44,6 +44,9 @@ It runs this sync without the agent configuration, merges `package.json`, record
 recorded count. The header of `adopt.ts` lists its options and exit codes. Node repositories with a `package.json` at
 the root and a `ci-gate` job only.
 
+The script also adds npm `overrides` for versions the kit's tools pull in that the security scan rejects (the list and
+why are in `adopt.ts`). A repository's own override is kept. Adopting by hand with `package-fragment.mjs` needs them too.
+
 ## What it manages
 
 `manifest.json` lists the files per language. Each file has a mode:
