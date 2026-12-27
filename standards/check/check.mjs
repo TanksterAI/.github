@@ -1171,7 +1171,14 @@ function absentCommand(text, cwd, env) {
  * { fail } the bar was loosened, { unknown } it cannot be compared, { note }, { behind } the tip of the base has since
  * lowered it, or {}; with each, { file, text }: its name and the contents that were judged (null when there is none).
  */
-function baselineCheck(cwd, ref, command, from = null, tip = null, toCounts = (json) => json) {
+function baselineCheck(
+  cwd,
+  ref,
+  command,
+  from = null,
+  tip = null,
+  { toCounts = (json) => json, ifAbsent = null } = {},
+) {
   const file = (/--baseline ([\w./-]+)/.exec(command || "") || [])[1] || "ratchet-baseline.json";
   const parse = (text) => {
     try {
@@ -1197,14 +1204,14 @@ function baselineCheck(cwd, ref, command, from = null, tip = null, toCounts = (j
   const at = from === null ? [cwd, file] : [repoTop(cwd), join(from, file)];
   const was = ref ? baseFile(at[0], ref, at[1]) : { error: true };
   if (was.error) return judged({ unknown: `${file} could not be read at the base commit` });
-  if (was.absent)
+  if (was.absent && !(there && ifAbsent !== null))
     return judged(
       there
         ? { note: `${file} is not at the base commit: this change sets its numbers, review them` }
         : {},
     );
   if (!there) return judged({ fail: `${file} was deleted (the base commit has it)` });
-  const base = parse(was.text);
+  const base = parse(was.absent ? ifAbsent : was.text);
   if (!base)
     return judged({ unknown: `${file} at the base commit is not an object of rule to count` });
   const head = text === null ? null : parse(text);
@@ -1251,10 +1258,22 @@ const TS_BASELINES = [
   ["eslint-suppressions.json", suppressionCounts],
 ];
 
-/** The verdicts of the TypeScript baselines that exist here or at the base, or null when there is none. */
+/**
+ * The verdicts of the TypeScript baselines that exist here or at the base, or null when there is none. Once the base
+ * records either file, one it lacks counts as empty: adding it would otherwise set any bar.
+ */
 function typescriptDebt(cwd, ref, from, tip) {
+  const recorded = TS_BASELINES.some(([file]) => {
+    const was = ref
+      ? baseFile(from === null ? cwd : repoTop(cwd), ref, from === null ? file : join(from, file))
+      : {};
+    return was.text !== undefined;
+  });
   const verdicts = TS_BASELINES.map(([file, toCounts]) =>
-    baselineCheck(cwd, ref, `--baseline ${file}`, from, tip, toCounts),
+    baselineCheck(cwd, ref, `--baseline ${file}`, from, tip, {
+      toCounts,
+      ifAbsent: recorded ? "{}" : null,
+    }),
   ).filter((v) => v.text !== null || v.fail);
   if (!verdicts.length) return null;
   return Object.fromEntries(
@@ -3013,6 +3032,7 @@ function mainRun(o, cwd, env, cleanups) {
               ? "warn"
               : "pass";
         row.detail = [debt.fail, debt.unknown, debt.note, debt.behind].filter(Boolean).join("; ");
+        if (row.status !== "missing") executed++;
         soften(row, step);
         continue;
       }

@@ -58,7 +58,7 @@ nothing could be compared (no baseline, unusable input) the row is a warning,
 and a failure where `strict_missing` is on.
 
 For TypeScript the step compares `lint-ratchet.json` and `eslint-suppressions.json` (summed per rule, so a moved file
-adds nothing) with the base in the same way. It runs no command: the repository's own lint scripts hold the code to
+adds nothing) with the base in the same way; once the base has either file, one it lacks counts as empty. It runs no command: the repository's own lint scripts hold the code to
 those files. A repository with neither has no row.
 
 The command is handed a copy of the file as it was checked, so a change made to

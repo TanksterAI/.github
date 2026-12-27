@@ -21,17 +21,21 @@ function judged(change, args = ['--enforce']) {
 }
 
 test('unchanged and lowered counts pass', () => {
-  assert.equal(judged(() => {}).row.status, 'pass');
+  const unchanged = judged(() => {});
+  assert.equal(unchanged.row.status, 'pass');
+  assert.equal(unchanged.code, 0, unchanged.all);
   const lowered = judged((dir) => {
     write(dir, 'lint-ratchet.json', {});
     write(dir, 'eslint-suppressions.json', { 'src/a.ts': { 'no-let': { count: 1 } } });
   });
   assert.equal(lowered.row.status, 'pass', lowered.all);
+  assert.equal(lowered.code, 0, lowered.all);
 });
 
 test('a moved file is not new debt', () => {
   const moved = judged((dir) => write(dir, 'eslint-suppressions.json', { 'src/b.ts': { 'no-let': { count: 2 } } }));
   assert.equal(moved.row.status, 'pass', moved.all);
+  assert.equal(moved.code, 0, moved.all);
 });
 
 for (const [name, file, contents, said] of [
@@ -54,16 +58,36 @@ test('deleting a baseline fails', () => {
   assert.equal(r.code, 1);
 });
 
-test('the first baseline is accepted and named for review; a repository without one has no row', () => {
-  for (const files of [{ 'lint-ratchet.json': counts }, {}]) {
-    const dir = makeRepo({ 'package.json': TS_FULL });
-    git(dir, 'checkout', '-q', '-b', 'topic');
-    for (const [name, value] of Object.entries(files)) write(dir, name, value);
-    git(dir, 'add', '-A');
-    git(dir, 'commit', '-qm', 'edit', '--allow-empty');
-    const r = run(dir, ['--base', 'main', '--only', 'ratchet', '--json'], { bin: makeTools(ALL).bin });
-    const row = JSON.parse(r.out).steps.find((x) => x.step === 'ratchet');
-    if ('lint-ratchet.json' in files) assert.match(row.detail, /sets its numbers/);
-    else assert.equal(row, undefined);
+/** A base recording `before`, a branch adding `added`, checked with --enforce. */
+function adding(before, added) {
+  const dir = makeRepo({ 'package.json': TS_FULL, ...before });
+  git(dir, 'checkout', '-q', '-b', 'topic');
+  for (const [name, value] of Object.entries(added)) write(dir, name, value);
+  git(dir, 'add', '-A');
+  git(dir, 'commit', '-qm', 'edit', '--allow-empty');
+  const r = run(dir, ['--base', 'main', '--only', 'ratchet', '--json', '--enforce'], { bin: makeTools(ALL).bin });
+  return { code: r.code, row: JSON.parse(r.out).steps.find((x) => x.step === 'ratchet'), all: r.all };
+}
+
+test('once one baseline is recorded, adding the other cannot set its own counts', () => {
+  for (const [before, added, said] of [
+    [{ 'lint-ratchet.json': counts }, { 'eslint-suppressions.json': suppressions }, /eslint-suppressions\.json was raised: no-let 0 -> 2/],
+    [{ 'eslint-suppressions.json': suppressions }, { 'lint-ratchet.json': counts }, /lint-ratchet\.json was raised: ast-grep\/comment-banner 0 -> 2/],
+  ]) {
+    const r = adding(before, added);
+    assert.equal(r.code, 1, r.all);
+    assert.match(r.row.detail, said);
   }
+  const empty = adding({ 'lint-ratchet.json': counts }, { 'eslint-suppressions.json': {} });
+  assert.equal(empty.code, 0, empty.all);
+});
+
+test('the first baselines are accepted and named for review', () => {
+  const r = adding({}, { 'lint-ratchet.json': counts, 'eslint-suppressions.json': suppressions });
+  assert.equal(r.code, 0, r.all);
+  assert.match(r.row.detail, /sets its numbers/);
+});
+
+test('a repository without a baseline has no row', () => {
+  assert.equal(adding({}, {}).row, undefined);
 });
