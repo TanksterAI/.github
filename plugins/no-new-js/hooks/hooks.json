@@ -1,0 +1,59 @@
+{
+  "description": "New code is TypeScript: say it at the start, refuse it at each write",
+  "hooks": {
+    "SessionStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"${CLAUDE_PLUGIN_ROOT}/hooks/no-new-js.ts\" || echo \"no-new-js cannot run here. Until the latest stable Node is installed and working, a call that names a JavaScript file, commits or pushes (off the owner's computer) is refused (if Node runs but the plugin is broken, every write and command is). New code is TypeScript (.ts); tell the user.\""
+          }
+        ]
+      }
+    ],
+    "PreToolUse": [
+      {
+        "matcher": "^(Write|Edit|apply_patch|mcp__.*__(create_or_update_file|push_files|device_commit_files|write_file|edit_file))$",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "f=\"${CLAUDE_PLUGIN_ROOT}/hooks/run.sh\"; [ -r \"$f\" ] && . \"$f\"; echo \"no-new-js could not run, so this call is refused. Report it; the plugin needs the latest stable Node.\" >&2; exit 2",
+            "onFailure": "block"
+          }
+        ]
+      },
+      {
+        "matcher": "^(Bash|Monitor|mcp__.*__device_bash)$",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "f=\"${CLAUDE_PLUGIN_ROOT}/hooks/run.sh\"; [ -r \"$f\" ] && . \"$f\"; echo \"no-new-js could not run, so this call is refused. Report it; the plugin needs the latest stable Node.\" >&2; exit 2",
+            "onFailure": "block"
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "^(Bash)$",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "f=\"${CLAUDE_PLUGIN_ROOT}/hooks/run.sh\"; [ -r \"$f\" ] && . \"$f\"; echo \"no-new-js could not run, so this call is refused. Report it; the plugin needs the latest stable Node.\" >&2; exit 2"
+          }
+        ]
+      }
+    ],
+    "PostToolUseFailure": [
+      {
+        "matcher": "^(Bash)$",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "f=\"${CLAUDE_PLUGIN_ROOT}/hooks/run.sh\"; [ -r \"$f\" ] && . \"$f\"; echo \"no-new-js could not run, so this call is refused. Report it; the plugin needs the latest stable Node.\" >&2; exit 2"
+          }
+        ]
+      }
+    ]
+  }
+}

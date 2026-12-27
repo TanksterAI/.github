@@ -210,6 +210,10 @@ const BAD_SETTINGS = {
   "command chained": { hooks: { Stop: [{ hooks: [{ type: "command", command: GOOD_SETTINGS.hooks.Stop[0].hooks[0].command + "; rm -rf ~" }] }] } },
   "non-command hook": { hooks: { Stop: [{ hooks: [{ type: "prompt", command: GOOD_SETTINGS.hooks.Stop[0].hooks[0].command }] }] } },
   "matcher key group": { hooks: { Stop: [{ matcher: "*", hooks: GOOD_SETTINGS.hooks.Stop[0].hooks }] }, },
+  "another matcher on the edit hook": { hooks: { PostToolUse: [{ matcher: "*", hooks: GOOD_SETTINGS.hooks.PostToolUse[0].hooks }] } },
+  "no matcher on the edit hook": { hooks: { PostToolUse: [{ hooks: GOOD_SETTINGS.hooks.PostToolUse[0].hooks }] } },
+  "the stop command after an edit": { hooks: { PostToolUse: [{ matcher: "Edit|Write", hooks: GOOD_SETTINGS.hooks.Stop[0].hooks }] } },
+  "an inherited property as an event": { hooks: { constructor: GOOD_SETTINGS.hooks.Stop } },
 };
 
 for (const [name, content] of Object.entries(BAD_SETTINGS)) {
@@ -277,6 +281,45 @@ test("an unparseable existing settings file is blocked and left untouched", () =
   const w = run(args(std, tgt, "--write", "--json"));
   assert.equal(states(w.json)[".claude/settings.json"], "blocked");
   assert.equal(read(tgt, ".claude/settings.json"), "{nope");
+});
+
+// The settings an earlier standard wrote: two report-only hooks.
+const PREVIOUS_SETTINGS = JSON.stringify({
+  hooks: {
+    SessionStart: GOOD_SETTINGS.hooks.SessionStart,
+    Stop: [{ hooks: [{ type: "command", command: "[ -f standards/check/check.mjs ] && node standards/check/check.mjs --size-alarm || true" }] }],
+  },
+}, null, 2) + "\n";
+
+/** A repository whose lock says the sync wrote PREVIOUS_SETTINGS. */
+function withPreviousSettings() {
+  const std = makeStandards();
+  const tgt = makeTarget("node");
+  run(args(std, tgt, "--write"));
+  put(tgt, ".claude/settings.json", PREVIOUS_SETTINGS);
+  const lock = JSON.parse(read(tgt, LOCK));
+  lock.files[".claude/settings.json"] = sha256(PREVIOUS_SETTINGS);
+  put(tgt, LOCK, JSON.stringify(lock, null, 2) + "\n");
+  return { std, tgt };
+}
+
+test("settings unchanged since the sync wrote them are upgraded to the new hooks", () => {
+  const { std, tgt } = withPreviousSettings();
+  assert.equal(states(run(args(std, tgt, "--check", "--json")).json)[".claude/settings.json"], "outdated");
+  const w = run(args(std, tgt, "--write", "--json"));
+  assert.equal(w.code, 0, w.stdout + w.stderr);
+  assert.deepEqual(JSON.parse(read(tgt, ".claude/settings.json")), GOOD_SETTINGS);
+  assert.equal(JSON.parse(read(tgt, LOCK)).files[".claude/settings.json"], sha256(read(tgt, ".claude/settings.json")));
+});
+
+test("previously written settings that were edited by hand stay blocked", () => {
+  const { std, tgt } = withPreviousSettings();
+  const mine = PREVIOUS_SETTINGS.replace("--size-alarm", "--size-alarm --mine");
+  put(tgt, ".claude/settings.json", mine);
+  const w = run(args(std, tgt, "--write", "--json"));
+  assert.equal(w.code, 3, w.stdout + w.stderr);
+  assert.equal(states(w.json)[".claude/settings.json"], "blocked");
+  assert.equal(read(tgt, ".claude/settings.json"), mine);
 });
 
 // ---- Safety: nothing outside the allow-list, nothing under workflows ----------------------

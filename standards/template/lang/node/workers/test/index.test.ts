@@ -1,12 +1,12 @@
-import { SELF } from 'cloudflare:test';
+import { exports } from 'cloudflare:workers';
 import { fc, test } from '@fast-check/vitest';
 import { expect } from 'vitest';
 import { greeting } from '../src/greeting.ts';
 
 test('the Worker greets the visitor the query names, and the world otherwise', async () => {
-  const named = await SELF.fetch('https://example.com/?name=Ada');
+  const named = await exports.default.fetch('https://example.com/?name=Ada');
   expect(await named.text()).toBe('Hello, Ada');
-  const unnamed = await SELF.fetch('https://example.com/?name=');
+  const unnamed = await exports.default.fetch('https://example.com/?name=');
   expect(await unnamed.text()).toBe('Hello, world');
 });
 

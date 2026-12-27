@@ -21,6 +21,9 @@
 # step; a `prepare` script will not run for them).
 #
 # Skip once: LEFTHOOK=0 git commit ...   (CI still runs the same checks.)
+# A hook that cannot find lefthook fails: without this it prints a line and lets the commit through.
+assert_lefthook_installed: true
+
 pre-commit:
   jobs:
     - name: format and lint staged files

@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# ruff: noqa: E501, EXE001, FURB167, RUF100, TRY004  # reason: managed file, linted in the standards
+# fmt: off
 """Fail when `unsafe` appears in a file the allow-list does not name.
 
 Standard library only. Reads, on standard input, the JSON that ast-grep prints
@@ -16,6 +18,8 @@ from __future__ import annotations
 import json
 import sys
 from pathlib import Path
+
+ARGS = 2  # the program name and the allow-list file
 
 
 def norm(path: str) -> str:
@@ -50,7 +54,7 @@ def files_with_unsafe(report: str) -> set[str]:
 
 
 def main(argv: list[str]) -> int:
-    if len(argv) != 2:
+    if len(argv) != ARGS:
         sys.stderr.write("usage: unsafe-allowlist.py ALLOWLIST < ast-grep-json\n")
         return 2
     try:
@@ -59,8 +63,11 @@ def main(argv: list[str]) -> int:
         sys.stderr.write(f"unsafe-allowlist: cannot read the ast-grep report: {exc}\n")
         return 2
     allowed, problems = read_allowlist(Path(argv[1]))
-    problems += [f"{name}: unsafe code, but not in the allow-list" for name in sorted(found - set(allowed))]
-    problems += [f"{name}: in the allow-list, but holds no unsafe code" for name in sorted(set(allowed) - found)]
+    listed = set(allowed)
+    unlisted = sorted(found - listed)
+    problems += [f"{name}: unsafe code, but not in the allow-list" for name in unlisted]
+    stale = sorted(listed - found)
+    problems += [f"{name}: in the allow-list, but holds no unsafe code" for name in stale]
     for problem in problems:
         sys.stderr.write(f"unsafe-allowlist: {problem}\n")
     return 1 if problems else 0

@@ -20,7 +20,7 @@ const sa = (dir, extra = [], script = installCheck()) => run(dir, ['--size-alarm
 const real = () => JSON.parse(realLimits().text);
 // The org file's shape: max_changed_lines is the TOTAL ceiling, max_source_lines the source limit,
 // non_source an object of glob lists shaped like exclude (tests, fixtures, snapshots, docs, generated, lockfiles).
-const limitsFile = (over = {}) => JSON.stringify({ ...real(), max_changed_lines: 2000, max_source_lines: 400, ...over });
+const limitsFile = (over = {}) => JSON.stringify({ ...real(), max_changed_lines: 2000, max_source_lines: 600, ...over });
 const withLimits = (over) => ({ 'standards/pr-policy/limits.json': limitsFile(over) });
 
 test('the built-in defaults equal the org limits file (the branch, else the committed copy: it is always readable)', () => {
@@ -81,13 +81,13 @@ test('non-source files do not count toward the source limit, but do count toward
   const dir = topic(withLimits());
   write(dir, 'docs/guide.md', lines(1000)); write(dir, 'test/a.test.ts', lines(200)); write(dir, 'a.ts', lines(100)); commit(dir);
   const r = sa(dir);
-  assert.match(r.all, /size-alarm: ok 100\/400 source lines \(25%\), 1300\/2000 total \(65%\)/);
+  assert.match(r.all, /size-alarm: ok 100\/600 source lines \(17%\), 1300\/2000 total \(65%\)/);
 });
 
 test('a file that matches no non_source glob counts as source, whatever its extension', () => {
   const dir = topic(withLimits());
   write(dir, 'data.weird', lines(30)); write(dir, 'Makefile', lines(20)); write(dir, 'vite.config.ts', lines(5)); commit(dir);
-  assert.match(sa(dir).all, /ok 55\/400 source lines.*55\/2000 total/);
+  assert.match(sa(dir).all, /ok 55\/600 source lines.*55\/2000 total/);
 });
 
 test('the total ceiling is checked even when the source count is small', () => {
@@ -96,19 +96,19 @@ test('the total ceiling is checked even when the source count is small', () => {
   const r = sa(dir);
   assert.equal(r.code, 0);
   assert.equal(r.all.trim().split('\n').length, 1);
-  assert.match(r.all, /size-alarm: OVER 3\/400 source lines \(1%\), 2103\/2000 total \(105%\)/);
+  assert.match(r.all, /size-alarm: OVER 3\/600 source lines \(1%\), 2103\/2000 total \(105%\)/);
 });
 
 test('75% of the total ceiling warns too', () => {
   const dir = topic(withLimits());
   write(dir, 'docs/big.md', lines(1500)); commit(dir);
-  assert.match(sa(dir).all, /size-alarm: WARN 0\/400 source lines \(0%\), 1500\/2000 total \(75%\)/);
+  assert.match(sa(dir).all, /size-alarm: WARN 0\/600 source lines \(0%\), 1500\/2000 total \(75%\)/);
 });
 
 test('an older limits file with a flat non_source list is still read', () => {
   const dir = topic(withLimits({ non_source: ['*.d.ts'] }));
   write(dir, 'types.d.ts', lines(500)); write(dir, 'a.ts', lines(10)); commit(dir);
-  assert.match(sa(dir).all, /ok 10\/400 source lines.*510\/2000 total/);
+  assert.match(sa(dir).all, /ok 10\/600 source lines.*510\/2000 total/);
 });
 
 test('a file matching a non_source glob counts to the total only, one per group of the real file', () => {
@@ -118,7 +118,7 @@ test('a file matching a non_source glob counts to the total only, one per group 
   write(dir, 'tests/t.ts', lines(5)); write(dir, 'fixtures/f.json', lines(5)); write(dir, 'a.snapshot', lines(5));
   write(dir, 'NOTES.md', lines(5)); write(dir, 'api.gen.ts', `// @generated\n${lines(5)}`); write(dir, 'src/real.ts', lines(7)); commit(dir);
   // A generated file (name and marker) counts for neither limit.
-  assert.match(sa(dir).all, /ok 7\/400 source lines.*27\/2000 total/);
+  assert.match(sa(dir).all, /ok 7\/600 source lines.*27\/2000 total/);
 });
 
 test('counts uncommitted and untracked work too (the running diff)', () => {
@@ -138,7 +138,7 @@ test('every exclude group of the real limits file is honoured in both counts (lo
   write(dir, 'src.ts', lines(5));
   assert.ok(Array.isArray(j.exclude.lockfiles) && Array.isArray(j.exclude.generated) && Array.isArray(j.exclude.vendored));
   commit(dir);
-  assert.match(sa(dir).all, /ok 5\/400 source lines.*5\/2000 total/);
+  assert.match(sa(dir).all, /ok 5\/600 source lines.*5\/2000 total/);
 });
 
 test('max_source_lines and max_changed_lines from the org file are used', () => {
@@ -183,7 +183,7 @@ test('an override may only tighten: a value above the org limit is ignored', () 
   const dir = makeRepo({ ...withLimits(), '.github/pr-policy.json': JSON.stringify({ max_source_lines: 900, max_changed_lines: 5000 }) });
   git(dir, 'checkout', '-q', '-b', 'topic');
   write(dir, 'a.ts', lines(10)); commit(dir);
-  assert.match(sa(dir).all, /ok 10\/400 source lines.*10\/2000 total/);
+  assert.match(sa(dir).all, /ok 10\/600 source lines.*10\/2000 total/);
   const tight = makeRepo({ ...withLimits(), '.github/pr-policy.json': JSON.stringify({ max_changed_lines: 100 }) });
   git(tight, 'checkout', '-q', '-b', 'topic');
   write(tight, 'a.ts', lines(10)); commit(tight);
@@ -230,16 +230,16 @@ test('outside a git repo or with no base: one line, exit 0', () => {
 
 test('a limits file edited in the working tree or on the branch cannot loosen the bar (limit 99999999)', () => {
   const dir = topic(withLimits());
-  write(dir, 'a.ts', lines(500)); commit(dir);
+  write(dir, 'a.ts', lines(700)); commit(dir);
   write(dir, 'standards/pr-policy/limits.json', limitsFile({ max_source_lines: 99999999, max_changed_lines: 99999999 }));   // uncommitted
-  assert.match(sa(dir).all, /OVER \d+\/400 source lines/);
+  assert.match(sa(dir).all, /OVER \d+\/600 source lines/);
   commit(dir);                                                                                                           // committed on the branch
-  assert.match(sa(dir).all, /OVER \d+\/400 source lines/);
+  assert.match(sa(dir).all, /OVER \d+\/600 source lines/);
 });
 
 test('a limits file a branch adds when the base has none is ignored', () => {
   const dir = topic();
-  write(dir, 'a.ts', lines(500)); write(dir, 'standards/pr-policy/limits.json', limitsFile({ max_source_lines: 99999999 })); commit(dir);
+  write(dir, 'a.ts', lines(700)); write(dir, 'standards/pr-policy/limits.json', limitsFile({ max_source_lines: 99999999 })); commit(dir);
   assert.match(sa(dir).all, new RegExp(`OVER \\d+/${SRC} source lines`));
 });
 
@@ -252,7 +252,7 @@ test('the managed copy next to check.mjs wins over the repository\'s base copy',
 });
 
 test('a wrong-typed limit is an unreadable file, not "no limit"', () => {
-  const dir = topic(withLimits({ max_source_lines: '400' }));
+  const dir = topic(withLimits({ max_source_lines: '600' }));
   write(dir, 'a.ts', lines(10)); commit(dir);
   assert.match(sa(dir).all, new RegExp(`ok 10/${SRC} source lines.*limits\\.json unreadable`));
 });

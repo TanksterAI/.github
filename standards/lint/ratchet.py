@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# ruff: noqa: E501, EXE001, FURB167, RUF100, TRY004  # reason: managed file, linted in the standards
+# fmt: off
 """A per-rule count ratchet: the number of findings of a rule may fall, never rise.
 
 Standard library only (Python 3.11+). It is how WARN-level rules (complexity,
@@ -245,9 +247,7 @@ def main(argv: list[str] | None = None) -> int:
 
     rises, falls = compare(current, baseline)
     if args.update:
-        return update(
-            args.baseline, baseline=baseline, current=current, rises=rises, falls=falls
-        )
+        return update(args.baseline, baseline=baseline, current=current, rises=rises, falls=falls)
     for line in rises:
         err(f"ratchet: RISE {line}")
     for line in falls:

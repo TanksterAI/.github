@@ -19,7 +19,7 @@
 //     that list; it cannot extend it. Nothing under .github/workflows, ever.
 //   * It never follows a symlink, never deletes a file, never leaves the target.
 //   * It never replaces a file the lock does not track: a repository's own file is reported as "blocked".
-//   * .claude/settings.json may contain only the two fixed hooks (see validateSettings).
+//   * .claude/settings.json may contain only the three fixed hooks (see validateSettings).
 //   * append-if-absent adds a marked block to the end of a file, once, and later replaces only the text
 //     between its own start and end markers when the standard moves on; it never edits or removes anything
 //     outside them, and reports "blocked" when the file already holds a conflicting table, when the
@@ -49,6 +49,8 @@ export const ALLOWED_PATHS = Object.freeze([
   "standards/typescript/mutate-diff.mjs",
   "standards/lint/lint.config.json",
   "standards/lint/house.mjs",
+  "standards/lint/match-rules.ts",
+  "standards/lint/closed-types.ts",
   "standards/lint/counts.mjs",
   "standards/lint/ratchet.py",
   "standards/lint/no-baseline.json",
@@ -79,6 +81,40 @@ export const ALLOWED_PATHS = Object.freeze([
   "pyproject.toml",
   "scripts/mutmut-diff.py",
   "Cargo.toml",
+  "standards/python/commands.toml",
+  "standards/python/versions.toml",
+  "ruff-ratchet.toml",
+  "scripts/ratchet.py",
+  ".ast-grep/python/sgconfig.yml",
+  ".ast-grep/python/rules/cast-any.yml",
+  ".ast-grep/python/rules/comment-banner.yml",
+  ".ast-grep/python/rules/comment-ticket-id.yml",
+  ".ast-grep/python/rules/except-swallowed.yml",
+  ".ast-grep/python/rules/hypothesis-settings-in-profiles.yml",
+  ".ast-grep/python/rules/ignore-needs-reason.yml",
+  ".ast-grep/python/rules/mypy-inline-config.yml",
+  ".ast-grep/python/rules/nested-ternary.yml",
+  ".ast-grep/python/rules/pytest-skip-banned.yml",
+  ".ast-grep/python/rules/suppress-blind.yml",
+  ".ast-grep/python/rules/test-sleep.yml",
+  ".ast-grep/python/rules/test-unseeded-random.yml",
+  ".ast-grep/python/rules/test-wall-clock.yml",
+  ".ast-grep/python/rules/test-without-assert.yml",
+  "scripts/unsafe-allowlist.py",
+  ".ast-grep/rust/sgconfig.yml",
+  ".ast-grep/rust/rules/bool-flag-wrapped.yml",
+  ".ast-grep/rust/rules/comment-banner.yml",
+  ".ast-grep/rust/rules/comment-commented-out-code.yml",
+  ".ast-grep/rust/rules/comment-markers.yml",
+  ".ast-grep/rust/rules/comment-ticket-id.yml",
+  ".ast-grep/rust/rules/ignore-banned.yml",
+  ".ast-grep/rust/rules/positional-params.yml",
+  ".ast-grep/rust/rules/swallowed-err.yml",
+  ".ast-grep/rust/rules/test-sleep.yml",
+  ".ast-grep/rust/rules/test-unseeded-random.yml",
+  ".ast-grep/rust/rules/test-wall-clock.yml",
+  ".ast-grep/rust/rules/test-without-assert.yml",
+  ".ast-grep/rust/rules/unsafe-code.yml",
   "deny.toml",
   "rustfmt.toml",
   "clippy.toml",
@@ -97,13 +133,38 @@ export const ALLOWED_PATHS = Object.freeze([
 ]);
 
 const SETTINGS_PATH = ".claude/settings.json";
-// The script both hooks run. The hooks are only as approved as this file is the standard's.
+// The script the hooks run. The hooks are only as approved as this file is the standard's.
 const CHECK_PATH = "standards/check/check.mjs";
+// A file that runs another managed file: held back while that one is, and stays, not the standard's.
+const DEPENDENTS = Object.freeze([
+  {
+    path: SETTINGS_PATH, on: CHECK_PATH, uses: "its hooks run",
+    missing: "they would run another script",
+    present: "they run another script than the standard's; the sync never removes them: check that script",
+  },
+  {
+    path: "standards/lint/match-rules.ts", on: "standards/lint/closed-types.ts", uses: "it imports",
+    missing: "it would judge types by other rules",
+    present: "it judges types by other rules than the standard's; the sync never removes it: check that file",
+  },
+  {
+    path: "eslint.shared.mjs", on: "standards/lint/match-rules.ts", uses: "it loads",
+    missing: "it would lint with other rules",
+    present: "it lints with other rules than the standard's; the sync never removes it: check those rules",
+  },
+  ...["eslint.config.mjs", "eslint.typed.config.mjs"].map((path) => ({
+    path, on: "eslint.shared.mjs", uses: "it imports", missing: "it would not get the standard's config",
+  })),
+]);
 const GUARD = "[ -f standards/check/check.mjs ] && node standards/check/check.mjs";
 // The only hooks the standards may install: event -> the one command allowed for it.
+// The blocking hooks run from the project root and must pass the script's exit code on: 2 is what blocks.
+const blocking = (flag) =>
+  `cd "\${CLAUDE_PROJECT_DIR:-.}" && if [ -f standards/check/check.mjs ]; then node standards/check/check.mjs ${flag}; fi`;
 export const SETTINGS_HOOKS = Object.freeze({
-  SessionStart: `${GUARD} --preflight || true`,
-  Stop: `${GUARD} --size-alarm || true`,
+  SessionStart: Object.freeze({ command: `${GUARD} --preflight || true` }),
+  PostToolUse: Object.freeze({ matcher: "Edit|Write", command: blocking("--edit-hook") }),
+  Stop: Object.freeze({ command: blocking("--stop-hook") }),
 });
 
 export class UsageError extends Error {}
@@ -165,15 +226,16 @@ export function validateSettings(text, label = SETTINGS_PATH) {
   if (!isObj(doc) || !sameKeys(doc, ["hooks"])) fail('the only key group allowed is "hooks"');
   if (!isObj(doc.hooks) || Object.keys(doc.hooks).length === 0) fail('"hooks" must list at least one event');
   for (const [event, groups] of Object.entries(doc.hooks)) {
-    const command = SETTINGS_HOOKS[event];
-    if (command === undefined) fail(`hook event ${JSON.stringify(event)} is not allowed`);
+    const approved = Object.hasOwn(SETTINGS_HOOKS, event) ? SETTINGS_HOOKS[event] : undefined;
+    if (approved === undefined) fail(`hook event ${JSON.stringify(event)} is not allowed`);
     if (!Array.isArray(groups) || groups.length !== 1) fail(`${event} must hold exactly one hook group`);
     const [group] = groups;
-    if (!isObj(group) || !sameKeys(group, ["hooks"]) || !Array.isArray(group.hooks) || group.hooks.length !== 1) {
-      fail(`${event} group must be exactly {"hooks":[one hook]}`);
+    const keys = approved.matcher === undefined ? ["hooks"] : ["matcher", "hooks"];
+    if (!isObj(group) || !sameKeys(group, keys) || group.matcher !== approved.matcher || !Array.isArray(group.hooks) || group.hooks.length !== 1) {
+      fail(`${event} group must be exactly {${approved.matcher === undefined ? "" : `"matcher":${JSON.stringify(approved.matcher)},`}"hooks":[one hook]}`);
     }
     const [hook] = group.hooks;
-    if (!isObj(hook) || !sameKeys(hook, ["type", "command"]) || hook.type !== "command" || hook.command !== command) {
+    if (!isObj(hook) || !sameKeys(hook, ["type", "command"]) || hook.type !== "command" || hook.command !== approved.command) {
       fail(`${event} hook must be the one fixed command`);
     }
   }
@@ -760,7 +822,8 @@ function* markerLines(text, scan) {
 
 /**
  * The repo-owned region next to a block (its own marker pair), or null; `broken` when its end marker is missing.
- * The sync never changes or hashes the region's text. It does read it: the whole-file TOML check covers it (a
+ * The sync never hashes the region's text, and changes it only to add a table that moved there from the block
+ * (restoreMoved). It does read it: the whole-file TOML check covers it (a
  * region that is not valid TOML, or holds an unterminated string, blocks the append), and a marker line of the
  * block written inside it would count as the block.
  */
@@ -839,6 +902,69 @@ function shadowing(e, targetRoot) {
   return out;
 }
 
+// Tables that were once in a standard block and are now repo-owned. They carry a gate, so a repository synced
+// before the move never ends up without one.
+const MOVED_TO_REPO = ["tool.coverage.report"];
+
+/** How often a text sets each full key path (an array of tables repeats them). */
+const keyCounts = (text) => scanToml(text).keys.reduce((m, { key }) => m.set(key, (m.get(key) ?? 0) + 1), new Map());
+
+/** The keys of a file that are the repository's own: all but those the block holds, when it has one. */
+function repoKeys(text, block) {
+  const counts = keyCounts(text);
+  if (block) for (const [key, c] of keyCounts(text.slice(block.from, block.to))) counts.set(key, counts.get(key) - c);
+  return counts;
+}
+
+/** Whether each of the repository's keys (`keep`) still has its full path in `after`, outside the block. */
+function keepsKeys(after, marker, keep) {
+  const now = repoKeys(after, findBlock(after, marker));
+  return [...keep].every(([key, c]) => (now.get(key) ?? 0) >= c);
+}
+
+/**
+ * Where `tables` can go in `after`: at the end of the repo-owned region, or right after the block when there is
+ * no region. A table header takes every key that follows it, so when that would move one of the repository's
+ * keys (`keep`) into another table, the first later line where it moves none is used. null when there is none.
+ */
+function placeTables(after, tables, { marker, at, eol, keep, added }) {
+  const region = repoRegion(after, marker, scanToml(after));
+  const inRegion = region && !region.broken ? after.lastIndexOf(`# end ${marker} repo-owned`, region.to) : null;
+  const from = inRegion ?? at;
+  const between = (pos, gap) => `${after.slice(0, pos)}${gap}${tables}${after.slice(pos)}`;
+  function* places() {
+    yield between(from, inRegion === null ? eol + eol : eol);
+    for (let pos = after.indexOf("\n", from) + 1; pos > 0; pos = after.indexOf("\n", pos) + 1) yield between(pos, eol);
+    yield between(after.length, eol + eol);
+  }
+  const keepsAll = (text) => {
+    const scan = scanToml(text);
+    const headers = new Set(scan.headers.map((h) => h.key));
+    if (scan.uncertain || !added.every((name) => headers.has(name.replaceAll(".", NUL)))) return false;
+    return keepsKeys(text, marker, keep);
+  };
+  for (const text of places()) if (keepsAll(text)) return text;
+  return null;
+}
+
+/**
+ * `after` with each moved table it lacks added from the seed (see placeTables). `added` names what was added,
+ * and `text` is null when it cannot be added without moving the repository's keys. This is the one time the
+ * sync writes into a region that exists.
+ */
+function restoreMoved(after, { seed, ...where }) {
+  const present = scanToml(after).paths;
+  const parts = lf(seed).split(/^(?=\[)/m);
+  const added = MOVED_TO_REPO.filter((name) => !present.has(name) && parts.some((p) => p.startsWith(`[${name}]`)));
+  if (added.length === 0) return { text: after, added };
+  const tables = added.map((name) => `${parts.find((p) => p.startsWith(`[${name}]`)).trimEnd()}\n`.replace(/\n/g, where.eol)).join(where.eol);
+  return { text: placeTables(after, tables, { ...where, added }), added };
+}
+
+const wouldMove = (added) => `not written: ${added.length ? `[${added.join("], [")}] cannot be added` : "the block cannot be updated"} without moving settings of yours into another table; put a table header above them, then run the sync again`;
+
+const restoredNote = (added) => (added.length ? `; [${added.join("], [")}], now the repository's own, is added to the repo-owned tables` : "");
+
 /**
  * The state of an append-if-absent file: ok, append-pending, append-outdated or blocked (with the reason),
  * plus the bytes to write for the two pending states. Nothing is written here. The file is handled one byte
@@ -862,8 +988,14 @@ function appendState(e, content, cur, targetRoot) {
     if (scan.uncertain) return blocked("the file could not be read as TOML, so the block cannot be checked safely; fix the file by hand");
     if (!found.intact) return blocked(`the block was edited or emptied after it was written (its text no longer matches the version v${found.version} in its marker), and the sync never rewrites an edit; ${HOW_TO_RESTORE}`);
     if (found.version === version) return { state: "ok" };
-    const after = text.slice(0, found.from) + blockText(e.marker, body, found.eol) + text.slice(found.to);
-    return guard(after) ?? { state: "append-outdated", detail: `block v${found.version} is replaced by v${version}; nothing outside the markers changes`, data: Buffer.from(after, "latin1") };
+    const block = blockText(e.marker, body, found.eol);
+    const replaced = text.slice(0, found.from) + block + text.slice(found.to);
+    const keep = repoKeys(text, found);
+    const { text: after, added } = seed === null ? { text: replaced, added: [] } : restoreMoved(replaced, { seed, marker: e.marker, at: found.from + block.length, eol: found.eol, keep });
+    if (after === null) return blocked(wouldMove(added));
+    const detail = `block v${found.version} is replaced by v${version}${added.length ? restoredNote(added) : "; nothing outside the markers changes"}`;
+    const moved = keepsKeys(after, e.marker, keep) ? null : blocked(wouldMove(added));
+    return guard(after) ?? moved ?? { state: "append-outdated", detail, data: Buffer.from(after, "latin1") };
   }
   if (scan.uncertain) return blocked("the file could not be read as TOML (a line the scanner does not understand), so nothing is appended; fix the file or merge the block by hand");
   const region = seed === null ? null : repoRegion(text, e.marker, scan);
@@ -881,10 +1013,16 @@ function appendState(e, content, cur, targetRoot) {
     return blocked(`${why.join(" and ")}; merge the standard's block by hand (it is never edited over)`);
   }
   // A deleted block comes back right before the region (the order the first append wrote); with no region the block and the region are appended.
-  const data = region
-    ? Buffer.from(text.slice(0, region.from) + blockText(e.marker, body, eolOf(text)) + eolOf(text) + eolOf(text) + text.slice(region.from), "latin1")
-    : appendBlock(e, body, seed, cur);
-  return guard(data.toString("latin1")) ?? { state: "append-pending", data };
+  if (!region) {
+    const data = appendBlock(e, body, seed, cur);
+    return guard(data.toString("latin1")) ?? { state: "append-pending", data };
+  }
+  const eol = eolOf(text);
+  const block = blockText(e.marker, body, eol);
+  const { text: after, added } = restoreMoved(text.slice(0, region.from) + block + eol + eol + text.slice(region.from), { seed, marker: e.marker, at: region.from + block.length, eol, keep: repoKeys(text, null) });
+  if (after === null) return blocked(wouldMove(added));
+  const detail = added.length ? `the block is appended${restoredNote(added)}` : undefined;
+  return guard(after) ?? { state: "append-pending", detail, data: Buffer.from(after, "latin1") };
 }
 
 /** The file's bytes plus the block (and the repo-owned region when it is not there yet): existing bytes are never touched. */
@@ -1067,9 +1205,10 @@ function parseLock(targetRoot) {
   return { exists: true, text, files: doc.files, leftBehind: doc.left_behind ?? {}, profiles: doc.profiles ?? {} };
 }
 
-// An existing settings file is only ever replaced when it already is the approved hooks-only
-// content (same JSON, whatever the formatting). Anything else, including a hooks-only file with
-// different hooks, belongs to the repository and is reported as blocked, never overwritten.
+// An existing settings file is only ever replaced when it is byte for byte what the lock says the sync wrote (an
+// earlier standard's hooks included), or already is the approved hooks-only content (same JSON, whatever the
+// formatting). Anything else, including a hooks-only file with different hooks, belongs to the repository and is
+// reported as blocked, never overwritten.
 const settingsBlocked = (cur, approved) => {
   try {
     const a = JSON.parse(cur.toString("utf8"));
@@ -1141,7 +1280,7 @@ export function plan({ standardsDir, targetDir, langs, keepLocal = false, profil
       if (own.length) detail = `the repository already has ${own.join(", ")} for the same tool, and a second config would shadow it or be ignored; ${e.mode === "seed" ? "extend the shared file from it by hand" : "remove it, then run the sync again"}`;
     } else if (e.mode === "seed") state = "seed-present";
     else if (C === v.hash) state = "ok";
-    else if (e.path === SETTINGS_PATH && settingsBlocked(cur, v.content)) state = "blocked";
+    else if (e.path === SETTINGS_PATH && L !== C && settingsBlocked(cur, v.content)) state = "blocked";
     else if (L === null && e.path !== SETTINGS_PATH) {
       state = "blocked";
       detail = "the repository's own file: it differs from the standard and the lock does not track it, so it is never replaced; to accept the standard, move what you need elsewhere, delete the file and run the sync again";
@@ -1150,15 +1289,23 @@ export function plan({ standardsDir, targetDir, langs, keepLocal = false, profil
     else state = "diverged";
     files.push({ path: e.path, mode: e.mode, state, detail, source: v.source, hash: v.hash, seen: C, entry: e, content: v.content, data });
   }
-  // The hooks run the check script, so they are not installed while that script is, and stays, another one.
-  const script = files.find((f) => f.path === CHECK_PATH);
-  const hooks = files.find((f) => f.path === SETTINGS_PATH);
-  if (script && hooks && hooks.state !== "blocked" && (script.state === "blocked" || (keepLocal && (script.state === "locally-edited" || script.state === "diverged")))) {
-    hooks.detail = hooks.state === "missing"
-      ? `not installed: its hooks run ${CHECK_PATH}, which is ${script.state} here and stays as it is, so they would run another script; settle that file first`
-      : `its hooks are already in place and run ${CHECK_PATH}, which is ${script.state} here, so they run another script than the standard's; the sync never removes them: check that script, or remove this file by hand`;
-    hooks.state = "blocked";
-    hooks.held = true;
+  // What runs another managed file is not installed while that file is, and stays, another one.
+  const kept = (f) => f.state === "blocked" || (keepLocal && (f.state === "locally-edited" || f.state === "diverged"));
+  // A seed is the repository's once written, so only one still to write is held, and only while what it
+  // imports is blocked.
+  const held = (dependent, needed) => (dependent.mode === "seed"
+    ? dependent.state === "seed-missing" && needed.state === "blocked"
+    : dependent.state !== "blocked" && kept(needed));
+  // In the order of DEPENDENTS, so that what is held back holds back what imports it.
+  for (const d of DEPENDENTS) {
+    const needed = files.find((f) => f.path === d.on);
+    const dependent = files.find((f) => f.path === d.path);
+    if (!needed || !dependent || !held(dependent, needed)) continue;
+    dependent.detail = ["missing", "seed-missing"].includes(dependent.state)
+      ? `not installed: ${d.uses} ${d.on}, which is ${needed.state} here and stays as it is, so ${d.missing}; settle that file first`
+      : `already in place: ${d.uses} ${d.on}, which is ${needed.state} here, so ${d.present}, or remove this file by hand`;
+    dependent.state = "blocked";
+    dependent.held = true;
   }
   // A managed file that only other profiles of the language get: if this repo has one (it was shipped, or the lock
   // says it was), it is reported as orphaned and left where it is. The sync never deletes.
@@ -1193,7 +1340,7 @@ export function plan({ standardsDir, targetDir, langs, keepLocal = false, profil
     const shipped = lock.files[f.path] ?? lock.leftBehind[f.path];
     if (f.state === "orphaned" && shipped) leftBehind[f.path] = shipped;
     if (f.mode !== "managed" || f.state === "orphan" || f.state === "orphaned") continue;
-    // Hooks held back for their script were ours before and stay tracked; any other blocked file is not.
+    // A file held back for what it runs was ours before and stays tracked; any other blocked file is not.
     if (f.state === "blocked" && !f.held) continue;
     if (skipped(f)) {
       if (lock.files[f.path]) lockFiles[f.path] = lock.files[f.path];
@@ -1269,8 +1416,9 @@ function lockAfter(p, planned) {
 
 /**
  * Writes the plan. What a write was decided on is read again first: a file that changed since is left as it is
- * and listed in `p.refused`. The hooks go after the script they run, and the lock goes last: until it is
- * written, it describes the last run that finished.
+ * and listed in `p.refused`. The hooks go after the script they run (so does eslint.shared.mjs after the
+ * rules it loads, and the ESLint entry points after it), and the lock goes last: until it is written, it
+ * describes the last run that finished.
  */
 export function apply(p) {
   const changed = [];
@@ -1279,8 +1427,18 @@ export function apply(p) {
     p.refused.push(f.path);
     f.detail = "not written: it, or what it depends on, changed after it was read; run the sync again";
   };
-  const order = (f) => (f.path === LOCK_PATH ? 2 : f.path === SETTINGS_PATH ? 1 : 0);
-  const script = p.files.find((f) => f.path === CHECK_PATH);
+  const needs = (f) => DEPENDENTS.find((d) => d.path === f.path);
+  const depth = (path) => {
+    const d = needs({ path });
+    return d ? 1 + depth(d.on) : 0;
+  };
+  const order = (f) => (f.path === LOCK_PATH ? DEPENDENTS.length + 1 : depth(f.path));
+  // Everything a file needs, all the way down, must be what this run planned to leave there: the standard's
+  // file, or a kept edit.
+  const intact = (f) => {
+    const needed = p.files.find((x) => x.path === needs(f)?.on);
+    return !needed || (hashNow(p.targetRoot, needed.path) === (p.skipped(needed) ? needed.seen : needed.hash) && intact(needed));
+  };
   for (const f of [...p.files].sort((a, b) => order(a) - order(b))) {
     let data = null;
     let absent = false;
@@ -1293,7 +1451,10 @@ export function apply(p) {
       absent = text === null;
     } else if (f.mode === "seed") {
       // A seed is written once: whatever has appeared there, or does the same job, is the repository's.
-      if (f.state === "seed-missing" && hashNow(p.targetRoot, f.path) === null && !equivalentsOf(f.entry, p.targetRoot).length) data = f.content;
+      if (f.state === "seed-missing" && hashNow(p.targetRoot, f.path) === null && !equivalentsOf(f.entry, p.targetRoot).length) {
+        if (intact(f)) data = f.content;
+        else refuse(f);
+      }
       absent = true;
     } else if (f.mode === "append-if-absent") {
       // Decided again on the bytes now on disk: only an untouched, unblocked file is appended to.
@@ -1304,13 +1465,15 @@ export function apply(p) {
         if (now.state === f.state) data = now.data;
         else if (now.state !== "ok") refuse(f);
       }
+    } else if (f.state === "ok" && p.lock.files[f.path] === undefined) {
+      // The first adoption of a matching file: recorded only while it still is that file.
+      if (hashNow(p.targetRoot, f.path) !== f.hash) refuse(f);
     } else if (["missing", "outdated", "locally-edited", "diverged"].includes(f.state) && !p.skipped(f)) {
       const cur = hashNow(p.targetRoot, f.path);
       absent = cur === null;
       if (cur === f.hash) continue;
       const shadowed = cur === null && equivalentsOf(f.entry, p.targetRoot).length > 0;
-      const otherScript = f.path === SETTINGS_PATH && script && hashNow(p.targetRoot, CHECK_PATH) !== script.hash;
-      if (cur !== f.seen || shadowed || otherScript) refuse(f);
+      if (cur !== f.seen || shadowed || !intact(f)) refuse(f);
       else data = f.content;
     }
     if (data === null) continue;
