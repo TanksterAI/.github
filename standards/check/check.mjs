@@ -1211,21 +1211,28 @@ function shippedScripts(dir) {
   return out;
 }
 
-// A map written into the script itself, as base64 or percent-encoded.
-const INLINE_MAP = /sourceMappingURL=data:application\/json((?:;[^;,\s"'`]*)*),([^\s"'`<\\]+)/g;
+// A map written into the script itself, as base64 or percent-encoded. The payload is only looked ahead at, so one
+// that runs on into minified code does not hide the next.
+const INLINE_MAP = /sourceMappingURL=data:application\/json((?:;[^;,\s"'`]*)*),(?=([^\s"`<\\]+))/g;
 const BASE64 = /^[A-Za-z0-9+/]*={0,2}/;
-// In a block comment, code may follow the payload with no space between: base64 ends at its own alphabet, and
-// percent-encoded text, which may hold the comment's closing mark itself, is tried whole and then up to the first one.
+// Where percent-encoded JSON may end: its closing brace, then the payload's end, a quote or a comment's closing mark.
+// encodeURIComponent leaves ' and * as they are, so either may also stand inside the payload.
+const JSON_END = /(?:%7D|\})(?:%20|%09|%0A|%0D)*(?=$|'|\*\/)/gi;
+// In a block comment or a quoted string, code may follow the payload with no space between: base64 ends at its own
+// alphabet, and percent-encoded text at the first of its possible ends that parses.
 const inlineMapped = (text) =>
   [...text.matchAll(INLINE_MAP)].flatMap(([, params, data]) => {
-    try {
-      if (params.includes(";base64"))
-        return mappedSources(Buffer.from(data.match(BASE64)[0], "base64").toString());
-      const whole = mappedSources(decodeURIComponent(data));
-      return whole.length ? whole : mappedSources(decodeURIComponent(data.split("*/")[0]));
-    } catch {
-      return [];
+    if (params.includes(";base64"))
+      return mappedSources(Buffer.from(data.match(BASE64)[0], "base64").toString());
+    for (const end of data.matchAll(JSON_END)) {
+      try {
+        const found = mappedSources(decodeURIComponent(data.slice(0, end.index + end[0].length)));
+        if (found.length) return found;
+      } catch {
+        return [];
+      }
     }
+    return [];
   });
 
 /** The sources a source map carries: shipped beside a script, they are what the obfuscator was to hide. */

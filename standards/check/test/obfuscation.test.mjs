@@ -334,3 +334,22 @@ test('an .npmrc naming an unset variable does not stop the build', () => {
   const r = run(dir, ['--only', 'obfuscation', '--enforce'], { bin, env: { NPM_TOKEN: 'sentinel' } });
   assert.equal(r.code, 0, r.all);
 });
+
+test('a percent-encoded source map with apostrophes in its source fails, however it is wrapped', () => {
+  const single = `// it's the app\n${source.replaceAll('"', "'")}`;
+  const encoded = encodeURIComponent(JSON.stringify({ version: 3, sources: ['app.js'], sourcesContent: [single], mappings: '' }));
+  const url = `//# sourceMappingURL=data:application/json,${encoded}`;
+  const open = '/*# sourceMappingURL=data:application/json';
+  const cases = [
+    { 'dist/app.js': `${hidden}\n${url}` },
+    { 'dist/app.js': `${hidden}\n${url}%0A` },
+    { 'dist/app.js': `${hidden}\n${open},${encoded}*/console.log('a');` },
+    { 'dist/app.js': `eval('${url}');go('%')` },
+    { 'dist/app.js': `eval('//# sourceMappingURL=data:application/json,x'),eval('${url}')` },
+    { 'dist/index.html': `<script>${hidden}\n${url}\n</script>` },
+  ];
+  for (const files of cases) {
+    const r = run(ui('true', files), ['--only', 'obfuscation', '--enforce', '--built'], { bin });
+    assert.match(r.all, /shipped readable/, Object.values(files)[0].slice(0, 80));
+  }
+});
