@@ -58,10 +58,19 @@ jobs:
           NODE_AUTH_TOKEN: ${{ secrets.npm-token }}
         run: |
           set -euo pipefail
-          # A user-level mapping, read from the environment: a repository's own .npmrc overrides it.
+          # A user-level mapping for the install only, read from the environment: a repository's own .npmrc overrides it.
+          # It is taken out again, because the build step has no token and Yarn Classic stops at an unset name.
           if [ -n "${NODE_AUTH_TOKEN}" ]; then
+            npmrc="${HOME}/.npmrc"
+            before="$(mktemp)"
+            if [ -f "${npmrc}" ]; then
+              cp -p "${npmrc}" "${before}"
+              trap 'cp -p "${before}" "${npmrc}"' EXIT
+            else
+              trap 'rm -f "${npmrc}"' EXIT
+            fi
             # shellcheck disable=SC2016 # npm expands it when it reads the file, so the token is never written down
-            echo '//npm.pkg.github.com/:_authToken=${NODE_AUTH_TOKEN}' >> "${HOME}/.npmrc"
+            printf '\n%s\n' '//npm.pkg.github.com/:_authToken=${NODE_AUTH_TOKEN}' >> "${npmrc}"
           fi
           if [ -f pnpm-lock.yaml ]; then
             pnpm install --frozen-lockfile

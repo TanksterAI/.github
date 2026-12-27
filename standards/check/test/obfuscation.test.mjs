@@ -246,3 +246,46 @@ test('string arrays alone leave literals readable; the README says to encode the
   assert.equal(readableSources(sources, [`var a=[${names.map((n) => `'${n}'`)}]`]).readable.length, 1);
   assert.match(readFileSync(new URL('../README.md', import.meta.url), 'utf8'), /stringArrayEncoding: \["base64"\]/);
 });
+
+test('a data-type attribute or a quoted value does not make a script data', async () => {
+  const { findUi } = await import('../check.mjs');
+  const found = (name, text) => findUi(makeRepo({ [name]: text }), [name]);
+  for (const tag of ['<script data-type="json">', '<script title="type=json">', '<script <%= nonce %>>']) assert.ok(found('views/a.ejs', `${tag}go()</script>`), tag);
+  assert.ok(found('src/p.ts', 'send(`<html><script data-src="x">go()</script></html>`);'));
+  assert.ok(found('src/q.ts', '/* page */ send(`<html><script>go()</script></html>`);'));
+  for (const tag of ['<script data-type="json">', '<script title="type=json">']) {
+    const r = run(ui('true', { 'dist/index.html': `${tag}${source}</script >` }), ['--only', 'obfuscation', '--enforce', '--built'], { bin });
+    assert.match(r.all, /shipped readable/, tag);
+  }
+});
+
+test('a literal that says import or from is kept; module paths and comments are not literals', async () => {
+  const { readableSources } = await import('../check.mjs');
+  const of = (text) => readableSources([{ path: 'a.js', text }], ['']).total;
+  assert.equal(of('export const l = ["import from disk", "copied from there"];'), 2);
+  assert.equal(of('/* note */ const a = "a label after a comment";'), 1);
+  assert.equal(of('const m = await load("x"); import("./a-lazily-loaded-part");'), 1);
+  assert.equal(of('import("./a-lazily-loaded-part");'), 1);
+  for (const gone of ['import x from "./a-long-module-path";', 'export * as ns from "./a-long-module-path";', 'export { a, b } from "./a-long-module-path";', '} from "./a-long-module-path";', '/* "a long quoted remark" */'])
+    assert.equal(of(gone), 0, gone);
+});
+
+test('a source map written into a page, or percent-encoded in a script, fails', () => {
+  const map = JSON.stringify({ version: 3, sources: ['app.js'], sourcesContent: [source], mappings: '' });
+  const url = `//# sourceMappingURL=data:application/json;base64,${Buffer.from(map).toString('base64')}`;
+  const cases = [
+    { 'dist/index.html': `<script>${hidden}\n${url}\n</script>` },
+    { 'dist/app.js': `${hidden}\n//# sourceMappingURL=data:application/json,${encodeURIComponent(map)}` },
+    { 'dist/app.js': `eval(${JSON.stringify(`${hidden}\n${url}\n//# sourceURL=x`)})` },
+  ];
+  for (const files of cases) {
+    const r = run(ui('true', files), ['--only', 'obfuscation', '--enforce', '--built'], { bin });
+    assert.match(r.all, /shipped readable/, Object.values(files)[0].slice(0, 40));
+  }
+});
+
+test('an .npmrc naming an unset variable does not stop the build', () => {
+  const dir = ui(`node -e 'if(process.env.NPM_TOKEN!=="")process.exit(1);const f=require("fs");f.mkdirSync("dist",{recursive:true});f.writeFileSync("dist/app.js",${JSON.stringify(hidden)})'`, { '.npmrc': '//npm.pkg.github.com/:_authToken=${NPM_TOKEN}\n' });
+  const r = run(dir, ['--only', 'obfuscation', '--enforce'], { bin, env: { NPM_TOKEN: 'sentinel' } });
+  assert.equal(r.code, 0, r.all);
+});

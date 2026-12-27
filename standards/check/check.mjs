@@ -1074,17 +1074,38 @@ const UI_SOURCE = /\.([cm]?[jt]sx?|vue|svelte|astro)$/;
 const SERVER_SOURCE = /\.([cm]?[jt]sx?|py|rb|go|rs|php)$/;
 const PAGE = /\.(html?|hbs|handlebars|ejs|njk|j2|jinja2?|liquid|mustache)$/;
 // A script tag in a page, and in the source of a server that writes one: there, one with its code in it.
-// Data, not code, is told by the script's type alone: a file named json-editor.js is code.
-const PAGE_SCRIPT = /<script(?![^<>]*\stype\s*=\s*["'\\]*[\w/+.-]*(json|speculationrules))[\s/>]/i;
-const INLINE_SCRIPT =
-  /<script(?![^<>]*(\ssrc\s*=|\stype\s*=\s*["'\\]*[\w/+.-]*(json|speculationrules)))(\s[^<>]*)?>(?!\s*<\/script|["'`]\s*[),\]}])/i;
+// Tags are read attribute by attribute: data is told by the script's type alone, and neither a data-type nor a quoted
+// value is one. A template's own tags may sit among the attributes.
+const SCRIPT_TAG = /<script(?=[\s/>])((?:"[^"]*"|'[^']*'|<%[\s\S]*?%>|<\?[\s\S]*?\?>|[^"'<>])*)>/gi;
+const ATTRIBUTE = /([^\s"'=/<>]+)(?:\s*=\s*("[^"]*"|'[^']*'|[^\s>]+))?/g;
+const attributes = (tag) =>
+  new Map(
+    [...tag.replace(/\\(["'])/g, "$1").matchAll(ATTRIBUTE)].map(([, name, value = ""]) => [
+      name.toLowerCase(),
+      value,
+    ]),
+  );
+const isData = (attrs) => /json|speculationrules/i.test(attrs.get("type") ?? "");
+const hasPageScript = (html) =>
+  [...html.matchAll(SCRIPT_TAG)].some(([, tag]) => !isData(attributes(tag)));
+// Nothing between the tags, or a tag name a source only quotes.
+const NO_CODE = /^(\s*<\/script|["'`]\s*[),\]}])/i;
+const writesInlineScript = (code) =>
+  [...code.matchAll(SCRIPT_TAG)].some((m) => {
+    const attrs = attributes(m[1]);
+    return !attrs.has("src") && !isData(attrs) && !NO_CODE.test(code.slice(m.index + m[0].length));
+  });
 // What makes such a source a page's and not a sanitiser's or a parser's, which name the tag too.
 const PAGE_SHELL = /<!doctype html|<html[\s>]|<\/head>|<body[\s>]|<\/body>/i;
+// A block comment that closes before the code on its line hides none of it.
+const LEADING_COMMENT = /^[ \t]*(?:(?:\/\*.*?)?\*\/[ \t]*)+/gm;
 const COMMENT_LINE = /^\s*(\/\/|\/?\*|#).*$/gm;
 const BUILT_SCRIPT = /\.[cm]?js$/;
 // Every quoted string, whatever its length, so that quotes stay paired and the code between two is never taken for one.
 const LITERAL = /"((?:[^"\\]|\\.)*)"|'((?:[^'\\]|\\.)*)'|`((?:[^`\\]|\\.)*)`/g;
-const NOT_LITERAL_LINE = /^\s*(\/\/|\/?\*|import\b|export\b.*\bfrom\b)/;
+// Comments, and the module paths of imports and re-exports, which a bundler removes.
+const NOT_LITERAL_LINE =
+  /^\s*(\/\/|\/?\*|import\b(?!\s*[(.])|export\s+(type\s+)?(\*(\s+as\s+\w+)?|\{[^}]*\})\s*from\b|\}\s*from\s*["'])/;
 // An obfuscator may leave a few literals as they were, so one file is
 // readable only when nearly all of a handful are there. Files too small to judge alone are judged together.
 const READABLE_SHARE = 0.8;
@@ -1126,11 +1147,11 @@ export function findUi(cwd, files) {
     const name = basename(f);
     const text = () => readText(join(cwd, f));
     if (name === "index.html") return f;
-    if (PAGE.test(name) && PAGE_SCRIPT.test(text())) return `${f} is a page with a script`;
+    if (PAGE.test(name) && hasPageScript(text())) return `${f} is a page with a script`;
     if (name === "manifest.json" && /"manifest_version"/.test(text())) return f;
     if (SERVER_SOURCE.test(name)) {
-      const code = text().replace(COMMENT_LINE, "");
-      if (INLINE_SCRIPT.test(code) && PAGE_SHELL.test(code))
+      const code = text().replace(LEADING_COMMENT, "").replace(COMMENT_LINE, "");
+      if (writesInlineScript(code) && PAGE_SHELL.test(code))
         return `${f} writes a page with a script`;
     }
     if (name !== "package.json") continue;
@@ -1141,12 +1162,10 @@ export function findUi(cwd, files) {
   return null;
 }
 
+const SCRIPT_ELEMENT = new RegExp(`${SCRIPT_TAG.source}([\\s\\S]*?)</script\\s*>`, "gi");
 const inlineScripts = (html) =>
-  [...html.matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script>/gi)]
-    .filter(
-      ([, attrs, body]) =>
-        body.trim() && !/type\s*=\s*["']?[\w/+.-]*(json|speculationrules)/i.test(attrs),
-    )
+  [...html.matchAll(SCRIPT_ELEMENT)]
+    .filter(([, tag, body]) => body.trim() && !isData(attributes(tag)))
     .map(([, , body]) => body);
 
 /** The scripts a browser would be sent from a built directory, inline ones included. */
@@ -1165,17 +1184,31 @@ function shippedScripts(dir) {
     if (BUILT_SCRIPT.test(name)) {
       const script = readText(file);
       out.scripts.push(script);
-      for (const [, data] of script.matchAll(INLINE_MAP))
-        out.mapped.push(...mappedSources(Buffer.from(data, "base64").toString()));
+      out.mapped.push(...inlineMapped(script));
     } else if (/\.html?$/i.test(name)) {
+      const page = readText(file);
       out.pages++;
-      out.scripts.push(...inlineScripts(readText(file)));
+      out.scripts.push(...inlineScripts(page));
+      out.mapped.push(...inlineMapped(page));
     } else if (name.endsWith(".map")) out.mapped.push(...mappedSources(readText(file)));
   }
   return out;
 }
 
-const INLINE_MAP = /sourceMappingURL=data:application\/json;[^,\s]*base64,([A-Za-z0-9+/=]+)/g;
+// A map written into the script itself, as base64 or percent-encoded.
+const INLINE_MAP = /sourceMappingURL=data:application\/json((?:;[^;,\s"'`]*)*),([^\s"'`<\\]+)/g;
+const inlineMapped = (text) =>
+  [...text.matchAll(INLINE_MAP)].flatMap(([, params, data]) => {
+    try {
+      return mappedSources(
+        params.includes(";base64")
+          ? Buffer.from(data, "base64").toString()
+          : decodeURIComponent(data),
+      );
+    } catch {
+      return [];
+    }
+  });
 
 /** The sources a source map carries: shipped beside a script, they are what the obfuscator was to hide. */
 function mappedSources(text) {
@@ -1192,7 +1225,7 @@ function mappedSources(text) {
 
 function literalsOf(text) {
   const found = new Set();
-  for (const line of text.split("\n"))
+  for (const line of text.replace(LEADING_COMMENT, "").split("\n"))
     if (!NOT_LITERAL_LINE.test(line))
       for (const [, double, single, template] of line.matchAll(LITERAL)) {
         const s = double ?? single ?? template;
@@ -1306,6 +1339,16 @@ function buildCommand(cwd) {
   return ["npm", "run", "--silent", "build"];
 }
 
+/**
+ * An .npmrc naming a variable nobody set stops Yarn Classic before the build. The check passes no token on, so each
+ * such name is given an empty value.
+ */
+function blankPlaceholders(cwd, env) {
+  const files = [join(cwd, ".npmrc"), join(env.HOME ?? "", ".npmrc")];
+  const names = files.flatMap((f) => [...readText(f).matchAll(/\$\{(\w+)\}/g)].map((m) => m[1]));
+  return { ...Object.fromEntries(names.map((n) => [n, ""])), ...env };
+}
+
 /** The obfuscation row, or null for a repository with no UI. A skipped one builds nothing. */
 function shippedUiRow({ cwd, shipped, skip, built, env, toStderr }) {
   const list = (...args) => names(git(cwd, "ls-files", "-z", ...args));
@@ -1320,7 +1363,7 @@ function shippedUiRow({ cwd, shipped, skip, built, env, toStderr }) {
   // --built judges what an earlier step left, so that a second build cannot replace what is about to be shipped.
   const build = () =>
     !built && readJson(join(cwd, "package.json")).scripts?.build
-      ? runCmd(buildCommand(cwd), cwd, env, toStderr)
+      ? runCmd(buildCommand(cwd), cwd, blankPlaceholders(cwd, env), toStderr)
       : null;
   return { ...row, ...judgeShippedUi({ cwd, files: { tracked, all }, shipped, why, build }) };
 }
