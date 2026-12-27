@@ -284,6 +284,38 @@ test('a source map written into a page, or percent-encoded in a script, fails', 
   }
 });
 
+test('a source map in a block comment with code right after it fails', () => {
+  const json = JSON.stringify({ version: 3, sources: ['app.js'], sourcesContent: [source], mappings: '' });
+  // Padded with spaces, which JSON allows, so that the base64 needs no "=" to mark its end.
+  const map = json.padEnd(Math.ceil(json.length / 3) * 3);
+  const base64 = Buffer.from(map).toString('base64');
+  const open = '/*# sourceMappingURL=data:application/json';
+  const encoded = encodeURIComponent(map);
+  const starred = encodeURIComponent(JSON.stringify({ version: 3, sourcesContent: [`/* note */\n${source}`] })).replaceAll('%2F', '/');
+  const cases = [
+    { 'dist/app.js': `${hidden}\n${open};base64,${base64}*/console.log(0);` },
+    { 'dist/app.js': `${hidden}\n${open},${encoded}*/console.log(0);` },
+    { 'dist/app.js': `${hidden}\n//# sourceMappingURL=data:application/json,${starred}` },
+    { 'dist/index.html': `<script>${hidden}\n${open};base64,${base64}*/go()</script>` },
+    { 'dist/app.js': `eval(${JSON.stringify(`${hidden}\n${open};base64,${base64}*/go()`)})` },
+  ];
+  for (const files of cases) {
+    const r = run(ui('true', files), ['--only', 'obfuscation', '--enforce', '--built'], { bin });
+    assert.match(r.all, /shipped readable/, Object.values(files)[0].slice(0, 80));
+  }
+});
+
+test('a script tag full of template blocks that never closes is read at once', async () => {
+  const { findUi } = await import('../check.mjs');
+  for (const block of ['<%=nonce%>', '<?=$nonce?>']) {
+    const dir = makeRepo({ 'views/a.ejs': `<script ${block.repeat(30)}`, 'views/b.ejs': `<script ${block.repeat(30)}>go()</script>` });
+    const started = performance.now();
+    assert.equal(findUi(dir, ['views/a.ejs']), null, block);
+    assert.ok(performance.now() - started < 1000, block);
+    assert.ok(findUi(dir, ['views/b.ejs']), block);
+  }
+});
+
 test('an .npmrc naming an unset variable does not stop the build', () => {
   const dir = ui(`node -e 'if(process.env.NPM_TOKEN!=="")process.exit(1);const f=require("fs");f.mkdirSync("dist",{recursive:true});f.writeFileSync("dist/app.js",${JSON.stringify(hidden)})'`, { '.npmrc': '//npm.pkg.github.com/:_authToken=${NPM_TOKEN}\n' });
   const r = run(dir, ['--only', 'obfuscation', '--enforce'], { bin, env: { NPM_TOKEN: 'sentinel' } });

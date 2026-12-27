@@ -1075,8 +1075,10 @@ const SERVER_SOURCE = /\.([cm]?[jt]sx?|py|rb|go|rs|php)$/;
 const PAGE = /\.(html?|hbs|handlebars|ejs|njk|j2|jinja2?|liquid|mustache)$/;
 // A script tag in a page, and in the source of a server that writes one: there, one with its code in it.
 // Tags are read attribute by attribute: data is told by the script's type alone, and neither a data-type nor a quoted
-// value is one. A template's own tags may sit among the attributes.
-const SCRIPT_TAG = /<script(?=[\s/>])((?:"[^"]*"|'[^']*'|<%[\s\S]*?%>|<\?[\s\S]*?\?>|[^"'<>])*)>/gi;
+// value is one. A template's own tags may sit among the attributes, each ending at its first closing mark: one that
+// could run on into the next would take exponential time over a tag that never closes.
+const SCRIPT_TAG =
+  /<script(?=[\s/>])((?:"[^"]*"|'[^']*'|<%(?:(?!%>)[\s\S])*%>|<\?(?:(?!\?>)[\s\S])*\?>|[^"'<>])*)>/gi;
 const ATTRIBUTE = /([^\s"'=/<>]+)(?:\s*=\s*("[^"]*"|'[^']*'|[^\s>]+))?/g;
 const attributes = (tag) =>
   new Map(
@@ -1197,14 +1199,16 @@ function shippedScripts(dir) {
 
 // A map written into the script itself, as base64 or percent-encoded.
 const INLINE_MAP = /sourceMappingURL=data:application\/json((?:;[^;,\s"'`]*)*),([^\s"'`<\\]+)/g;
+const BASE64 = /^[A-Za-z0-9+/]*={0,2}/;
+// In a block comment, code may follow the payload with no space between: base64 ends at its own alphabet, and
+// percent-encoded text, which may hold the comment's closing mark itself, is tried whole and then up to the first one.
 const inlineMapped = (text) =>
   [...text.matchAll(INLINE_MAP)].flatMap(([, params, data]) => {
     try {
-      return mappedSources(
-        params.includes(";base64")
-          ? Buffer.from(data, "base64").toString()
-          : decodeURIComponent(data),
-      );
+      if (params.includes(";base64"))
+        return mappedSources(Buffer.from(data.match(BASE64)[0], "base64").toString());
+      const whole = mappedSources(decodeURIComponent(data));
+      return whole.length ? whole : mappedSources(decodeURIComponent(data.split("*/")[0]));
     } catch {
       return [];
     }
