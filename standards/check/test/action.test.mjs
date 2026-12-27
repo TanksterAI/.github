@@ -153,4 +153,7 @@ test('node-ci and the shipped-ui workflow run the step enforced, with the histor
     assert.match(text, /fetch-depth: 0/, file);
     assert.match(text, /actions\/quality@v1\n\s+with:\n\s+lane: enforce\n\s+only: obfuscation/, file);
   }
+  const ci = readFileSync(join(ROOT, '.github/workflows/node-ci.yml'), 'utf8');
+  assert.match(ci, /built: \$\{\{ inputs\.build != '' \}\}/);
+  assert.ok(ci.indexOf('Upload build artifact') < ci.indexOf('Shipped UI is obfuscated'), 'the check must not come before the upload');
 });

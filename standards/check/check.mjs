@@ -1060,9 +1060,9 @@ const UI_PACKAGES = [
   "@angular/core",
 ];
 // Never first-party shipped code: dependencies and vendored copies, the repository's own tooling (its root scripts/ and
-// standards/), tests, examples and docs.
+// standards/), tests, test harnesses, examples and docs.
 const NOT_SHIPPED =
-  /^(standards|scripts)\/|(^|\/)(node_modules|vendor|vendored|third[_-]party|tests?|__tests__|e2e|fixtures|examples?|docs|stories)\/|\.(test|spec|stories|pw|config|d|min)\.[^/]+$/;
+  /^(standards|scripts)\/|(^|\/)(node_modules|vendor|vendored|third[_-]party|tests?|__tests__|e2e|fixtures|examples?|docs|stories|benchmarks?|([\w.]+-)?harness)\/|(^|\/)(test_[^/]*\.py|[^/]*_test\.(py|go)|conftest\.py)$|\.(test|spec|stories|pw|config|d|min)\.[^/]+$/;
 const UI_SOURCE = /\.([cm]?[jt]sx?|vue|svelte|astro)$/;
 const SERVER_SOURCE = /\.([cm]?[jt]sx?|py|rb|go|rs|php)$/;
 const PAGE = /\.(html?|hbs|handlebars|ejs|njk|j2|jinja2?|liquid|mustache)$/;
@@ -1070,6 +1070,8 @@ const PAGE = /\.(html?|hbs|handlebars|ejs|njk|j2|jinja2?|liquid|mustache)$/;
 const PAGE_SCRIPT = /<script(?![^<>]*(json|speculationrules))[\s/>]/i;
 const INLINE_SCRIPT =
   /<script(?![^<>]*(\ssrc\s*=|json|speculationrules))(\s[^<>]*)?>(?!\s*<\/script|["'`]\s*[),\]}])/i;
+// What makes such a source a page's and not a sanitiser's or a parser's, which name the tag too.
+const PAGE_SHELL = /<!doctype html|<html[\s>]|<\/head>|<body[\s>]|<\/body>/i;
 const COMMENT_LINE = /^\s*(\/\/|\/?\*|#).*$/gm;
 const BUILT_SCRIPT = /\.[cm]?js$/;
 const LITERAL = /(["'`])((?:(?!\1|\\|\$\{).){10,}?)\1/g;
@@ -1102,7 +1104,8 @@ function firstParty(cwd, files) {
     .filter((f) => basename(f) === "package.json")
     .filter((f) => {
       const pkg = readJson(join(cwd, f));
-      return pkg.private !== true && pkg.publishConfig;
+      const peers = UI_PACKAGES.some((p) => pkg.peerDependencies?.[p]);
+      return pkg.private !== true && (pkg.publishConfig || peers);
     })
     .map((f) => f.slice(0, -"package.json".length));
   return files.filter((f) => !NOT_SHIPPED.test(f) && !published.some((d) => f.startsWith(d)));
@@ -1116,8 +1119,11 @@ export function findUi(cwd, files) {
     if (name === "index.html") return f;
     if (PAGE.test(name) && PAGE_SCRIPT.test(text())) return `${f} is a page with a script`;
     if (name === "manifest.json" && /"manifest_version"/.test(text())) return f;
-    if (SERVER_SOURCE.test(name) && INLINE_SCRIPT.test(text().replace(COMMENT_LINE, "")))
-      return `${f} writes a page with a script`;
+    if (SERVER_SOURCE.test(name)) {
+      const code = text().replace(COMMENT_LINE, "");
+      if (INLINE_SCRIPT.test(code) && PAGE_SHELL.test(code))
+        return `${f} writes a page with a script`;
+    }
     if (name !== "package.json") continue;
     const pkg = readJson(join(cwd, f));
     const found = UI_PACKAGES.find((p) => pkg.dependencies?.[p] || pkg.devDependencies?.[p]);
@@ -1242,7 +1248,7 @@ function judgeShippedUi({ cwd, files, shipped, why, build }) {
 }
 
 /** The obfuscation row, or null for a repository with no UI. A skipped one builds nothing. */
-function shippedUiRow({ cwd, shipped, skip, env, toStderr }) {
+function shippedUiRow({ cwd, shipped, skip, built, env, toStderr }) {
   const list = (...args) => names(git(cwd, "ls-files", "-z", ...args));
   const tracked = list("--cached");
   const all = list("--cached", "--others", "--exclude-standard");
@@ -1252,8 +1258,9 @@ function shippedUiRow({ cwd, shipped, skip, env, toStderr }) {
   const why = shipped ? "shipped_ui" : findUi(cwd, all);
   if (!why) return null;
   if (skip) return { ...row, status: "skip", detail: "skipped in quality.json" };
+  // --built judges what an earlier step left, so that a second build cannot replace what is about to be shipped.
   const build = () =>
-    readJson(join(cwd, "package.json")).scripts?.build
+    !built && readJson(join(cwd, "package.json")).scripts?.build
       ? runCmd(["npm", "run", "--silent", "build"], cwd, env, toStderr)
       : null;
   return { ...row, ...judgeShippedUi({ cwd, files: { tracked, all }, shipped, why, build }) };
@@ -2877,6 +2884,7 @@ modes (default: everything except mutation)
 
 options
   --base REF       branch to judge against (default: GITHUB_BASE_REF, else origin/HEAD, main, master)
+  --built          obfuscation: judge what is already built instead of running "npm run build"
   --advisory       report failures but exit 0
   --enforce        nothing passes unchecked (the CI enforce lane): a base that cannot be compared with exits 2, strict_missing
                    is on whatever quality.json says, a tool that does not answer fails, and so does a run of no step
@@ -2892,6 +2900,7 @@ function parseArgs(argv) {
     mutation: false,
     json: false,
     advisory: false,
+    built: false,
     enforce: false,
     base: "",
     summaryFile: "",
@@ -2911,6 +2920,7 @@ function parseArgs(argv) {
     } else if (a === "--mutation") o.mutation = true;
     else if (a === "--json") o.json = true;
     else if (a === "--advisory") o.advisory = true;
+    else if (a === "--built") o.built = true;
     else if (a === "--enforce") o.enforce = true;
     else if (a === "--preflight") o.preflight = true;
     else if (a === "--size-alarm") o.sizeAlarm = true;
@@ -2988,6 +2998,15 @@ function mainRun(o, cwd, env, cleanups) {
   const mode = o.mode || "all";
   probeLimit = mode === "fast" ? HOOK_PROBE_TIMEOUT_MS : PROBE_TIMEOUT_MS;
   const cfgFile = loadConfig(cwd);
+  // Asked for alone, a repository with no UI is left alone entirely: no quality.json or base can fail it.
+  const uiOnly = o.only?.length === 1 && o.only[0] === "obfuscation";
+  if (uiOnly && !cfgFile.raw?.shipped_ui && isRepo(cwd)) {
+    const all = names(git(cwd, "ls-files", "-z", "--cached", "--others", "--exclude-standard"));
+    if (all && !findUi(cwd, all)) {
+      console.log("check: no browser UI here");
+      return 0;
+    }
+  }
   if (cfgFile.errors.length) {
     console.error(`check: .github/quality.json is invalid: ${cfgFile.errors.join("; ")}`);
     return 2;
@@ -3275,6 +3294,7 @@ function mainRun(o, cwd, env, cleanups) {
       cwd,
       shipped: cfgFile.raw.shipped_ui,
       skip,
+      built: o.built,
       env: env2,
       toStderr,
     });
@@ -3284,9 +3304,6 @@ function mainRun(o, cwd, env, cleanups) {
       rows.push(row);
     }
   }
-  // Asked for alone, "no UI here" is the answer, whatever the language.
-  const uiOnly = o.only?.length === 1 && o.only[0] === "obfuscation";
-
   o.hook?.unchecked.push(
     ...rows.filter((r) => r.status === "missing").map((r) => `${r.language} ${r.step}`),
     ...uncovered(cwd, o.hook.scope, langs),

@@ -55,13 +55,14 @@ repository once. One with no browser UI gets no row. A UI is an `index.html`, a 
 template with a `<script>`, an extension `manifest.json`, a `package.json` that
 depends on a UI framework (the list is `UI_PACKAGES` in `check.mjs`), or source
 that writes a page with a script in it. Exempt: a package the repository
-publishes (`publishConfig`, not `private`: a library or design system), vendored
-code (`vendor/`, `third_party/`, `*.min.js`), tests, examples, docs and the root
+publishes (not `private`, with `publishConfig` or a UI framework as a peer: a library or design system), vendored
+code (`vendor/`, `third_party/`, `*.min.js`), tests, test harnesses, examples, docs and the root
 `scripts/`. A UI must name what browsers are sent in `shipped_ui`, or the step is
 MISSING, which `--enforce` fails. The step runs `npm run build`, reads the
 scripts in those directories (inline ones too) and fails when a source script or
 its string literals are still there as written, or when source is committed
-inside them. `skip` builds nothing.
+inside them. `skip` builds nothing, and `--built` judges an earlier build. Source
+counts as writing a page only where the same file holds the page's own markup.
 
 To adopt:
 

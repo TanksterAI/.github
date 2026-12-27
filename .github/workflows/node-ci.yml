@@ -273,13 +273,6 @@ jobs:
         if: inputs.build != ''
         run: ${{ inputs.build }}
 
-      # A no-op for a repository with no browser UI.
-      - name: Shipped UI is obfuscated
-        uses: TanksterAI/.github/.github/actions/quality@v1
-        with:
-          lane: enforce
-          only: obfuscation
-
       # Kept on the light runner too: callers download this artifact in a
       # later job. Over 64 MiB, the light runner stops the job and it is
       # re-run on Cloud Build (see the light input).
@@ -291,3 +284,12 @@ jobs:
           path: ${{ inputs.artifact-path }}
           retention-days: ${{ inputs.artifact-retention-days }}
           if-no-files-found: error
+
+      # A no-op for a repository with no browser UI. Last, and judging the output this job built, so that it can
+      # never replace what was uploaded.
+      - name: Shipped UI is obfuscated
+        uses: TanksterAI/.github/.github/actions/quality@v1
+        with:
+          lane: enforce
+          only: obfuscation
+          built: ${{ inputs.build != '' }}

@@ -38,6 +38,7 @@ const NOT_OWED: Record<Lang, Record<string, string>> = {
     ratchet: "the lint:ratchet script runs inside the lint script",
     deps: "rust only",
     mutation: "opt-in",
+    obfuscation: "judged once per repository, only where it ships a UI",
   },
   python: {
     vet: "go only",
@@ -46,6 +47,7 @@ const NOT_OWED: Record<Lang, Record<string, string>> = {
     knip: "typescript only",
     deps: "rust only",
     mutation: "opt-in",
+    obfuscation: "judged once per repository, only where it ships a UI",
   },
   rust: {
     typecheck: "covered by clippy",
@@ -56,6 +58,7 @@ const NOT_OWED: Record<Lang, Record<string, string>> = {
     arch: "go only",
     knip: "typescript only",
     mutation: "opt-in",
+    obfuscation: "judged once per repository, only where it ships a UI",
   },
 };
 

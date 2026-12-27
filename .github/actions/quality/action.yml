@@ -24,6 +24,10 @@ inputs:
   only:
     description: Run just these steps (check.mjs --only). Empty means the mode's steps.
     default: ""
+  built:
+    description: >-
+      "true" when the job has already built the repository: the shipped-UI step judges that output and builds nothing.
+    default: "false"
   mutation:
     description: Also run the diff-scoped mutation step ("true" or "false").
     default: "false"
@@ -68,6 +72,7 @@ runs:
         INPUT_MODE: ${{ inputs.mode }}
         INPUT_MUTATION: ${{ inputs.mutation }}
         INPUT_ONLY: ${{ inputs.only }}
+        INPUT_BUILT: ${{ inputs.built }}
         INPUT_BASE_REF: ${{ inputs.base-ref }}
         ACTION_PATH: ${{ github.action_path }}
       run: |
@@ -80,6 +85,7 @@ runs:
           all) ;;
           *) safe="$(printf '%s' "${INPUT_MODE}" | tr -cd 'A-Za-z0-9._-' | cut -c1-20)"; echo "::error title=quality::unknown mode '${safe}' (see the script's --help)"; exit 2 ;;
         esac
+        [ "${INPUT_BUILT:-false}" = "true" ] && args+=(--built)
         [ -n "${INPUT_ONLY:-}" ] && args+=(--only "${INPUT_ONLY}")
         [ "${INPUT_MUTATION:-false}" = "true" ] && args+=(--mutation)
         [ -n "${INPUT_BASE_REF:-}" ] && args+=(--base "${INPUT_BASE_REF}")

@@ -1,7 +1,7 @@
 // The shipped-UI step: no UI passes, and a UI whose build still shows the source fails where the check is enforced.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { makeRepo, run } from './helpers.mjs';
 
@@ -74,8 +74,8 @@ test('shipped_ui cannot be removed, and must stay below the repository', async (
 test('a server that writes its page with a script is a UI; a JSON-LD block is not', async () => {
   const { findUi } = await import('../check.mjs');
   const found = (text) => findUi(makeRepo({ 'src/page.ts': text }), ['src/page.ts']);
-  assert.ok(found('const page = `<script>${APP}</script>`;\n'));
-  assert.ok(found('const page = `\n<script>\ngo();\n</script>`;\n'));
+  assert.ok(found('const page = `<body><script>${APP}</script>`;\n'));
+  assert.ok(found('const page = `<html>\n<script>\ngo();\n</script>`;\n'));
   assert.equal(found('const ld = `<script type="application/ld+json">${data}</script>`;\n'), null);
   assert.equal(found('const banned = /<script|<style/;\n'), null);
 });
@@ -84,12 +84,12 @@ test('every way a server writes an inline script counts; a source-only tag, a re
   const { findUi } = await import('../check.mjs');
   const found = (text, file = 'src/page.ts') => findUi(makeRepo({ [file]: text }), [file]);
   for (const text of ['`<script>(()=>{go()})()</script>`', "'<script>' + APP + '</script>'", '`<script type="module">import x from "y";x()</script>`', '`<script nonce="${n}">go()</script>`'])
-    assert.ok(found(`const page = ${text};\n`), text);
+    assert.ok(found(`const page = '<body>' + ${text};\n`), text);
   for (const text of ['`<script src="/a.js"></script>`', '/<script\\b[^>]*>/g', 'has(s, "<script>")', '1;\n// a <script> in a comment'])
     assert.equal(found(`const x = ${text};\n`), null, text);
   assert.ok(found('<p></p><script>go()</script>\n', 'viewer/template.html'));
   assert.ok(found('<script src="/a.js"></script>\n', 'views/page.njk'));
-  assert.ok(found('const spark = `<script>go()</script>`;\n', 'src/scripts/spark.ts'));
+  assert.ok(found('const spark = `<body><script>go()</script>`;\n', 'src/scripts/spark.ts'));
 });
 
 test('a hand-written inline script fails in its shipped directory, beside other source, and when copied by a build', () => {
@@ -127,5 +127,35 @@ test('a skipped step builds nothing', () => {
 
 test('asked for alone under --enforce, a repository with no UI and no language passes', () => {
   const r = run(makeRepo({ 'README.md': 'x' }), ['--only', 'obfuscation', '--enforce'], { bin });
+  assert.equal(r.code, 0, r.all);
+});
+
+test('a sanitiser, a parser, a language test file and a harness page are not a UI', async () => {
+  const { findUi } = await import('../check.mjs');
+  const files = {
+    'src/clean.ts': 'export const clean = (s) => s.replace(/<script>[\\s\\S]*?<\\/script>/g, "").replace("<script>x</script>", "");\n',
+    'app/test_xss.py': 'PAGE = "<html><script>alert(1)</script>"\n',
+    'pkg/clean_test.go': 'const page = "<html><script>alert(1)</script>"\n',
+    'apps-harness/host/index.html': '<script>go()</script>\n',
+  };
+  assert.equal(findUi(makeRepo(files), Object.keys(files)), null);
+});
+
+test('a library that names its framework as a peer is exempt without publishConfig', async () => {
+  const { findUi } = await import('../check.mjs');
+  const lib = makeRepo({ 'package.json': { peerDependencies: { 'react-dom': '1' }, devDependencies: { 'react-dom': '1' } } });
+  assert.equal(findUi(lib, ['package.json']), null);
+});
+
+test('--built judges the earlier output and leaves it as it was', () => {
+  const dir = ui(copy, { 'dist/app.js': hidden });
+  const r = run(dir, ['--only', 'obfuscation', '--enforce', '--built'], { bin });
+  assert.equal(r.code, 0, r.all);
+  assert.equal(readFileSync(join(dir, 'dist/app.js'), 'utf8'), hidden);
+});
+
+test('with no UI, the step alone ignores a bad quality.json and a missing base', () => {
+  const dir = makeRepo({ 'package.json': { private: true }, '.github/quality.json': '{ nope' });
+  const r = run(dir, ['--only', 'obfuscation', '--enforce', '--base', 'absent'], { bin });
   assert.equal(r.code, 0, r.all);
 });
