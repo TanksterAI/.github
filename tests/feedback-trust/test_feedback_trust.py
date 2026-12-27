@@ -463,6 +463,18 @@ class Publishing(Steps):
         self.assert_refused("data.bin", "100644", "x\n")
         self.assertFalse(marker.exists())
 
+    def test_filter_names_that_read_like_no_filter_are_refused(self):
+        names = ("unspecified", "unset")
+        self.start = self.commit({".gitattributes": "".join(f"*.{n} filter={n}\n" for n in names)})
+        self.git("push", "-q", str(self.remote), "fix/x")
+        self.git("pull", "-q", cwd=self.fresh)
+        for name in names:
+            marker = self.temp / f"ran-{name}"
+            self.git("config", "--global", f"filter.{name}.clean", f"touch {marker}; cat")
+            self.assert_refused(f"data.{name}", "100644", "x\n")
+            self.assertFalse(marker.exists())
+            self.git("config", "--global", "--unset", f"filter.{name}.clean")
+
     def test_no_hook_runs(self):
         marker = self.temp / "ran"
         for name in ("post-index-change", "pre-push", "reference-transaction"):
