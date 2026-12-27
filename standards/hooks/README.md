@@ -16,13 +16,30 @@ of these, per rule and per file:
 
 Findings already in the file do not block, and may only shrink. Files CI does not scan are left
 alone: the ignore list, git-ignored files, and a repository whose `origin` is not ours (`REMOTE` in
-`agents.ts`; a repository with no `origin` is judged). A repository here is a folder with a `.git`.
+`agents.ts`; a repository with no `origin` is judged) unless it [opts in](#repositories-that-are-not-ours). A repository here is a folder with a `.git`.
 No git command reads its config, which can name programs for git to run. A write to a code file that the hook cannot
 read or judge is refused, and so is every code write when the pinned ast-grep is not on `PATH`. Only
 absolute `PATH` entries are searched, and no copy inside the judged repository is ever run.
 
 A Codex patch is applied to the file as Codex applies it, except that the text and the `@@` lines
 must match exactly. Codex also accepts differences in spacing and punctuation; those are refused.
+
+## Repositories that are not ours
+
+Another owner's repository is judged only when it asks: put a file named `.write-guard` at its top
+(empty is enough) and commit it. The file is only looked for, never read, and no script or rule of that
+repository is run; the guard and the rules are the installed ones. A file of that name in a folder
+below the top, or in a repository around this one, opts nothing in.
+
+This works through the Claude Code plugin, which carries its own kit:
+
+```
+/plugin marketplace add TanksterAI/.github
+/plugin install write-guard@tankster
+```
+
+The configs for the other agents run a kit only from a repository of ours, so that a stranger's
+repository cannot supply the script.
 
 ## What it cannot catch
 
@@ -41,7 +58,7 @@ must match exactly. Codex also accepts differences in spacing and punctuation; t
 - Anything only ESLint, Biome, Ruff, Clippy or a type checker reports.
 - One finding removed while another of the same rule is added.
 - An agent that changes what the hook reads: `.gitignore`, the remote address, the allow-list, the
-  hook's own config, the kit's files, or the `ast-grep` on `PATH`.
+  hook's own config, the kit's files, `.write-guard`, or the `ast-grep` on `PATH`.
 - A file changed between the hook's reading it and the agent's writing it.
 - A person or policy that turns hooks off.
 
