@@ -45,8 +45,11 @@ jobs:
         id: os
         run: . /etc/os-release && echo "release=$ID-$VERSION_ID" >> "$GITHUB_OUTPUT"
 
-      - name: Cache the compiled cargo tools
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      # Restore and save are split so that a later failing step still leaves
+      # the compiled tools cached.
+      - name: Restore the compiled cargo tools
+        id: tools
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cargo-tools
           key: cargo-tools-${{ steps.os.outputs.release }}-${{ runner.arch }}-${{ hashFiles('standards/rust/versions.toml') }}
@@ -64,6 +67,13 @@ jobs:
             # A version already in the cached root is skipped.
             cargo "+$toolchain" install --locked --root "$HOME/.cargo-tools" "$tool"
           done
+
+      - name: Save the compiled cargo tools
+        if: steps.tools.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cargo-tools
+          key: ${{ steps.tools.outputs.cache-primary-key }}
 
       - name: Install the pinned ast-grep
         run: |
