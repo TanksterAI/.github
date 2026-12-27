@@ -86,8 +86,10 @@ HOOK
   for repo in /home/claude/*/ "$HOME"/*/; do
     [ -d "$repo.git/hooks" ] || continue
     for name in "$dir"/hooks/*; do
-      # Never replace a hook the repository already has.
-      [ -e "$repo.git/hooks/${name##*/}" ] || cp "$name" "$repo.git/hooks/" || return 1
+      # Never replace a hook the repository has; refresh only ones put here before.
+      if [ ! -e "$repo.git/hooks/${name##*/}" ] || grep -qx '# tankster-hook' "$repo.git/hooks/${name##*/}"; then
+        cp "$name" "$repo.git/hooks/" || return 1
+      fi
     done
   done
 }
@@ -158,7 +160,7 @@ for version in $(echo "$wanted" | awk '{print $2}' | sort -uV); do
   [ -d "$src/.git" ] || git clone -q "$repo_url" "$src" || { echo "tankster-packages: cannot read $repo_url; attach it to the session" >&2; exit 1; }
   work=$(mktemp -d)
   if git -C "$src" fetch -q --force "$repo_url" "refs/tags/@tanksterai/css@$version:refs/tags/@tanksterai/css@$version" &&
-    git -C "$src" worktree add -q --detach "$work/src" "refs/tags/@tanksterai/css@$version" &&
+    git -C "$src" -c core.hooksPath=/dev/null worktree add -q --detach "$work/src" "refs/tags/@tanksterai/css@$version" &&
     (cd "$work/src" && npm ci >/dev/null 2>&1 && npm run build >/dev/null 2>&1 &&
       mkdir ../out && npm pack --workspaces --pack-destination ../out --ignore-scripts >/dev/null 2>&1); then
     while read -r name integrity; do
@@ -193,7 +195,7 @@ install_npm_shim() {
 # mistaken for the command. One line each: command, prefix, cache, userconfig,
 # globalconfig. If npm's parser ever moves, nothing is prepared and npm runs.
 # shellcheck disable=SC2016
-mapfile -t parsed < <(node -e '
+mapfile -d '' -t parsed < <(node -e '
   const [npm, ...args] = process.argv.slice(1);
   const lib = (name) => require(`${npm}/node_modules/${name}`);
   const { definitions, shorthands } = lib("@npmcli/config/lib/definitions");
@@ -203,7 +205,7 @@ mapfile -t parsed < <(node -e '
     if (def.short) short[def.short] = [`--${key}`];
   }
   const got = require(`${npm}/node_modules/nopt`)(types, short, args, 0);
-  for (const value of [got.argv.remain[0], got.prefix, got.cache, got.userconfig, got.globalconfig]) console.log(value ?? "");
+  for (const value of [got.argv.remain[0], got.prefix, got.cache, got.userconfig, got.globalconfig]) process.stdout.write(`${value ?? ""}\0`);
 ' -- "${cli%/bin/npm-cli.js}" "$@" 2>/dev/null)
 command=${parsed[0]:-} dir=${parsed[1]:-$PWD} config=()
 [ -n "${parsed[1]:-}" ] && config+=("--prefix=${parsed[1]}")
@@ -211,7 +213,7 @@ command=${parsed[0]:-} dir=${parsed[1]:-$PWD} config=()
 [ -n "${parsed[3]:-}" ] && config+=("--userconfig=${parsed[3]}")
 [ -n "${parsed[4]:-}" ] && config+=("--globalconfig=${parsed[4]}")
 case "$command" in
-  ci | clean-install | install | i | add)
+  ci | clean-install | install-clean | ic | isntall-clean | install | i | in | ins | add | install-ci-test | cit | install-test | it)
     if [ -z "${TANKSTER_PACKAGES_RUNNING:-}" ] && dir=$(cd "$dir" 2>/dev/null && pwd); then
       while [ "$dir" != / ] && [ ! -f "$dir/package-lock.json" ]; do dir=$(dirname "$dir"); done
       if grep -qs '"node_modules/@tanksterai/' "$dir/package-lock.json"; then
