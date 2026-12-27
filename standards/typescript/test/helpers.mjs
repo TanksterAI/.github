@@ -47,6 +47,8 @@ const INSTALLED = [
   'typescript-eslint',
   'eslint-plugin-functional',
   'eslint-plugin-sonarjs',
+  'eslint-plugin-unicorn',
+  'ts-pattern',
   '@eslint-community/eslint-plugin-eslint-comments',
   '@ast-grep/cli',
   'dependency-cruiser',
@@ -145,6 +147,8 @@ const LINT_PACKAGES = [
   'eslint',
   'eslint-plugin-functional',
   'eslint-plugin-sonarjs',
+  'eslint-plugin-unicorn',
+  'ts-pattern',
   'knip',
   'typescript-eslint',
 ];
@@ -264,12 +268,13 @@ export function makeAdoptedAstroProject(extra = {}) {
 
 // biome-ignore lint/complexity/useMaxParams: a package name, its profile and its extra dependencies, in that order
 function packageJson(name, profile, dependencies = {}) {
+  const own = profileFragment(profile);
   const body = {
     name,
     private: true,
     type: 'module',
-    ...profileFragment(profile),
-    ...(Object.keys(dependencies).length > 0 ? { dependencies } : {}),
+    ...own,
+    dependencies: { ...own.dependencies, ...dependencies },
   };
   return `${JSON.stringify(body, null, 2)}\n`;
 }

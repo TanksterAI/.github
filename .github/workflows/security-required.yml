@@ -1,0 +1,25 @@
+# The security scan as a ruleset workflow: one file here instead of a caller in
+# every repository. An organisation ruleset names this file under "Require
+# workflows to pass before merging", which runs it on each pull request in the
+# repositories the ruleset targets. GitHub documents that rule for Enterprise
+# only, so check the organisation's plan offers it before relying on this.
+#
+# Only pull_request and merge_group: ruleset workflows ignore other triggers and
+# any filters. The weekly audit stays with the callers that schedule it.
+name: security-required
+
+on:
+  pull_request:
+  merge_group:
+
+permissions:
+  contents: read
+
+jobs:
+  security:
+    # By full name, not ./: the run belongs to the repository being checked.
+    uses: TanksterAI/.github/.github/workflows/security.yml@v1
+    with:
+      # GitHub-hosted runners are free for public repositories. Private ones
+      # follow security.yml's default (the CI_RUNNER variable).
+      runs-on: ${{ github.event.repository.private == false && 'ubuntu-latest' || '' }}

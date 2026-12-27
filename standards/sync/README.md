@@ -153,7 +153,7 @@ starts from, so there is one copy of every standard.
 | `append-pending` | an `append-if-absent` file has no block yet and nothing conflicting: `--write` appends |
 | `append-outdated` | the block is intact but the standard's version has moved on: `--write` replaces what is between the markers |
 | `orphaned` | a managed file left over from another profile: kept, reported, never deleted, not drift; the lock remembers what was shipped (`left_behind`), so going back to that profile updates an untouched copy |
-| `blocked` | a managed file the lock does not track is already there and differs (the repo's own), the repo has another config for the same tool, `.claude/settings.json` is neither what the lock says the sync wrote nor exactly the approved hooks-only content (other keys, or different hooks) or the check script its hooks run is not going to be the standard's, or an `append-if-absent` file conflicts, would repeat a table, has an edited or damaged block, or is missing without `create`; never overwritten, listed for a human with the reason |
+| `blocked` | a managed file the lock does not track is already there and differs (the repo's own), the repo has another config for the same tool, `.claude/settings.json` is neither what the lock says the sync wrote nor exactly the approved hooks-only content (other keys, or different hooks) or the check script its hooks run (or the rule file the ESLint config loads) is not going to be the standard's, or an `append-if-absent` file conflicts, would repeat a table, has an edited or damaged block, or is missing without `create`; never overwritten, listed for a human with the reason |
 | `orphan` | the lock lists a file the standard no longer manages; dropped from the lock, the file is kept |
 
 `--write` overwrites `missing`, `outdated`, `locally-edited` and `diverged` files, and names each one,
@@ -180,6 +180,11 @@ To accept the standard for a file of the repo's own, delete the file and run the
 - **The hooks are not installed beside another script.** While `standards/check/check.mjs` is `blocked`, or kept different
   by `--keep-local`, `.claude/settings.json` is `blocked` too and is written after the script on every other run. Hooks
   that are already there are reported the same way; the sync never removes them.
+- **The ESLint config is not installed beside other rules.** `eslint.shared.mjs` loads
+  `standards/lint/match-rules.ts`, so it is treated the same way while that file is not going to be the standard's.
+  `match-rules.ts` imports `standards/lint/closed-types.ts` and is held back with it in the same way.
+  The ESLint entry points a repository gets as seeds import that config, so a missing one is not written while the
+  config is `blocked`, or when the config is not there as planned at the time of the write.
 - **What a write was decided on is read again before it.** A managed file or seed that changed or appeared since the
   plan is left as it is, a lock another run wrote is not replaced, and a refused file is listed as blocked (exit 3); a
   seed that has appeared is simply the repository's and is passed over. A file that was absent is created by a hard

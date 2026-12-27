@@ -710,12 +710,18 @@ def evaluate(expr, ctx):
     return value
 
 
+# The lane is closed in the shipped workflows (see "Light lane" in the README):
+# the dispatcher keeps reopening the organisation variable while nothing serves
+# the lane, so the shared workflows do not read it.
+CLOSED = "${{ inputs.runs-on || vars.CI_RUNNER || 'ubuntu-latest' }}"
+
+
 class ShippedWorkflows(unittest.TestCase):
     def load(self, name):
         with open(os.path.join(WORKFLOWS, name), encoding="utf-8") as handle:
             return lint.load_yaml(handle.read())
 
-    def test_light_jobs_use_exactly_the_contract_expression(self):
+    def test_light_jobs_never_wait_for_the_closed_lane(self):
         for name, jobs in LIGHT_WORKFLOWS.items():
             data = self.load(name)
             self.assertEqual(sorted(data["jobs"]), sorted(jobs), name)
@@ -729,7 +735,7 @@ class ShippedWorkflows(unittest.TestCase):
                 self.assertIn("no C/C++ toolchain", inputs["light"]["description"], name)
             self.assertEqual(inputs["runs-on"]["default"], "", name)
             for job in jobs:
-                self.assertEqual(data["jobs"][job]["runs-on"], CONTRACT, "{}: {}".format(name, job))
+                self.assertEqual(data["jobs"][job]["runs-on"], CLOSED, "{}: {}".format(name, job))
 
     def test_light_runners_never_save_a_cache(self):
         """Every cache save in a light job is switched off on the light runner

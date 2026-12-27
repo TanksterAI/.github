@@ -363,8 +363,14 @@ const NEVER = new Set(["PYTHONSTARTUP", "NODE_OPTIONS"]);
 // A URL with user[:password]@ in it carries a credential whatever the variable is called.
 const URL_CREDENTIALS = /:\/\/[^/\s@]*@/;
 
+// Under --enforce, the only uv variables passed on: where to fetch, cache and find Python, and what not to build. Any other could choose the
+// project that is read or switch a check off (UV_PROJECT, UV_WORKING_DIR, UV_NO_SYNC, and whatever a later uv adds).
+const UV_ENFORCED =
+  /^UV_(CACHE_DIR|NO_CACHE|NO_BUILD|NO_BUILD_PACKAGE|OFFLINE|DEFAULT_INDEX|INDEX(_.*)?|EXTRA_INDEX_URL|FIND_LINKS|KEYRING_PROVIDER|SYSTEM_CERTS|NATIVE_TLS|TLS_CA_STORE|HTTP_TIMEOUT|CONCURRENT_.*|LINK_MODE|COMPILE_BYTECODE|PYTHON(_.*)?|MANAGED_PYTHON|NO_MANAGED_PYTHON|PROJECT_ENVIRONMENT)$/;
+let enforced = false; // set once from --enforce, for the probes as well as the steps
+
 /** What a command gets: a short allow-list, never anything that looks like a secret. */
-export function childEnv(source, extra = {}, refused = null) {
+export function childEnv(source, extra = {}, refused = null, dropped = null) {
   const out = {};
   const named = new Set(
     (source.CHECK_PASS_ENV || "")
@@ -378,6 +384,10 @@ export function childEnv(source, extra = {}, refused = null) {
       if (refused && named.has(k)) refused.push(k);
       continue;
     }
+    if (enforced && k.startsWith("UV_") && !UV_ENFORCED.test(k)) {
+      if (dropped && named.has(k)) dropped.push(k);
+      continue;
+    }
     if (ENV_EXACT.has(k) || ENV_PREFIX.some((p) => k.startsWith(p)) || named.has(k)) out[k] = v;
   }
   return { ...out, ...extra };
@@ -385,15 +395,40 @@ export function childEnv(source, extra = {}, refused = null) {
 
 // -------------------------------------------------------------------- languages
 
+const MANIFESTS = {
+  typescript: ["package.json"],
+  python: ["pyproject.toml", "setup.py", "setup.cfg", "requirements.txt"],
+  rust: ["Cargo.toml"],
+  go: ["go.mod"],
+};
 export function detectLanguages(cwd) {
-  const has = (f) => existsSync(join(cwd, f));
-  const langs = [];
-  if (has("package.json")) langs.push("typescript");
-  if (["pyproject.toml", "setup.py", "setup.cfg", "requirements.txt"].some(has))
-    langs.push("python");
-  if (has("Cargo.toml")) langs.push("rust");
-  if (has("go.mod")) langs.push("go");
-  return langs;
+  return Object.keys(MANIFESTS).filter((lang) =>
+    MANIFESTS[lang].some((f) => existsSync(join(cwd, f))),
+  );
+}
+
+const SOURCE = {
+  typescript: /\.(ts|tsx|js|jsx|mjs|cjs|mts|cts)$/,
+  python: /\.(pyi?|ipynb)$/,
+  rust: /\.rs$/,
+  go: /\.go$/,
+};
+// What the sync writes into a repository is not its own source: a dropped language must not be kept alive by it.
+// Named one by one: a repository's own *.config.ts is its source.
+const KIT_FILE =
+  /^(standards\/|scripts\/(ratchet|mutmut-diff|unsafe-allowlist)\.py$|(\.dependency-cruiser|eslint\.shared|depcruise\.shared|eslint\.config|eslint\.typed\.config)\.mjs$|vitest\.config\.ts$)/;
+/** Languages whose manifest the base has and this tree does not, though their source files are still here. */
+function droppedLanguages(cwd, mb, present) {
+  const gone = Object.keys(MANIFESTS).filter(
+    (lang) => !present.includes(lang) && MANIFESTS[lang].some((f) => !baseFile(cwd, mb, f).absent),
+  );
+  if (!gone.length) return [];
+  const listed = names(git(cwd, "ls-files", "-z", "--cached", "--others", "--exclude-standard"));
+  return gone.filter(
+    (lang) =>
+      listed === null ||
+      listed.some((f) => !KIT_FILE.test(f) && SOURCE[lang].test(f) && existsSync(join(cwd, f))),
+  );
 }
 
 const EXT = {
@@ -736,23 +771,30 @@ function tomlPlan(lang, step, ctx) {
   }
   const absent = keys.find((k) => typeof T.commands[k] !== "string");
   if (absent) return { status: "missing", detail: `no "${absent}" command in ${T.file}` };
-  if (step === "arch" && !existsSync(join(cwd, ".go-arch-lint.yml")))
+  if (step === "arch" && !existsSync(join(cwd, ".go-arch-lint.yml"))) {
+    if (ctx.enforce && ctx.mb && !baseFile(cwd, ctx.mb, ".go-arch-lint.yml").absent)
+      return { status: "missing", detail: "the base has .go-arch-lint.yml and this tree does not" };
     return { status: "skip", detail: "no .go-arch-lint.yml: layer boundaries are not configured" };
+  }
   const env = {};
   let runner = [];
   let text = (k) => T.commands[k];
   if (lang === "python") {
     const uv = existsSync(join(cwd, "uv.lock"));
-    runner = uv ? ["uv", "run", "--frozen"] : [];
-    const run = uv ? "uv run --frozen" : "python -m";
-    const bin = uv ? "uv run --frozen" : "";
-    const script = uv ? "uv run --frozen python" : "python";
+    // --frozen runs an outdated lock as it is; an enforced run refuses one.
+    const lock = ctx.enforce ? "--locked" : "--frozen";
+    runner = uv ? ["uv", "run", lock] : [];
+    const run = uv ? `uv run ${lock}` : "python -m";
+    const bin = uv ? `uv run ${lock}` : "";
+    const script = uv ? `uv run ${lock} python` : "python";
     text = (k) =>
       T.commands[k]
         .replaceAll("{run}", run)
         .replaceAll("{bin}", bin)
         .replaceAll("{script}", script);
   }
+  // As the Clippy step in rust-ci.yml: a member that inherits no workspace lints is a Cargo warning, not a Clippy one.
+  if (lang === "rust" && step === "lint" && ctx.enforce) env.CARGO_BUILD_WARNINGS = "deny";
   if (lang === "rust") {
     if (!probe(cwd, ["cargo"])) return missing("cargo");
     const tool = {
@@ -844,8 +886,33 @@ function withTrustedScripts(command, ctx) {
   return { text, own };
 }
 
+// What a step becomes when the lock check refused it: uv's own message and code. It can never pass, because nothing of
+// the step runs: a check that failed once (no network, the probe limit) and succeeds now exits 1.
+const LOCK_REFUSAL = {
+  cmd: [
+    "sh",
+    "-c",
+    'uv lock --check; s=$?; [ "$s" -ne 0 ] || { echo "uv lock --check failed once and then succeeded: the step did not run, so run the check again" >&2; s=1; }; exit "$s"',
+  ],
+};
+
 /** Plans one step for one language: a command to run, or a reason not to. */
 function plan(lang, step, ctx) {
+  const planned = planStep(lang, step, ctx);
+  // Asked of uv itself, once, before any enforced Python step. `uv run --locked` exits 0 over an outdated lock when the
+  // project says `managed = false`, and a lock uv cannot read sends the tool lookup to PATH. The step is then this check.
+  if (
+    ctx.enforce &&
+    lang === "python" &&
+    (planned.cmd || planned.shell || planned.status === "missing") &&
+    existsSync(join(ctx.cwd, "uv.lock")) &&
+    !probe(ctx.cwd, ["uv", "lock"], ["--check"])
+  )
+    return LOCK_REFUSAL;
+  return planned;
+}
+
+function planStep(lang, step, ctx) {
   const { cwd, scope, base } = ctx;
   const files = scope ? scope.filter((f) => EXT[lang].test(f)) : null;
   const scoped = step === "format" || step === "lint";
@@ -899,7 +966,12 @@ function plan(lang, step, ctx) {
   }
 
   if (lang === "python") {
-    const need = (t) => pyTool(cwd, t);
+    // Tools are found and probed without judging the lock: plan() judges it, and the command runs with --locked.
+    const locked = (found) =>
+      found && ctx.enforce && found[0] === "uv"
+        ? ["uv", "run", "--locked", ...found.slice(3)]
+        : found;
+    const need = (t) => locked(pyTool(cwd, t));
     const tgt = scoped && files ? safeNames(files) : ["."];
     if (step === "format" || step === "lint") {
       const ruff = need("ruff");
@@ -920,10 +992,11 @@ function plan(lang, step, ctx) {
       return { cmd: [...mypy, ...(/\[tool\.mypy\][^[]*\nfiles\s*=/.test(toml) ? [] : ["."])] };
     }
     if (step === "test" || step === "coverage") {
-      const py = need("pytest");
-      if (!py) return missing("pytest");
+      const found = pyTool(cwd, "pytest");
+      if (!found) return missing("pytest");
+      const py = locked(found);
       if (step === "test") return { cmd: [...py, "-q"] };
-      const help = probe(cwd, py, ["--help"]);
+      const help = probe(cwd, found, ["--help"]);
       if (!help || !/--cov\b/.test(help.stdout))
         return missing("pytest-cov", "plugin is not installed");
       const f = ctx.cfg.floors.coverage_lines;
@@ -947,7 +1020,7 @@ function plan(lang, step, ctx) {
       const uv = existsSync(join(cwd, "uv.lock")) ? [["uv", "run", "--frozen", "python"]] : [];
       const py = wrapper && [...uv, ["python3"], ["python"]].find((c) => probe(cwd, c));
       if (wrapper && py && base)
-        return { cmd: [...py, wrapper, "--base", base, "--run"], skipOnExit3: true };
+        return { cmd: [...locked(py), wrapper, "--base", base, "--run"], skipOnExit3: true };
       return {
         cmd: [...m, "run"],
         note: "unscoped: no mutmut-diff.py wrapper found, so mutmut mutates everything",
@@ -2578,7 +2651,7 @@ options
   --base REF       branch to judge against (default: GITHUB_BASE_REF, else origin/HEAD, main, master)
   --advisory       report failures but exit 0
   --enforce        nothing passes unchecked (the CI enforce lane): a base that cannot be compared with exits 2, strict_missing
-                   is on unless the base says otherwise, a tool that does not answer fails, and so does a run of no step
+                   is on whatever quality.json says, a tool that does not answer fails, and so does a run of no step
   --json           machine-readable summary on stdout (command output goes to stderr)
   --summary-file F append a markdown summary (use $GITHUB_STEP_SUMMARY in CI)
   --help
@@ -2661,6 +2734,8 @@ export function main(argv, cwd = process.cwd(), env = process.env) {
 }
 
 function mainRun(o, cwd, env, cleanups) {
+  enforced = Boolean(o.enforce);
+  probed.clear();
   if (o.help) {
     console.log(HELP);
     return 0;
@@ -2731,7 +2806,11 @@ function mainRun(o, cwd, env, cleanups) {
   const ratcheted = baseRaw
     ? ratchet(baseRaw, cfgFile.raw, o.enforce)
     : { violations: [], effective: withDefaults(cfgFile.raw, o.enforce) };
-  const cfg = ratcheted.effective;
+  // Where the check is enforced, no quality.json may let a step that could not run pass.
+  const cfg = {
+    ...ratcheted.effective,
+    strict_missing: o.enforce || ratcheted.effective.strict_missing,
+  };
 
   const stepsWanted = o.only ? [...o.only] : [...MODES[mode], ...(o.mutation ? ["mutation"] : [])];
   // test is planned before coverage whatever order --only names them in, since one can stand in for the other.
@@ -2776,10 +2855,15 @@ function mainRun(o, cwd, env, cleanups) {
     extra.QUALITY_CHANGED_FILES_FILE = changedFile;
   }
   const refusedEnv = [];
-  const env2 = childEnv(env, extra, refusedEnv);
+  const droppedEnv = [];
+  const env2 = childEnv(env, extra, refusedEnv, droppedEnv);
   for (const k of new Set(refusedEnv))
     say(
       `note: CHECK_PASS_ENV names ${k.slice(0, 60)}, which looks like a secret: it is not passed to the commands`,
+    );
+  for (const k of new Set(droppedEnv))
+    say(
+      `note: CHECK_PASS_ENV names ${k.slice(0, 60)}, which --enforce does not pass to the commands`,
     );
 
   // A floor only counts where something enforces it. check.mjs enforces coverage_lines for
@@ -2810,6 +2894,15 @@ function mainRun(o, cwd, env, cleanups) {
   const delegated = new Map(); // languages whose test step is run by their coverage step
   let executed = 0; // steps whose command ran to an answer
   const nothingToDo = new Set(); // rows with no changed file of their language
+
+  if (o.enforce && mb)
+    for (const language of droppedLanguages(cwd, mb, langs))
+      rows.push({
+        language,
+        step: "manifest",
+        status: "missing",
+        detail: `the base has ${MANIFESTS[language].join(" or ")} and this tree does not, but its source files remain`,
+      });
 
   for (const lang of langs) {
     let pkg = {};

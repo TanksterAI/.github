@@ -103,7 +103,9 @@ try {
         if (!verifiedWith?.[name]) throw new Error(`no version of ${name} in the verifiedWith list of versions.json`);
         return [name, verifiedWith[name]];
       }));
-      const pkg = { private: true, type: "module", ...fragment(profile), ...(Object.keys(dependencies).length ? { dependencies } : {}) };
+      // The profile's own runtime dependencies stay beside what the repo type is built on.
+      const own = fragment(profile);
+      const pkg = { private: true, type: "module", ...own, dependencies: { ...own.dependencies, ...dependencies } };
       writeFileSync(join(outReal, "package.json"), `${JSON.stringify(pkg, null, 2)}\n`);
     } catch (e) {
       fail(`standards/typescript/package-fragment.mjs could not build the package.json for profile ${JSON.stringify(profile)}: ${e.message}`);
