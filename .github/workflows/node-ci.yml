@@ -116,6 +116,9 @@ jobs:
       contents: read
     steps:
       - uses: actions/checkout@v7.0.1
+        with:
+          # The shipped-UI step compares with the base branch.
+          fetch-depth: 0
 
       - name: Install pnpm
         if: inputs.package-manager == 'pnpm'
@@ -269,6 +272,13 @@ jobs:
       - name: Build
         if: inputs.build != ''
         run: ${{ inputs.build }}
+
+      # A no-op for a repository with no browser UI.
+      - name: Shipped UI is obfuscated
+        uses: TanksterAI/.github/.github/actions/quality@v1
+        with:
+          lane: enforce
+          only: obfuscation
 
       # Kept on the light runner too: callers download this artifact in a
       # later job. Over 64 MiB, the light runner stops the job and it is

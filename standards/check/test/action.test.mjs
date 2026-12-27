@@ -138,3 +138,19 @@ test('action reads the script from github.action_path, and that file exists', ()
   assert.match(yml, /github\.action_path/);
   assert.ok(existsSync(join(ROOT, 'standards/check/check.mjs')));
 });
+
+test('action: `only` runs just that step, and a repository with no UI passes the enforce lane', (t) => {
+  const dir = makeRepo({ 'package.json': TS_PKG });
+  const tools = makeTools(['npm']);
+  const r = runAction('enforce', dir, tools, { INPUT_ONLY: 'obfuscation' });
+  assert.equal(r.second.status, 0, r.second.stdout + r.second.stderr);
+  assert.deepEqual(npmRuns(tools), []);
+});
+
+test('node-ci and the shipped-ui workflow run the step enforced, with the history it compares with', () => {
+  for (const file of ['node-ci.yml', 'shipped-ui.yml']) {
+    const text = readFileSync(join(ROOT, '.github/workflows', file), 'utf8');
+    assert.match(text, /fetch-depth: 0/, file);
+    assert.match(text, /actions\/quality@v1\n\s+with:\n\s+lane: enforce\n\s+only: obfuscation/, file);
+  }
+});

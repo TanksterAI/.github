@@ -1,7 +1,8 @@
 // The shipped-UI step: no UI passes, and a UI whose build still shows the source fails where the check is enforced.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { dirname } from 'node:path';
+import { existsSync } from 'node:fs';
+import { dirname, join } from 'node:path';
 import { makeRepo, run } from './helpers.mjs';
 
 const WORDS = ['open the settings', 'your files were saved', 'could not reach server', 'choose a project', 'delete this entry', 'sign in to continue'];
@@ -77,4 +78,54 @@ test('a server that writes its page with a script is a UI; a JSON-LD block is no
   assert.ok(found('const page = `\n<script>\ngo();\n</script>`;\n'));
   assert.equal(found('const ld = `<script type="application/ld+json">${data}</script>`;\n'), null);
   assert.equal(found('const banned = /<script|<style/;\n'), null);
+});
+
+test('every way a server writes an inline script counts; a source-only tag, a regex and a quoted tag name do not', async () => {
+  const { findUi } = await import('../check.mjs');
+  const found = (text, file = 'src/page.ts') => findUi(makeRepo({ [file]: text }), [file]);
+  for (const text of ['`<script>(()=>{go()})()</script>`', "'<script>' + APP + '</script>'", '`<script type="module">import x from "y";x()</script>`', '`<script nonce="${n}">go()</script>`'])
+    assert.ok(found(`const page = ${text};\n`), text);
+  for (const text of ['`<script src="/a.js"></script>`', '/<script\\b[^>]*>/g', 'has(s, "<script>")', '1;\n// a <script> in a comment'])
+    assert.equal(found(`const x = ${text};\n`), null, text);
+  assert.ok(found('<p></p><script>go()</script>\n', 'viewer/template.html'));
+  assert.ok(found('<script src="/a.js"></script>\n', 'views/page.njk'));
+  assert.ok(found('const spark = `<script>go()</script>`;\n', 'src/scripts/spark.ts'));
+});
+
+test('a hand-written inline script fails in its shipped directory, beside other source, and when copied by a build', () => {
+  const html = `<html><script>\n${source.replace('export default labels;\n', '')}</script></html>\n`;
+  const committed = makeRepo({ 'static/index.html': html, 'server/x.js': source, '.github/quality.json': { version: 1, shipped_ui: ['static'] } });
+  assert.match(judge(committed).row.detail, /static\/index\.html is shipped as it was written/);
+  const copyPage = `node -e 'const f=require("fs");f.mkdirSync("dist",{recursive:true});f.copyFileSync("viewer/template.html","dist/view.html")'`;
+  const built = makeRepo({ 'package.json': { private: true, scripts: { build: copyPage } }, 'viewer/template.html': html, '.github/quality.json': quality, '.gitignore': 'dist/\n' });
+  assert.match(judge(built).row.detail, /shipped readable: viewer\/template\.html/);
+});
+
+test('a copied script with no literals fails', () => {
+  const plain = 'function add(first, second) {\n  return first + second;\n}\n';
+  assert.equal(judge(ui(copy, { 'src/app.js': plain })).row.status, 'fail');
+});
+
+test('published packages and vendored code are exempt', async () => {
+  const { findUi } = await import('../check.mjs');
+  const lib = makeRepo({
+    'package.json': { private: true, workspaces: ['packages/ui'] },
+    'packages/ui/package.json': { publishConfig: { registry: 'https://npm.pkg.github.com' }, devDependencies: { 'react-dom': '1' } },
+    'packages/ui/src/recipe.html': '<script>go()</script>',
+    'vendor/kit/index.html': '<script>go()</script>',
+  });
+  assert.equal(findUi(lib, ['package.json', 'packages/ui/package.json', 'packages/ui/src/recipe.html', 'vendor/kit/index.html']), null);
+  const vendored = `node -e 'const f=require("fs");f.mkdirSync("dist",{recursive:true});f.copyFileSync("vendor/lib.js","dist/lib.js");f.writeFileSync("dist/app.js",${JSON.stringify(hidden)})'`;
+  assert.equal(judge(ui(vendored, { 'vendor/lib.js': source, 'src/app.js': 'export default 1;\n', 'src/b.js': `use(${JSON.stringify(WORDS.map((w) => `${w}, again`))});\n` })).row.status, 'pass');
+});
+
+test('a skipped step builds nothing', () => {
+  const dir = ui(`node -e 'require("fs").writeFileSync("built","")'`, { '.github/quality.json': { version: 1, skip: ['obfuscation'] } });
+  run(dir, ['--only', 'obfuscation'], { bin });
+  assert.equal(existsSync(join(dir, 'built')), false);
+});
+
+test('asked for alone under --enforce, a repository with no UI and no language passes', () => {
+  const r = run(makeRepo({ 'README.md': 'x' }), ['--only', 'obfuscation', '--enforce'], { bin });
+  assert.equal(r.code, 0, r.all);
 });

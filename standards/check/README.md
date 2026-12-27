@@ -51,14 +51,17 @@ signals. If it was killed, find the step's processes and end them by their ids.
 ## Shipped UI is obfuscated
 
 The `obfuscation` step (default mode and the CI enforce lane) judges a
-repository once. One with no browser UI gets no row. A UI is an `index.html`, an
-extension `manifest.json`, a `package.json` that depends on a UI framework
-(the list is `UI_PACKAGES` in `check.mjs`), or source that writes a page with a
-`<script>` in it. Such a repository must name what
-browsers are sent in `shipped_ui`, or the step is MISSING, which `--enforce`
-fails. The step runs `npm run build`, reads the scripts in those directories
-(inline ones too) and fails when a source file's string literals are still there
-as written, or when source is committed inside them.
+repository once. One with no browser UI gets no row. A UI is an `index.html`, a page or
+template with a `<script>`, an extension `manifest.json`, a `package.json` that
+depends on a UI framework (the list is `UI_PACKAGES` in `check.mjs`), or source
+that writes a page with a script in it. Exempt: a package the repository
+publishes (`publishConfig`, not `private`: a library or design system), vendored
+code (`vendor/`, `third_party/`, `*.min.js`), tests, examples, docs and the root
+`scripts/`. A UI must name what browsers are sent in `shipped_ui`, or the step is
+MISSING, which `--enforce` fails. The step runs `npm run build`, reads the
+scripts in those directories (inline ones too) and fails when a source script or
+its string literals are still there as written, or when source is committed
+inside them. `skip` builds nothing.
 
 To adopt:
 

@@ -1059,12 +1059,18 @@ const UI_PACKAGES = [
   "preact",
   "@angular/core",
 ];
+// Never first-party shipped code: dependencies and vendored copies, the repository's own tooling (its root scripts/ and
+// standards/), tests, examples and docs.
 const NOT_SHIPPED =
-  /(^|\/)(node_modules|standards|scripts|tests?|__tests__|e2e|fixtures|examples?|docs|stories)\/|\.(test|spec|stories|pw|config|d)\.[^/]+$/;
+  /^(standards|scripts)\/|(^|\/)(node_modules|vendor|vendored|third[_-]party|tests?|__tests__|e2e|fixtures|examples?|docs|stories)\/|\.(test|spec|stories|pw|config|d|min)\.[^/]+$/;
 const UI_SOURCE = /\.([cm]?[jt]sx?|vue|svelte|astro)$/;
-// A page a server writes with its script inside: `<script>` at the end of a line, or filled from a variable.
-const INLINE_SCRIPT = /<script(?![^>\n]*json)[^>\n]*>(\$\{|\{[A-Za-z_]|[ \t]*\r?$)/m;
-const SERVER_SOURCE = /\.([cm]?[jt]sx?|py)$/;
+const SERVER_SOURCE = /\.([cm]?[jt]sx?|py|rb|go|rs|php)$/;
+const PAGE = /\.(html?|hbs|handlebars|ejs|njk|j2|jinja2?|liquid|mustache)$/;
+// A script tag in a page, and in the source of a server that writes one: there, one with its code in it.
+const PAGE_SCRIPT = /<script(?![^<>]*(json|speculationrules))[\s/>]/i;
+const INLINE_SCRIPT =
+  /<script(?![^<>]*(\ssrc\s*=|json|speculationrules))(\s[^<>]*)?>(?!\s*<\/script|["'`]\s*[),\]}])/i;
+const COMMENT_LINE = /^\s*(\/\/|\/?\*|#).*$/gm;
 const BUILT_SCRIPT = /\.[cm]?js$/;
 const LITERAL = /(["'`])((?:(?!\1|\\|\$\{).){10,}?)\1/g;
 const NOT_LITERAL_LINE = /^\s*(\/\/|\/?\*|import\b|export\b.*\bfrom\b)/;
@@ -1073,6 +1079,7 @@ const NOT_LITERAL_LINE = /^\s*(\/\/|\/?\*|import\b|export\b.*\bfrom\b)/;
 const READABLE_SHARE = 0.8;
 const FILE_SAMPLE = 5;
 const POOLED_SAMPLE = 8;
+const WHOLE_SAMPLE = 40;
 
 const readText = (file) => {
   try {
@@ -1081,27 +1088,51 @@ const readText = (file) => {
     return "";
   }
 };
+const readJson = (file) => {
+  try {
+    return JSON.parse(readText(file)) ?? {};
+  } catch {
+    return {};
+  }
+};
+
+/** The repository's own shipped-code candidates: a package it publishes (a library, a design system) is exempt. */
+function firstParty(cwd, files) {
+  const published = files
+    .filter((f) => basename(f) === "package.json")
+    .filter((f) => {
+      const pkg = readJson(join(cwd, f));
+      return pkg.private !== true && pkg.publishConfig;
+    })
+    .map((f) => f.slice(0, -"package.json".length));
+  return files.filter((f) => !NOT_SHIPPED.test(f) && !published.some((d) => f.startsWith(d)));
+}
 
 /** Why this repository ships a browser UI, or null. */
 export function findUi(cwd, files) {
-  for (const f of files.filter((x) => !NOT_SHIPPED.test(x))) {
+  for (const f of firstParty(cwd, files)) {
     const name = basename(f);
+    const text = () => readText(join(cwd, f));
     if (name === "index.html") return f;
-    if (name === "manifest.json" && /"manifest_version"/.test(readText(join(cwd, f)))) return f;
-    if (SERVER_SOURCE.test(name) && INLINE_SCRIPT.test(readText(join(cwd, f))))
+    if (PAGE.test(name) && PAGE_SCRIPT.test(text())) return `${f} is a page with a script`;
+    if (name === "manifest.json" && /"manifest_version"/.test(text())) return f;
+    if (SERVER_SOURCE.test(name) && INLINE_SCRIPT.test(text().replace(COMMENT_LINE, "")))
       return `${f} writes a page with a script`;
     if (name !== "package.json") continue;
-    let pkg;
-    try {
-      pkg = JSON.parse(readText(join(cwd, f)));
-    } catch {
-      continue;
-    }
-    const found = UI_PACKAGES.find((p) => pkg?.dependencies?.[p] || pkg?.devDependencies?.[p]);
+    const pkg = readJson(join(cwd, f));
+    const found = UI_PACKAGES.find((p) => pkg.dependencies?.[p] || pkg.devDependencies?.[p]);
     if (found) return `${f} depends on ${found}`;
   }
   return null;
 }
+
+const inlineScripts = (html) =>
+  [...html.matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script>/gi)]
+    .filter(
+      ([, attrs, body]) =>
+        body.trim() && !/type\s*=\s*["']?[\w/+.-]*(json|speculationrules)/i.test(attrs),
+    )
+    .map(([, , body]) => body);
 
 /** The scripts a browser would be sent from a built directory, inline ones included. */
 function shippedScripts(dir) {
@@ -1117,9 +1148,7 @@ function shippedScripts(dir) {
     if (BUILT_SCRIPT.test(e.name)) out.scripts.push(text());
     else if (e.name.endsWith(".html")) {
       out.pages++;
-      for (const [, attrs, body] of text().matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script>/gi))
-        if (body.trim() && !/type\s*=\s*["']?[\w/+.-]*(json|speculationrules)/i.test(attrs))
-          out.scripts.push(body);
+      out.scripts.push(...inlineScripts(text()));
     }
   }
   return out;
@@ -1139,6 +1168,12 @@ export function readableSources(sources, shipped) {
   let total = 0;
   for (const { path, text } of sources) {
     const literals = literalsOf(text);
+    const whole = text.trim();
+    // Copied as it is, however few literals it has.
+    if (whole.length >= WHOLE_SAMPLE && shipped.some((s) => s.includes(whole))) {
+      readable.push(path);
+      continue;
+    }
     const seen = literals.filter((l) => shipped.some((s) => s.includes(l))).length;
     total += literals.length;
     if (literals.length >= FILE_SAMPLE) {
@@ -1151,7 +1186,7 @@ export function readableSources(sources, shipped) {
   }
   if (small.seen >= POOLED_SAMPLE && small.seen >= small.total * READABLE_SHARE)
     readable.push(...small.files);
-  return { readable, total };
+  return { readable: [...new Set(readable)], total };
 }
 
 /** The verdict on a UI repository: it builds it, then reads what the build left in quality.json's shipped_ui. */
@@ -1166,7 +1201,12 @@ function judgeShippedUi({ cwd, files, shipped, why, build }) {
     return { status: "fail", detail: `npm run build: ${built.detail}` };
   const dirs = shipped.map((d) => d.replace(/\/+$/, ""));
   const below = (f) => dirs.some((d) => f.startsWith(`${d}/`));
-  const committed = files.tracked.find((f) => below(f) && UI_SOURCE.test(f));
+  const own = firstParty(cwd, files.all);
+  const inline = (path) => (PAGE.test(path) ? inlineScripts(readText(join(cwd, path))) : []);
+  const tracked = new Set(files.tracked);
+  const committed = own.find(
+    (f) => below(f) && tracked.has(f) && (UI_SOURCE.test(f) || inline(f).length),
+  );
   if (committed)
     return {
       status: "fail",
@@ -1180,9 +1220,13 @@ function judgeShippedUi({ cwd, files, shipped, why, build }) {
     scripts.push(...found.scripts);
   }
   if (!scripts.length) return { status: "pass", detail: "no script is shipped" };
-  const sources = files.all
-    .filter((f) => UI_SOURCE.test(f) && !NOT_SHIPPED.test(f) && !below(f))
-    .map((path) => ({ path, text: readText(join(cwd, path)) }));
+  const sources = own
+    .filter((f) => !below(f))
+    .flatMap((path) =>
+      UI_SOURCE.test(path)
+        ? [{ path, text: readText(join(cwd, path)) }]
+        : inline(path).map((text) => ({ path, text })),
+    );
   const { readable, total } = readableSources(sources, scripts);
   if (readable.length)
     return {
@@ -1197,8 +1241,8 @@ function judgeShippedUi({ cwd, files, shipped, why, build }) {
   return { status: "pass", detail: `${scripts.length} shipped script(s) do not show the source` };
 }
 
-/** The obfuscation row, or null for a repository with no UI. */
-function shippedUiRow({ cwd, shipped, env, toStderr }) {
+/** The obfuscation row, or null for a repository with no UI. A skipped one builds nothing. */
+function shippedUiRow({ cwd, shipped, skip, env, toStderr }) {
   const list = (...args) => names(git(cwd, "ls-files", "-z", ...args));
   const tracked = list("--cached");
   const all = list("--cached", "--others", "--exclude-standard");
@@ -1207,17 +1251,11 @@ function shippedUiRow({ cwd, shipped, env, toStderr }) {
     return { ...row, status: "missing", detail: "git could not list the files" };
   const why = shipped ? "shipped_ui" : findUi(cwd, all);
   if (!why) return null;
-  const build = () => {
-    let pkg = {};
-    try {
-      pkg = JSON.parse(readText(join(cwd, "package.json")));
-    } catch {
-      /* no package.json: nothing to build */
-    }
-    return pkg.scripts?.build
+  if (skip) return { ...row, status: "skip", detail: "skipped in quality.json" };
+  const build = () =>
+    readJson(join(cwd, "package.json")).scripts?.build
       ? runCmd(["npm", "run", "--silent", "build"], cwd, env, toStderr)
       : null;
-  };
   return { ...row, ...judgeShippedUi({ cwd, files: { tracked, all }, shipped, why, build }) };
 }
 
@@ -3232,15 +3270,22 @@ function mainRun(o, cwd, env, cleanups) {
   }
 
   if (stepsWanted.includes("obfuscation") && repo) {
-    const row = shippedUiRow({ cwd, shipped: cfgFile.raw.shipped_ui, env: env2, toStderr });
-    if (row && cfg.skip.includes(row.step))
-      rows.push({ ...row, status: "skip", detail: "skipped in quality.json" });
-    else if (row) {
+    const skip = cfg.skip.includes("obfuscation");
+    const row = shippedUiRow({
+      cwd,
+      shipped: cfgFile.raw.shipped_ui,
+      skip,
+      env: env2,
+      toStderr,
+    });
+    if (row) {
       soften(row, row.step);
-      if (row.status !== "missing") executed++;
+      if (row.status !== "missing" && !skip) executed++;
       rows.push(row);
     }
   }
+  // Asked for alone, "no UI here" is the answer, whatever the language.
+  const uiOnly = o.only?.length === 1 && o.only[0] === "obfuscation";
 
   o.hook?.unchecked.push(
     ...rows.filter((r) => r.status === "missing").map((r) => `${r.language} ${r.step}`),
@@ -3275,7 +3320,7 @@ function mainRun(o, cwd, env, cleanups) {
     say(
       "check: no supported language found (looked in this directory for package.json, pyproject.toml/setup.py/setup.cfg/requirements.txt, Cargo.toml, go.mod)",
     );
-    if (cfg.strict_missing) problems.push("strict_missing: no language found");
+    if (cfg.strict_missing && !uiOnly) problems.push("strict_missing: no language found");
   }
   // A change with no file for any step asked for (documents only, under lint_scope "diff") has nothing to run. The
   // change itself must be there: an empty one can be a base that is wrong.
@@ -3285,7 +3330,7 @@ function mainRun(o, cwd, env, cleanups) {
     rows.length > 0 &&
     rows.every((r) => nothingToDo.has(r)) &&
     Boolean(git(cwd, "diff", "--name-only", mb, "--").stdout.trim());
-  if (o.enforce && !executed && !outOfScope)
+  if (o.enforce && !executed && !outOfScope && !uiOnly)
     problems.push(
       `--enforce: no step ran, so nothing was checked${mode === "fast" && !o.only ? " (--fast looks at staged files, and a CI checkout has none: use the full or the default mode)" : ""}`,
     );

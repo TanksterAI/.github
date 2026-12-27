@@ -1,0 +1,49 @@
+# The shipped-UI obfuscation check on its own, for a repository that does not call node-ci.
+# It blocks a merge only where the caller lists its job in the ci-gate job's needs.
+#
+#   shipped-ui:
+#     uses: TanksterAI/.github/.github/workflows/shipped-ui.yml@v1
+name: shipped-ui
+
+on:
+  workflow_call:
+    inputs:
+      runs-on:
+        description: Runner label. Empty uses the CI_RUNNER variable, then ubuntu-latest.
+        type: string
+        default: ""
+    secrets:
+      npm-token:
+        description: Read token for private packages, given to npm ci as NODE_AUTH_TOKEN.
+        required: false
+
+permissions:
+  contents: read
+
+jobs:
+  shipped-ui:
+    name: Shipped UI is obfuscated
+    runs-on: ${{ inputs.runs-on || vars.CI_RUNNER || 'ubuntu-latest' }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: actions/setup-node@v7.0.0
+        with:
+          node-version: ${{ hashFiles('.nvmrc') == '' && 'lts/*' || '' }}
+          node-version-file: ${{ hashFiles('.nvmrc') != '' && '.nvmrc' || '' }}
+          package-manager-cache: false
+
+      - name: Install dependencies
+        if: hashFiles('package-lock.json') != ''
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.npm-token }}
+        run: npm ci
+
+      - uses: TanksterAI/.github/.github/actions/quality@v1
+        with:
+          lane: enforce
+          only: obfuscation
