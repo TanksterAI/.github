@@ -134,7 +134,27 @@ caller pinned to an older SHA of this workflow has to move its pin first.
       artifact-path: dist
 ```
 
-Keep Lighthouse out of the `ci-gate` job's `needs` while it is advisory. Keep
+**Results that do not depend on the machine.** The job runs in one pinned
+Playwright container and measures each page `number-of-runs` times (5). In the
+lighthouserc file, set `assert.aggregationMethod` to `median`, make errors only
+of what a slower machine cannot change, and leave timings as warnings:
+
+| Error (blocks the merge) | Warning |
+|---|---|
+| `resource-summary:script:size` (bytes), `resource-summary:total:count` (requests), `cumulative-layout-shift`, `categories:accessibility` | `categories:performance`, `largest-contentful-paint`, `total-blocking-time` |
+
+Set each budget from a measured build, never above an existing one. Then pass
+`strict: true` and add the job to `ci-gate`'s `needs`. A page's timings can
+only be judged against something measured on the same machine: `compare-base:
+true` builds the base branch in the same job (with `install` and `build`, so
+give the command that made the artifact), measures it the same way, and warns
+in the job summary where the pull request is more than 10% slower to paint, or
+blocks the main thread more than 20% (and 50 ms) longer. It costs a second
+build and a second round of runs, so raise `timeout-minutes`. Browser tests of
+your own should run in the same image, with the tag matching your
+`@playwright/test` version.
+
+Keep Lighthouse out of the `ci-gate` job's `needs` while it is all advisory. Keep
 reports off public links too: `upload.target` should be `filesystem` with
 `upload.outputDir` set to `.lighthouseci` (the reports then go in the
 `lighthouse-results` artifact, and the PR comment finds
@@ -201,7 +221,7 @@ default `true` except where the table says otherwise:
 | `claude-address-feedback.yml`, `conflict-sweep.yml` | off by default (`light: true` opts in) | no Docker, but every model request resends the conversation, so a long session can pass the egress limit, and the re-run on Cloud Build would repeat the session: its model usage, and any pushes or comments the first attempt made. Turn it on only once their egress has been measured |
 | `security.yml` | yes | osv-scanner and gitleaks are release binaries checked against a pinned SHA-256, and Go (for osv-scanner's call analysis) comes from setup-go with no cache; the scan uploads nothing. The python audit installs your package, so see toolchains |
 | `runtime-gate.yml` | no | runs Postgres, and in `mode: docker` the app, with `docker` |
-| `lighthouse-ci.yml` | not yet | no Docker, but Chrome, its system libraries and Lighthouse's CPU-sensitive scores have not been tried on a 1-vCPU Cloud Run runner |
+| `lighthouse-ci.yml` | no | runs in a container, which needs Docker |
 | `claude-review.yml` | no | retired |
 
 **Opting out.** A caller whose own commands need Docker, or upload a lot (see

@@ -12,6 +12,13 @@
 # useful — see lighthouserc.example.json in this repository for a starting
 # point pitched at the advisory-first house style (warn, not error).
 #
+# Results must not depend on the machine. So: the job runs in one pinned
+# container (same Chromium, same fonts), each page is measured
+# `number-of-runs` times, and a lighthouserc file should make only
+# machine-independent measures errors (script bytes, request count, CLS,
+# accessibility), keeping timings as warnings. With compare-base, timings are
+# also judged against the base branch's build, measured in this same job.
+#
 # Two ways to get the site under test:
 #   - build here (the default): install, run `build`, then lhci serves the
 #     output or runs the lighthouserc file's startServerCommand;
@@ -77,6 +84,20 @@ on:
           budget regression can't hide behind a tool-version difference.
         type: string
         default: 0.14.x
+      number-of-runs:
+        description: >-
+          Runs per page, overriding the lighthouserc file's numberOfRuns. Set
+          assert.aggregationMethod to "median" there to judge the median.
+        type: number
+        default: 5
+      compare-base:
+        description: >-
+          On a pull request, also build the base branch (with `install` and
+          `build`), measure it in this job, and warn where a page's timings
+          are worse than the base's on the same machine. Never fails the job.
+          Roughly doubles the job's run time: raise timeout-minutes to match.
+        type: boolean
+        default: false
       strict:
         description: >-
           Fail the job when lhci autorun exits non-zero. Advisory (false) by
@@ -117,6 +138,15 @@ jobs:
     name: Lighthouse CI
     runs-on: ${{ inputs.runs-on || vars.CI_RUNNER || 'ubuntu-latest' }}
     timeout-minutes: ${{ inputs.timeout-minutes }}
+    # The same Chromium and fonts on every runner. It needs Docker, so not the
+    # light lane. Renovate moves the tag and digest.
+    container:
+      image: mcr.microsoft.com/playwright:v1.66.0-noble@sha256:34fd38488e4367bb217f88795119f8f07eb2822ee8684d7f24d3430945319bbe
+      options: --ipc=host
+    defaults:
+      run:
+        # A container job's default shell is sh.
+        shell: bash
     permissions:
       contents: read
       # Only needed for the sticky comment step. The caller's own permissions
@@ -134,10 +164,53 @@ jobs:
           persist-credentials: false
 
       - name: Install pnpm
-        if: inputs.package-manager == 'pnpm' && inputs.artifact-name == ''
+        if: inputs.package-manager == 'pnpm' && (inputs.artifact-name == '' || inputs.compare-base)
         uses: pnpm/action-setup@0977fd99725f1db4007ccb2928dbb4e90d06cc86 # v6.0.10
         with:
           version: ${{ inputs.pnpm-version }}
+
+      # The base branch's build, for compare-base. Built first, then moved out of
+      # the checkout so the head's own build never sees it. Advisory: a base
+      # that cannot be built skips the comparison.
+      - name: Check out the base branch
+        if: inputs.compare-base && github.event_name == 'pull_request'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          path: .lhci-base
+          persist-credentials: false
+
+      - name: Set up Node for the base build
+        if: inputs.compare-base && github.event_name == 'pull_request'
+        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version-file: ${{ inputs.node-version-file != '' && format('.lhci-base/{0}', inputs.node-version-file) || '' }}
+          node-version: ${{ inputs.node-version }}
+          package-manager-cache: false
+
+      - name: Build the base branch
+        id: base
+        if: inputs.compare-base && github.event_name == 'pull_request'
+        continue-on-error: true
+        working-directory: .lhci-base
+        run: |
+          set -euo pipefail
+          if [ -n "${INSTALL}" ]; then
+            ${INSTALL}
+          elif [ "${PM}" = "pnpm" ]; then
+            pnpm install --frozen-lockfile
+          else
+            npm ci
+          fi
+          if [ -n "${BUILD}" ]; then eval "${BUILD}"; fi
+        env:
+          INSTALL: ${{ inputs.install }}
+          PM: ${{ inputs.package-manager }}
+          BUILD: ${{ inputs.build }}
+
+      - name: Move the base build out of the checkout
+        if: inputs.compare-base && github.event_name == 'pull_request'
+        run: mv .lhci-base "${RUNNER_TEMP}/lhci-base"
 
       # Same version/lockfile resolution as node-ci.yml, duplicated rather
       # than shared: a workflow_call job can't compose another workflow_call
@@ -256,115 +329,81 @@ jobs:
           # audited nothing — a silent no-op dressed up as a green check.
           exit 1
 
-      # lhci drives an installed Chrome. GitHub-hosted runners have one; the
-      # Cloud Build fallback runner's image deliberately does not (every
-      # fallback job pulls that image, and Chrome was over a fifth of it), so
-      # install one only where none is found. CHROME_PATH and the names are
-      # what chrome-launcher, which lhci uses, looks for.
-      - name: Check for Chrome
-        id: chrome
+      # The image's own Chromium, so every runner measures the same browser. The
+      # container runs as root without user namespaces, so Chrome's sandbox
+      # cannot start: --no-sandbox is added by a wrapper that CHROME_PATH points
+      # at, not through lhci's settings (LHCI_COLLECT__SETTINGS__CHROME_FLAGS
+      # replaced the repo's whole collect.settings object, and a
+      # puppeteerScript's own launch never read it).
+      - name: Use the image's Chromium
         if: steps.config.outputs.found == 'true'
         run: |
           set -euo pipefail
-          if [ -n "${CHROME_PATH:-}" ] && [ -x "${CHROME_PATH}" ]; then
-            echo "Found CHROME_PATH=${CHROME_PATH}"
-            echo "missing=false" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-          for b in google-chrome google-chrome-stable chromium chromium-browser; do
-            if command -v "$b" >/dev/null 2>&1; then
-              echo "Found $b"
-              echo "missing=false" >> "$GITHUB_OUTPUT"
-              exit 0
-            fi
-          done
-          echo "missing=true" >> "$GITHUB_OUTPUT"
+          real="$(find /ms-playwright -path '*/chromium-*/chrome-linux*/chrome' -type f | head -n 1)"
+          [ -n "${real}" ] || { echo "::error::No Chromium in the container image."; exit 1; }
+          wrapper="${RUNNER_TEMP}/chrome-no-sandbox"
+          printf '#!/bin/sh\nexec "%s" --no-sandbox --disable-dev-shm-usage "$@"\n' "${real}" > "${wrapper}"
+          chmod 0755 "${wrapper}"
+          echo "CHROME_PATH=${wrapper}" >> "$GITHUB_ENV"
 
-      # Chrome's shared libraries, installed here rather than by setup-chrome's
-      # install-dependencies. That option runs `sudo apt-get install` with an
-      # environment holding only DEBIAN_FRONTEND, so sudo can find apt-get
-      # only through a sudoers secure_path. The fallback runner's image writes
-      # /etc/sudoers as upstream actions/runner does, without one, and the
-      # install died with "sudo: apt-get: command not found" (tankster-ai-public
-      # job 116575355382). The list is every package providing a library the
-      # Chrome binary links against on Ubuntu 24.04, plus fonts-liberation,
-      # the fonts GitHub-hosted runners render with. Other systems fall back
-      # to setup-chrome's own install.
-      - name: Install Chrome's libraries
-        id: chrome-libs
-        if: steps.chrome.outputs.missing == 'true'
-        continue-on-error: ${{ !inputs.strict }}
-        run: |
-          set -euo pipefail
-          # shellcheck source=/dev/null
-          . /etc/os-release
-          major="${VERSION_ID:-0}"
-          major="${major%%.*}"
-          if [ "${ID:-}" != "ubuntu" ] || [ "${major}" -lt 24 ]; then
-            echo "Not Ubuntu 24.04 or later (${PRETTY_NAME:-unknown}); setup-chrome installs the libraries."
-            exit 0
-          fi
-          sudo apt-get update
-          sudo DEBIAN_FRONTEND=noninteractive apt-get install --yes --no-install-recommends \
-            fonts-liberation libasound2t64 libatk-bridge2.0-0t64 libatk1.0-0t64 \
-            libatspi2.0-0t64 libcairo2 libcups2t64 libdbus-1-3 libexpat1 libgbm1 \
-            libglib2.0-0t64 libnspr4 libnss3 libpango-1.0-0 libudev1 libx11-6 \
-            libxcb1 libxcomposite1 libxdamage1 libxext6 libxfixes3 libxkbcommon0 \
-            libxrandr2
-          echo "installed=true" >> "$GITHUB_OUTPUT"
-
-      # Advisory unless strict, like the audit: a failed download must not
-      # turn an advisory job red.
-      - name: Install Chrome
-        id: setup-chrome
-        if: steps.chrome.outputs.missing == 'true'
-        continue-on-error: ${{ !inputs.strict }}
-        uses: browser-actions/setup-chrome@48ad923757ca74d66703209fe939badbdf80f2f4 # v2.2.0
-        with:
-          install-dependencies: ${{ steps.chrome-libs.outputs.installed != 'true' }}
+      # The base first, then the head straight after it: the same machine.
+      - name: Measure the base branch
+        id: base-runs
+        if: steps.config.outputs.found == 'true' && steps.base.outcome == 'success'
+        continue-on-error: true
+        env:
+          LHCI_VERSION: ${{ inputs.lhci-version }}
+          RUNS: ${{ inputs.number-of-runs }}
+        run: cd "${RUNNER_TEMP}/lhci-base" && npx --yes "@lhci/cli@${LHCI_VERSION}" collect --numberOfRuns="${RUNS}"
 
       - name: Lighthouse CI
         if: steps.config.outputs.found == 'true'
         id: lhci
         continue-on-error: ${{ !inputs.strict }}
         env:
-          # Empty when Chrome was already there; lhci then finds it itself.
-          SETUP_CHROME_PATH: ${{ steps.setup-chrome.outputs.chrome-path }}
-          SELF_HOSTED: ${{ runner.environment == 'self-hosted' }}
           LHCI_VERSION: ${{ inputs.lhci-version }}
-        # On a self-hosted runner (the Cloud Build fallback), Chrome runs in a
-        # container that cannot create the user namespaces its sandbox needs:
-        # every run died with "No usable sandbox!" (tankster-ai-public job
-        # 116013940439). --no-sandbox is the usual fix for Chrome in a
-        # container, and --disable-dev-shm-usage avoids Docker's 64 MB
-        # /dev/shm. They are added by a wrapper that CHROME_PATH points at,
-        # not through lhci's settings: LHCI_COLLECT__SETTINGS__CHROME_FLAGS
-        # replaced the repo's whole collect.settings object (skipAudits,
-        # throttling, form factor), and a puppeteerScript's own launch never
-        # read it.
+          RUNS: ${{ inputs.number-of-runs }}
+        run: npx --yes "@lhci/cli@${LHCI_VERSION}" autorun --collect.numberOfRuns="${RUNS}"
+
+      # lhci's own assertions, at warn level, with each page's limits taken from
+      # the base build's median on this machine. A page new in this pull request
+      # has no base and is not compared.
+      - name: Compare timings with the base branch
+        if: always() && steps.base-runs.outcome == 'success'
+        continue-on-error: true
+        env:
+          LHCI_VERSION: ${{ inputs.lhci-version }}
         run: |
           set -euo pipefail
-          # Exported only when set, so an empty value never masks a CHROME_PATH
-          # the runner already provides.
-          if [ -n "${SETUP_CHROME_PATH}" ]; then
-            export CHROME_PATH="${SETUP_CHROME_PATH}"
-          fi
-          if [ "${SELF_HOSTED}" = "true" ]; then
-            real="${CHROME_PATH:-}"
-            if [ -z "${real}" ]; then
-              for b in google-chrome google-chrome-stable chromium chromium-browser; do
-                real="$(command -v "$b")" && break
-              done
-            fi
-            if [ -n "${real}" ]; then
-              wrapper="${RUNNER_TEMP}/chrome-no-sandbox"
-              printf '#!/bin/sh\nexec "%s" --no-sandbox --disable-dev-shm-usage "$@"\n' "${real}" > "${wrapper}"
-              chmod 0755 "${wrapper}"
-              export CHROME_PATH="${wrapper}"
-              echo "Chrome for lhci: ${real}, through ${wrapper}"
-            fi
-          fi
-          npx --yes "@lhci/cli@${LHCI_VERSION}" autorun
+          # shellcheck disable=SC2016 # JavaScript template literal, not shell
+          node -e '
+            const fs = require("fs");
+            const [dir, out] = process.argv.slice(1);
+            const limits = {
+              "first-contentful-paint": (v) => v * 1.1,
+              "largest-contentful-paint": (v) => v * 1.1,
+              "total-blocking-time": (v) => Math.max(v * 1.2, v + 50),
+            };
+            const pages = {};
+            for (const f of fs.readdirSync(dir).filter((f) => /^lhr-.*\.json$/.test(f))) {
+              const lhr = JSON.parse(fs.readFileSync(`${dir}/${f}`, "utf8"));
+              (pages[new URL(lhr.requestedUrl).pathname] ??= []).push(lhr.audits);
+            }
+            const median = (a) => a.sort((x, y) => x - y)[Math.floor(a.length / 2)];
+            const assertMatrix = Object.entries(pages).map(([path, runs]) => ({
+              matchingUrlPattern: `^https?://[^/]+${path.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}$`,
+              aggregationMethod: "median",
+              assertions: Object.fromEntries(Object.entries(limits).map(([id, limit]) =>
+                [id, ["warn", { maxNumericValue: limit(median(runs.map((a) => a[id].numericValue))) }]])),
+            }));
+            fs.writeFileSync(out, JSON.stringify({ ci: { assert: { assertMatrix } } }));
+          ' "${RUNNER_TEMP}/lhci-base/.lighthouseci" "${RUNNER_TEMP}/compare.json"
+          {
+            echo "### Timings against the base branch, same machine"
+            echo '```'
+            npx --yes "@lhci/cli@${LHCI_VERSION}" assert --config="${RUNNER_TEMP}/compare.json" 2>&1
+            echo '```'
+          } | tee -a "$GITHUB_STEP_SUMMARY"
 
       - name: Upload Lighthouse results
         if: always() && steps.config.outputs.found == 'true'
