@@ -1,11 +1,11 @@
 // The adoption script's own decisions: what it merges, what it leaves alone, and the debt guard it installs.
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { test } from "node:test";
-import { DEBT_GUARD, addQualityJob, mergePackage } from "../adopt.ts";
+import { delimiter, dirname, join } from "node:path";
+import { test, type TestContext } from "node:test";
+import { DEBT_GUARD, addQualityJob, adopt, mergePackage } from "../adopt.ts";
 
 const fragment = {
   scripts: { lint: "biome lint .", test: "vitest run", "test:coverage": "vitest run --coverage", types: "wrangler types", typecheck: "tsc" },
@@ -43,24 +43,126 @@ test("the vulnerable versions are overridden without replacing the repository's 
 });
 
 const workflow = `jobs:
+  # What the tests run on.
+
   ci:
     runs-on: x
   # The required check.
   ci-gate:
+    if: always()
     needs: [ci]
     runs-on: x
+    steps:
+      - if: contains(needs.*.result, 'failure')
+        run: exit 1
 `;
 
-test("the quality job goes into ci-gate's needs, and a second run only moves the pin", () => {
+test("the quality job goes above ci-gate's comment, once, and into its needs", () => {
   const once = addQualityJob(workflow, "a".repeat(40));
+  assert.equal(once.match(/^ {2}ci:$/gm)?.length, 1);
+  assert.equal(once.match(/What the tests run on/g)?.length, 1);
   assert.match(once, /^ {4}needs: \[ci, quality\]$/m);
   assert.match(once, /\n  # The required check\.\n  ci-gate:/);
+  assert.ok(once.startsWith(workflow.slice(0, workflow.indexOf("  # The required"))));
   assert.equal(addQualityJob(once, "b".repeat(40)), once.replace("a".repeat(40), "b".repeat(40)));
+  // An earlier version of the debt step is brought up to date.
+  assert.equal(addQualityJob(once.replace('git("rev-parse"', "old("), "a".repeat(40)), once);
+  // A dropped need is put back.
+  assert.equal(addQualityJob(once.replace("[ci, quality]", "[ci]"), "a".repeat(40)), once);
+});
+
+test("ci-gate's needs are never taken from a later job", () => {
+  const blockList = workflow.replace("    needs: [ci]\n", "    needs:\n      - ci\n") + "  after:\n    needs: [ci]\n    runs-on: x\n";
+  assert.throws(() => addQualityJob(blockList, "a"), /needs/);
 });
 
 test("a workflow it cannot edit safely is refused", () => {
   assert.throws(() => addQualityJob("jobs:\n  ci:\n", "a"), /no ci-gate job/);
-  assert.throws(() => addQualityJob("jobs:\n  ci-gate:\n    needs:\n      - ci\n", "a"), /needs/);
+  assert.throws(() => addQualityJob(workflow.replace("    if: always()\n", ""), "a"), /does not fail/);
+  const ours = addQualityJob(workflow, "a".repeat(40));
+  for (const changed of [
+    ours.replace("lane: enforce", "lane: advisory"),
+    ours.replace("    name: quality\n", "    name: quality\n    continue-on-error: true\n"),
+    workflow.replace("    runs-on: x\n  # The", "    runs-on: x\n    steps:\n      - uses: TanksterAI/.github/.github/actions/quality@v1\n  # The"),
+  ]) {
+    assert.throws(() => addQualityJob(changed, "b".repeat(40)), /did not write/);
+  }
+});
+
+/** A repository to adopt, with stand-ins for npm and the two tools adopt() calls directly. */
+function repository(t: TestContext, files: Record<string, unknown> = {}) {
+  const root = mkdtempSync(join(tmpdir(), "adoptee-"));
+  const dir = join(root, "repo");
+  const bin = join(root, "bin");
+  const path = process.env["PATH"];
+  t.after(() => {
+    process.env["PATH"] = path;
+    rmSync(root, { recursive: true, force: true });
+  });
+  const write = (name: string, value: unknown) => {
+    mkdirSync(dirname(join(dir, name)), { recursive: true });
+    writeFileSync(join(dir, name), typeof value === "string" ? value : JSON.stringify(value));
+  };
+  const program = (file: string, body: string) => {
+    mkdirSync(dirname(file), { recursive: true });
+    writeFileSync(file, `#!/bin/sh\n${body}\n`);
+    chmodSync(file, 0o755);
+  };
+  program(join(bin, "npm"), "exit 0");
+  const report = JSON.stringify({ diagnostics: [{ severity: "error", category: "lint/style/noVar" }, { severity: "error", category: "lint/style/useConst" }] });
+  program(join(dir, "node_modules/.bin/biome"), `echo '${report}'`);
+  program(join(dir, "node_modules/.bin/knip"), "exit 0");
+  const all = {
+    ".gitignore": "node_modules\n",
+    "package.json": { name: "x", private: true, scripts: { test: "node --test" } },
+    ".github/workflows/ci.yml": workflow,
+    "src/a.ts": "export const a = 1;\n",
+    ...files,
+  };
+  for (const [name, value] of Object.entries(all)) write(name, value);
+  const git = (...args: string[]) => execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", ...args], { cwd: dir, encoding: "utf8" });
+  git("init", "-q");
+  git("add", "-A");
+  git("commit", "-qm", "base");
+  process.env["PATH"] = `${bin}${delimiter}${path}`;
+  return {
+    run: () => adopt({ target: dir, verbatim: ["src/a.ts"], commit: false, install: false, check: false, ref: "a".repeat(40), log: () => {} }),
+    text: (name: string) => readFileSync(join(dir, name), "utf8"),
+    json: (name: string) => JSON.parse(readFileSync(join(dir, name), "utf8")),
+    status: () => git("status", "--porcelain"),
+  };
+}
+
+test("adopt() keeps the repository's Biome overrides, rules, rule options and coverage floor", (t) => {
+  const own = { includes: ["gen/**"], linter: { enabled: false } };
+  const repo = repository(t, {
+    "biome.json": {
+      extends: ["./biome.shared.json"],
+      overrides: [own],
+      linter: { rules: { style: { noEnum: "error", useConst: { level: "error", options: { x: 1 } } } } },
+    },
+    ".github/quality.json": { version: 1, floors: { coverage_lines: 71 } },
+  });
+  repo.run();
+  const biome = repo.json("biome.json");
+  assert.deepEqual(biome.overrides, [own, { includes: ["src/a.ts"], formatter: { enabled: false }, assist: { enabled: false } }]);
+  assert.deepEqual(biome.linter.rules.style, { noEnum: "error", useConst: { level: "warn", options: { x: 1 } }, noVar: "warn" });
+  assert.deepEqual(repo.json(".github/quality.json").floors, { coverage_lines: 71 });
+  assert.match(repo.text(".github/workflows/ci.yml"), /needs: \[ci, quality\]/);
+  assert.match(repo.text(".github/workflows/ci.yml"), /lane: enforce/);
+});
+
+test("adopt() drops only the kit's own seed floor when nothing measures one", (t) => {
+  const repo = repository(t);
+  repo.run();
+  assert.equal(repo.json(".github/quality.json").floors, undefined);
+});
+
+test("adopt() refuses a workflow it cannot gate before it changes anything", (t) => {
+  const advisory = workflow.replace("  # The required", "  quality:\n    steps:\n      - uses: TanksterAI/.github/.github/actions/quality@v1\n        with:\n          lane: advisory\n  # The required");
+  const repo = repository(t, { ".github/workflows/ci.yml": advisory });
+  assert.throws(() => repo.run(), /did not write/);
+  assert.equal(repo.status(), "");
 });
 
 test("the debt guard passes a shrinking or renamed baseline and fails a raised one", (t) => {
@@ -82,4 +184,26 @@ test("the debt guard passes a shrinking or renamed baseline and fails a raised o
   const raised = run();
   assert.equal(raised.status, 1);
   assert.match(raised.stdout, /banner 2 -> 3\n.*no-var 0 -> 1/s);
+});
+
+test("the debt guard holds a missing or deleted baseline, and fails on what it cannot read", (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "guard-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const git = (...args: string[]) => execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", ...args], { cwd: dir, encoding: "utf8" });
+  const write = (name: string, value: unknown) => writeFileSync(join(dir, name), JSON.stringify(value));
+  const run = (base = "HEAD") => spawnSync(process.execPath, ["-e", DEBT_GUARD], { cwd: dir, env: { ...process.env, BASE: base }, encoding: "utf8" });
+  git("init", "-q");
+  git("commit", "-qm", "empty", "--allow-empty");
+  write("lint-ratchet.json", { banner: 2 });
+  assert.equal(run().status, 0);
+  git("add", "-A");
+  git("commit", "-qm", "base");
+  write("eslint-suppressions.json", { "a.ts": { "no-let": { count: 1 } } });
+  assert.match(run().stdout, /no-let 0 -> 1/);
+  rmSync(join(dir, "eslint-suppressions.json"));
+  rmSync(join(dir, "lint-ratchet.json"));
+  assert.match(run().stdout, /lint-ratchet\.json was deleted/);
+  write("lint-ratchet.json", { banner: "many" });
+  assert.equal(run().status, 1);
+  assert.notEqual(run("no-such-commit").status, 0);
 });

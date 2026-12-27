@@ -35,7 +35,17 @@ type Entries = Record<string, string>;
 export type Package = { scripts?: Entries; dependencies?: Entries; devDependencies?: Entries; [key: string]: unknown };
 type Fragment = { scripts: Entries; dependencies: Entries; devDependencies: Entries };
 type Diagnostic = { severity: string; category?: string };
-type Options = { target: string; verbatim: string[]; commit: boolean; install: boolean };
+export type Options = {
+  target: string;
+  verbatim: string[];
+  commit: boolean;
+  install: boolean;
+  /** The commit CI runs the check from; by default the one on main this checkout of the standards grew from. */
+  ref?: string;
+  /** False leaves out the closing run of the shared check, which needs the installed tools. */
+  check?: boolean;
+  log?: (text: string) => void;
+};
 
 /** The package.json with what the kit needs added. A script or version the repository already has is kept. */
 export function mergePackage(pkg: Package, fragment: Fragment): { nodeTest: boolean; pkg: Package & Fragment } {
@@ -81,30 +91,38 @@ export function mergePackage(pkg: Package, fragment: Fragment): { nodeTest: bool
 }
 
 // check.mjs holds the count baseline to the base commit only for Python, Rust and Go, so for TypeScript this
-// does it: no recorded count may rise. Suppressions are summed per rule, so a renamed file is not new debt.
+// does it: no recorded count may rise, and a recorded file stays. Suppressions are summed per rule, so a renamed
+// file is not new debt. Once the base records either file, one it lacks counts as empty.
 export const DEBT_GUARD = `const { execFileSync } = require("node:child_process");
 const { readFileSync, existsSync } = require("node:fs");
-const before = (file) => {
-  try {
-    return JSON.parse(execFileSync("git", ["show", process.env.BASE + ":" + file], { encoding: "utf8", stdio: "pipe" }));
-  } catch {
-    return null;
-  }
+const git = (...args) => execFileSync("git", args, { encoding: "utf8", stdio: "pipe" });
+git("rev-parse", "--verify", process.env.BASE + "^{commit}");
+const before = (file) =>
+  git("ls-tree", "--name-only", process.env.BASE, "--", file).trim() ? git("show", process.env.BASE + ":" + file) : null;
+const whole = (count) => {
+  if (!Number.isInteger(count) || count < 0) throw new Error("not a count: " + JSON.stringify(count));
+  return count;
 };
+const flat = (counts) => Object.fromEntries(Object.entries(counts).map(([rule, count]) => [rule, whole(count)]));
 const perRule = (byFile) => {
   const total = {};
   for (const rules of Object.values(byFile)) {
-    for (const [rule, { count }] of Object.entries(rules)) total[rule] = (total[rule] ?? 0) + count;
+    for (const [rule, { count }] of Object.entries(rules)) total[rule] = (total[rule] ?? 0) + whole(count);
   }
   return total;
 };
+const files = [["lint-ratchet.json", flat], ["eslint-suppressions.json", perRule]].map(([file, totals]) => ({ file, totals, base: before(file) }));
 const risen = [];
-for (const [file, totals] of [["lint-ratchet.json", (j) => j], ["eslint-suppressions.json", perRule]]) {
-  const base = before(file);
-  if (base === null || !existsSync(file)) continue;
-  const was = totals(base);
-  for (const [rule, now] of Object.entries(totals(JSON.parse(readFileSync(file, "utf8"))))) {
-    if (now > (was[rule] ?? 0)) risen.push(file + ": " + rule + " " + (was[rule] ?? 0) + " -> " + now);
+if (files.some(({ base }) => base !== null)) {
+  for (const { file, totals, base } of files) {
+    if (!existsSync(file)) {
+      if (base !== null) risen.push(file + " was deleted");
+      continue;
+    }
+    const was = totals(JSON.parse(base ?? "{}"));
+    for (const [rule, now] of Object.entries(totals(JSON.parse(readFileSync(file, "utf8"))))) {
+      if (now > (was[rule] ?? 0)) risen.push(file + ": " + rule + " " + (was[rule] ?? 0) + " -> " + now);
+    }
   }
 }
 if (risen.length) {
@@ -148,21 +166,72 @@ ${indent(DEBT_GUARD, 10)}
 
 `;
 
-/** The workflow with a \`quality\` job that ci-gate needs; run again, only the pinned commit moves. */
+/** Where a job's own lines start and end: it ends at the next line indented two spaces or less. */
+function jobSpan(yaml: string, name: string): { start: number; end: number; text: string } | null {
+  const head = new RegExp(`^ {2}${name}:[ \\t]*(?:#.*)?$`, "m").exec(yaml);
+  if (!head) return null;
+  const from = head.index + head[0].length;
+  const next = /\n {0,2}\S/.exec(yaml.slice(from));
+  const end = next ? from + next.index + 1 : yaml.length;
+  return { start: head.index, end, text: yaml.slice(head.index, end) };
+}
+
+// What may differ between a job this script wrote earlier and the one it writes now.
+const shape = (job: string) => job.replace(/actions\/quality@\S+/, "actions/quality@REF").replace(/<<'GUARD'\n[\s\S]*?\n +GUARD\n/, "<<GUARD\n").trimEnd();
+
+/**
+ * The workflow with a `quality` job that ci-gate needs. Run again, the job this script wrote is brought up to
+ * date; any other use of the shared action is refused, because nothing says it enforces or gates.
+ */
 export function addQualityJob(yaml: string, ref: string): string {
-  const pinned = /(TanksterAI\/\.github\/\.github\/actions\/quality@)\S+/;
-  if (pinned.test(yaml)) return yaml.replace(pinned, `$1${ref}`);
-  if (/^ {2}quality:/m.test(yaml)) throw new Error('the workflow already has another job called "quality"');
-  const gate = /^ {2}ci-gate:$/m.exec(yaml);
+  const gate = jobSpan(yaml, "ci-gate");
   if (!gate) throw new Error("no ci-gate job");
+  if (!/^ {4}if:.*\balways\(\)/m.test(gate.text) || !/needs\.\*\.result|toJSON\(needs\)/.test(gate.text)) {
+    throw new Error("ci-gate does not fail for every job it needs: it has to run always() and read needs.*.result");
+  }
+  const needs = /^( {4}needs: )(?:\[([^\]\n]*)\]|([\w-]+))[ \t]*$/m.exec(gate.text);
+  if (!needs) throw new Error("ci-gate has no one-line needs: list to add to");
+  const listed = (needs[2] ?? needs[3] ?? "").split(",").map((job) => job.trim()).filter(Boolean);
+  const gateText = listed.includes("quality") ? gate.text : gate.text.replace(needs[0], () => `${needs[1]}[${[...listed, "quality"].join(", ")}]`);
+  const gated = yaml.slice(0, gate.start) + gateText + yaml.slice(gate.end);
+
+  const fresh = qualityJob(ref);
+  const wanted = jobSpan(fresh, "quality")?.text ?? "";
+  const job = jobSpan(gated, "quality");
+  const calls = gated.match(/^(?![ \t]*#).*TanksterAI\/\.github\/\.github\/actions\/quality@/gm)?.length ?? 0;
+  if (job && calls === 1 && shape(job.text) === shape(wanted)) return gated.slice(0, job.start) + wanted + gated.slice(job.end);
+  if (calls) {
+    throw new Error("the workflow already calls the shared quality action in a way this script did not write: remove that job or step, then run again");
+  }
+  if (job) throw new Error('the workflow already has another job called "quality"');
   // The comment lines above ci-gate belong to it, so the new job goes before them.
-  const before = yaml.slice(0, gate.index).replace(/(?:^ {2}#.*\n)+$/m, "");
-  const rest = yaml.slice(before.length);
-  const at = rest.indexOf("  ci-gate:");
-  const needs = /^( {4}needs: )(?:\[([^\]\n]*)\]|([\w-]+))$/m;
-  if (!needs.test(rest.slice(at))) throw new Error("ci-gate has no one-line needs: list to add to");
-  const gateJob = rest.slice(at).replace(needs, (_match, key: string, list: string | undefined, one: string | undefined) => `${key}[${list ?? one}, quality]`);
-  return before + qualityJob(ref) + rest.slice(0, at) + gateJob;
+  const before = gated.slice(0, gate.start).replace(/(?<=^|\n)(?: {2}#[^\n]*\n)+$/, "");
+  return before + fresh + gated.slice(before.length);
+}
+
+type Biome = { overrides?: { includes?: string[]; [key: string]: unknown }[]; linter?: { rules?: Record<string, unknown>; [key: string]: unknown }; [key: string]: unknown };
+
+/** biome.json with these paths left unformatted by an override of their own; the repository's overrides stay. */
+export function keepVerbatim(biome: Biome, verbatim: string[]): Biome {
+  const off = { formatter: { enabled: false }, assist: { enabled: false } };
+  const isOurs = ({ includes: _includes, ...rest }: Record<string, unknown>) => JSON.stringify(rest) === JSON.stringify(off);
+  const overrides = biome.overrides ?? [];
+  const kept = new Set([...overrides.filter(isOurs).flatMap((o) => o.includes ?? []), ...verbatim]);
+  // Last, so that it wins over any other override of the same paths.
+  return { ...biome, overrides: [...overrides.filter((o) => !isOurs(o)), { includes: [...kept], ...off }] };
+}
+
+/** biome.json with these rules made warnings. Other rules of the same group, and a rule's options, stay. */
+export function warnRules(biome: Biome, categories: string[]): Biome {
+  const rules: Record<string, unknown> = { ...biome.linter?.rules };
+  for (const category of categories) {
+    const [, group = "", rule = ""] = category.split("/");
+    const own = rules[group] ?? {};
+    if (typeof own !== "object") throw new Error(`biome.json sets the whole "${group}" group to one level: list its rules instead, then run again`);
+    const set = (own as Record<string, unknown>)[rule];
+    rules[group] = { ...own, [rule]: set && typeof set === "object" ? { ...set, level: "warn" } : "warn" };
+  }
+  return { ...biome, linter: { ...biome.linter, rules } };
 }
 
 // biome-ignore lint/suspicious/noExplicitAny: JSON of several different tools, read and written back
@@ -173,18 +242,30 @@ const writeJson = (path: string, value: unknown) => {
   writeFileSync(path, `${JSON.stringify(value, null, 2)}\n`);
 };
 
-function adopt({ target, verbatim, commit, install }: Options): void {
+/** The commit on main the standards checkout grew from: CI must run the check that is copied into the repository. */
+function pinnedCommit(standards: string): string {
+  const inStandards = (...args: string[]) => spawnSync("git", args, { cwd: standards, encoding: "utf8" });
+  const ref = inStandards("merge-base", "HEAD", "origin/main").stdout.trim();
+  if (!/^[0-9a-f]{40}$/.test(ref)) throw new Error("the standards checkout has no commit of main to pin");
+  if (inStandards("diff", "--quiet", ref, "--", "check", "lint", "pr-policy", "typescript").status !== 0) {
+    throw new Error("the standards here differ from main: merge them first, or CI would run another check");
+  }
+  return ref;
+}
+
+export function adopt(options: Options): void {
+  const { target, verbatim, commit, install, log = (text: string) => void process.stdout.write(text) } = options;
   const standards = resolve(dirname(fileURLToPath(import.meta.url)), "..");
   const at = (path: string) => join(target, path);
   const run = (command: string, args: string[], { allow = [0], quiet = false } = {}): string => {
-    process.stdout.write(`\n$ ${command} ${args.join(" ")}\n`);
+    log(`\n$ ${command} ${args.join(" ")}\n`);
     const result = spawnSync(command, args, {
       cwd: target, encoding: "utf8", maxBuffer: 1 << 28, env: { ...process.env, WRANGLER_SEND_METRICS: "false" },
     });
     const output = `${result.stdout ?? ""}${result.stderr ?? ""}`;
-    if (!quiet) process.stdout.write(output);
+    if (!quiet) log(output);
     if (result.status === null || !allow.includes(result.status)) {
-      if (quiet) process.stdout.write(output);
+      if (quiet) log(output);
       throw new Error(`${command} ${args[0]} exited ${result.status}`);
     }
     return output;
@@ -197,6 +278,14 @@ function adopt({ target, verbatim, commit, install }: Options): void {
     if (spawnSync("git", ["diff", "--cached", "--quiet"], { cwd: target }).status !== 0) git("commit", "-q", "-m", message);
   };
   const first = !existsSync(at(BASELINES.counts));
+  // A floor the repository set itself stays; only the one the kit's own quality.json brings is replaced.
+  const ownFloors = existsSync(at(".github/quality.json")) ? readJson(at(".github/quality.json")).floors : undefined;
+
+  // Refuse a workflow that cannot be edited before anything is changed.
+  const folder = at(".github/workflows");
+  const workflow = existsSync(folder) ? readdirSync(folder).find((n) => /^ {2}ci-gate:$/m.test(readFileSync(join(folder, n), "utf8"))) : undefined;
+  if (!workflow) throw new Error("no workflow has a ci-gate job: add one first");
+  addQualityJob(readFileSync(join(folder, workflow), "utf8"), options.ref ?? "0".repeat(40));
 
   // 1. The kit's files, without the agent configuration.
   const copy = mkdtempSync(join(tmpdir(), "adopt-"));
@@ -244,12 +333,11 @@ function adopt({ target, verbatim, commit, install }: Options): void {
 
   // 5. Files that stay byte for byte.
   if (verbatim.length) {
-    const biome = readJson(at("biome.json"));
-    const kept = new Set([...(biome.overrides ?? []).flatMap((o: { includes: string[] }) => o.includes), ...verbatim]);
-    biome.overrides = [{ includes: [...kept], formatter: { enabled: false }, assist: { enabled: false } }];
-    writeJson(at("biome.json"), biome);
+    writeJson(at("biome.json"), keepVerbatim(readJson(at("biome.json")), verbatim));
     const knip = readJson(at("knip.json"));
-    knip.ignoreIssues = { ...knip.ignoreIssues, ...Object.fromEntries(verbatim.map((p) => [p, ["exports", "types"]])) };
+    for (const path of verbatim) {
+      knip.ignoreIssues = { ...knip.ignoreIssues, [path]: [...new Set([...(knip.ignoreIssues?.[path] ?? []), "exports", "types"])] };
+    }
     writeJson(at("knip.json"), knip);
   }
 
@@ -266,16 +354,7 @@ function adopt({ target, verbatim, commit, install }: Options): void {
     const report = run(at("node_modules/.bin/biome"), ["lint", "--reporter=json", "--max-diagnostics=none", "."], { allow: [0, 1], quiet: true });
     const { diagnostics } = JSON.parse(report.slice(report.indexOf("{"), report.lastIndexOf("}") + 1));
     const failing = [...new Set<string>(diagnostics.filter((d: Diagnostic) => d.severity === "error" && d.category?.startsWith("lint/")).map((d: Diagnostic) => d.category as string))].sort();
-    if (failing.length) {
-      const biome = readJson(at("biome.json"));
-      const rules: Record<string, Entries> = {};
-      for (const category of failing) {
-        const [, group = "", rule = ""] = category.split("/");
-        rules[group] = { ...rules[group], [rule]: "warn" };
-      }
-      biome.linter = { ...biome.linter, rules: { ...biome.linter?.rules, ...rules } };
-      writeJson(at("biome.json"), biome);
-    }
+    if (failing.length) writeJson(at("biome.json"), warnRules(readJson(at("biome.json")), failing));
   }
 
   // knip has no baseline. An export nothing imports loses its \`export\`; anything else it finds is fixed by hand.
@@ -286,7 +365,7 @@ function adopt({ target, verbatim, commit, install }: Options): void {
   run("npm", ["run", "--silent", "lint:ratchet:update", ...(first ? ["--", "--init"] : [])]);
 
   // 9. The coverage floor is what the tests reach today, rounded down.
-  if (first) {
+  if (first && ownFloors === undefined) {
     const quality = readJson(at(".github/quality.json"));
     delete quality.floors;
     if (merged.nodeTest) {
@@ -298,30 +377,22 @@ function adopt({ target, verbatim, commit, install }: Options): void {
         .map(String).filter((f) => /\.[cm]?tsx?$/.test(f) && !/\.d\.ts$/.test(f))
         .filter((f) => !new RegExp(`\\b${basename(f).replaceAll(".", "\\.")}\\s*\\|`).test(out));
       if (lines !== undefined && unseen.length === 0) quality.floors = { coverage_lines: Math.floor(Number(lines)) };
-      else process.stdout.write(`no coverage floor: ${unseen.length} source files are not measured (total ${lines ?? "unread"}%)\n`);
+      else log(`no coverage floor: ${unseen.length} source files are not measured (total ${lines ?? "unread"}%)\n`);
     } else {
-      process.stdout.write("set floors.coverage_lines in .github/quality.json to what test:coverage reports\n");
+      log("set floors.coverage_lines in .github/quality.json to what test:coverage reports\n");
     }
     writeJson(at(".github/quality.json"), quality);
   }
 
   // 10. The shared check inside ci-gate.
-  // The commit on main this checkout grew from: CI must run the same check that was copied into the repository.
-  const inStandards = (...args: string[]) => spawnSync("git", args, { cwd: standards, encoding: "utf8" });
-  const ref = inStandards("merge-base", "HEAD", "origin/main").stdout.trim();
-  if (!/^[0-9a-f]{40}$/.test(ref)) throw new Error("the standards checkout has no commit of main to pin");
-  if (inStandards("diff", "--quiet", ref, "--", "check", "lint", "pr-policy", "typescript").status !== 0) {
-    throw new Error("the standards here differ from main: merge them first, or CI would run another check");
-  }
-  const folder = at(".github/workflows");
-  const workflow = readdirSync(folder).find((n) => /^ {2}ci-gate:$/m.test(readFileSync(join(folder, n), "utf8")));
-  if (!workflow) throw new Error("no workflow has a ci-gate job: add one first");
+  const ref = options.ref ?? pinnedCommit(standards);
   writeFileSync(join(folder, workflow), addQualityJob(readFileSync(join(folder, workflow), "utf8"), ref));
   // The files written since the first formatting pass (and by this run again) follow the formatter too.
   run("npm", ["run", "--silent", "format"], { allow: [0, 1] });
   commitAll("ci: record the debt baseline and add the shared check to ci-gate");
 
   // 11. The same check CI runs.
+  if (options.check === false) return;
   git("add", "-A");
   run(process.execPath, [join(standards, "check", "check.mjs"), "--enforce", "--base", "origin/main"]);
 }

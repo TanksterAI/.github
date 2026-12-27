@@ -47,6 +47,10 @@ the root and a `ci-gate` job only.
 The script also adds npm `overrides` for versions the kit's tools pull in that the security scan rejects (the list and
 why are in `adopt.ts`). A repository's own override is kept. Adopting by hand with `package-fragment.mjs` needs them too.
 
+It refuses, before changing anything, a workflow where `ci-gate` does not run `always()` and read `needs.*.result`,
+has no one-line `needs:`, or already calls the quality action in a way the script did not write. It keeps the
+repository's Biome overrides and rule options and any coverage floor it already set.
+
 ## What it manages
 
 `manifest.json` lists the files per language. Each file has a mode:
