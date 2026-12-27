@@ -385,15 +385,40 @@ export function childEnv(source, extra = {}, refused = null) {
 
 // -------------------------------------------------------------------- languages
 
+const MANIFESTS = {
+  typescript: ["package.json"],
+  python: ["pyproject.toml", "setup.py", "setup.cfg", "requirements.txt"],
+  rust: ["Cargo.toml"],
+  go: ["go.mod"],
+};
 export function detectLanguages(cwd) {
-  const has = (f) => existsSync(join(cwd, f));
-  const langs = [];
-  if (has("package.json")) langs.push("typescript");
-  if (["pyproject.toml", "setup.py", "setup.cfg", "requirements.txt"].some(has))
-    langs.push("python");
-  if (has("Cargo.toml")) langs.push("rust");
-  if (has("go.mod")) langs.push("go");
-  return langs;
+  return Object.keys(MANIFESTS).filter((lang) =>
+    MANIFESTS[lang].some((f) => existsSync(join(cwd, f))),
+  );
+}
+
+const SOURCE = {
+  typescript: /\.(ts|tsx|js|jsx|mjs|cjs|mts|cts)$/,
+  python: /\.(pyi?|ipynb)$/,
+  rust: /\.rs$/,
+  go: /\.go$/,
+};
+// What the sync writes into a repository is not its own source: a dropped language must not be kept alive by it.
+// Named one by one: a repository's own *.config.ts is its source.
+const KIT_FILE =
+  /^(standards\/|scripts\/(ratchet|mutmut-diff|unsafe-allowlist)\.py$|(\.dependency-cruiser|eslint\.shared|depcruise\.shared|eslint\.config|eslint\.typed\.config)\.mjs$|vitest\.config\.ts$)/;
+/** Languages whose manifest the base has and this tree does not, though their source files are still here. */
+function droppedLanguages(cwd, mb, present) {
+  const gone = Object.keys(MANIFESTS).filter(
+    (lang) => !present.includes(lang) && MANIFESTS[lang].some((f) => !baseFile(cwd, mb, f).absent),
+  );
+  if (!gone.length) return [];
+  const listed = names(git(cwd, "ls-files", "-z", "--cached", "--others", "--exclude-standard"));
+  return gone.filter(
+    (lang) =>
+      listed === null ||
+      listed.some((f) => !KIT_FILE.test(f) && SOURCE[lang].test(f) && existsSync(join(cwd, f))),
+  );
 }
 
 const EXT = {
@@ -736,8 +761,11 @@ function tomlPlan(lang, step, ctx) {
   }
   const absent = keys.find((k) => typeof T.commands[k] !== "string");
   if (absent) return { status: "missing", detail: `no "${absent}" command in ${T.file}` };
-  if (step === "arch" && !existsSync(join(cwd, ".go-arch-lint.yml")))
+  if (step === "arch" && !existsSync(join(cwd, ".go-arch-lint.yml"))) {
+    if (ctx.enforce && ctx.mb && !baseFile(cwd, ctx.mb, ".go-arch-lint.yml").absent)
+      return { status: "missing", detail: "the base has .go-arch-lint.yml and this tree does not" };
     return { status: "skip", detail: "no .go-arch-lint.yml: layer boundaries are not configured" };
+  }
   const env = {};
   let runner = [];
   let text = (k) => T.commands[k];
@@ -2578,7 +2606,7 @@ options
   --base REF       branch to judge against (default: GITHUB_BASE_REF, else origin/HEAD, main, master)
   --advisory       report failures but exit 0
   --enforce        nothing passes unchecked (the CI enforce lane): a base that cannot be compared with exits 2, strict_missing
-                   is on unless the base says otherwise, a tool that does not answer fails, and so does a run of no step
+                   is on whatever quality.json says, a tool that does not answer fails, and so does a run of no step
   --json           machine-readable summary on stdout (command output goes to stderr)
   --summary-file F append a markdown summary (use $GITHUB_STEP_SUMMARY in CI)
   --help
@@ -2731,7 +2759,11 @@ function mainRun(o, cwd, env, cleanups) {
   const ratcheted = baseRaw
     ? ratchet(baseRaw, cfgFile.raw, o.enforce)
     : { violations: [], effective: withDefaults(cfgFile.raw, o.enforce) };
-  const cfg = ratcheted.effective;
+  // Where the check is enforced, no quality.json may let a step that could not run pass.
+  const cfg = {
+    ...ratcheted.effective,
+    strict_missing: o.enforce || ratcheted.effective.strict_missing,
+  };
 
   const stepsWanted = o.only ? [...o.only] : [...MODES[mode], ...(o.mutation ? ["mutation"] : [])];
   // test is planned before coverage whatever order --only names them in, since one can stand in for the other.
@@ -2810,6 +2842,15 @@ function mainRun(o, cwd, env, cleanups) {
   const delegated = new Map(); // languages whose test step is run by their coverage step
   let executed = 0; // steps whose command ran to an answer
   const nothingToDo = new Set(); // rows with no changed file of their language
+
+  if (o.enforce && mb)
+    for (const language of droppedLanguages(cwd, mb, langs))
+      rows.push({
+        language,
+        step: "manifest",
+        status: "missing",
+        detail: `the base has ${MANIFESTS[language].join(" or ")} and this tree does not, but its source files remain`,
+      });
 
   for (const lang of langs) {
     let pkg = {};
