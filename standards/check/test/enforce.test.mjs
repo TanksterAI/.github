@@ -578,3 +578,13 @@ test('enforced, a step the base branch already skips is still skipped, command f
   assert.equal(r.code, 0, r.all);
   assert.match(r.out, /SKIP\s+python\s+imports\s+skipped in quality\.json/);
 });
+
+test('enforced, a UV_ variable that CHECK_PASS_ENV names and --enforce drops is said so, without its value', () => {
+  const dir = topic({ 'package.json': TS_FULL });
+  const env = { CHECK_PASS_ENV: 'UV_HTTP_RETRIES', UV_HTTP_RETRIES: 'retries-value' };
+  const note = /CHECK_PASS_ENV names UV_HTTP_RETRIES, which --enforce does not pass/;
+  const hard = run(dir, ['--enforce', '--base', 'main'], { bin: makeTools(ALL).bin, env });
+  assert.match(hard.all, note);
+  assert.doesNotMatch(hard.all, /retries-value/);
+  assert.doesNotMatch(run(dir, ['--base', 'main'], { bin: makeTools(ALL).bin, env }).all, note);
+});

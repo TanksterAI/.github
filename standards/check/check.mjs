@@ -370,7 +370,7 @@ const UV_ENFORCED =
 let enforced = false; // set once from --enforce, for the probes as well as the steps
 
 /** What a command gets: a short allow-list, never anything that looks like a secret. */
-export function childEnv(source, extra = {}, refused = null) {
+export function childEnv(source, extra = {}, refused = null, dropped = null) {
   const out = {};
   const named = new Set(
     (source.CHECK_PASS_ENV || "")
@@ -384,7 +384,10 @@ export function childEnv(source, extra = {}, refused = null) {
       if (refused && named.has(k)) refused.push(k);
       continue;
     }
-    if (enforced && k.startsWith("UV_") && !UV_ENFORCED.test(k)) continue;
+    if (enforced && k.startsWith("UV_") && !UV_ENFORCED.test(k)) {
+      if (dropped && named.has(k)) dropped.push(k);
+      continue;
+    }
     if (ENV_EXACT.has(k) || ENV_PREFIX.some((p) => k.startsWith(p)) || named.has(k)) out[k] = v;
   }
   return { ...out, ...extra };
@@ -2820,10 +2823,15 @@ function mainRun(o, cwd, env, cleanups) {
     extra.QUALITY_CHANGED_FILES_FILE = changedFile;
   }
   const refusedEnv = [];
-  const env2 = childEnv(env, extra, refusedEnv);
+  const droppedEnv = [];
+  const env2 = childEnv(env, extra, refusedEnv, droppedEnv);
   for (const k of new Set(refusedEnv))
     say(
       `note: CHECK_PASS_ENV names ${k.slice(0, 60)}, which looks like a secret: it is not passed to the commands`,
+    );
+  for (const k of new Set(droppedEnv))
+    say(
+      `note: CHECK_PASS_ENV names ${k.slice(0, 60)}, which --enforce does not pass to the commands`,
     );
 
   // A floor only counts where something enforces it. check.mjs enforces coverage_lines for
