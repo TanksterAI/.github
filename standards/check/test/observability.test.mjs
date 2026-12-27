@@ -62,7 +62,7 @@ test("a copied kit blocks even beside the package", () => {
 
 test("containers, Android apps and declared paths are services; assets-only Workers and libraries are not", () => {
   assert.equal(run({ Dockerfile: "FROM x" }).blocking, 1);
-  assert.equal(run({ "app/build.gradle.kts": 'id("com.android.application")' }).blocking, 1);
+  assert.equal(run({ "app/build.gradle.kts": 'id("com.android.application")' }).results[0].status, "exempt");
   assert.equal(run({ ".github/observability.json": '{"version":1,"services":["jobs"]}', "jobs/a.py": "" }).blocking, 1);
   assert.equal(run({ "wrangler.jsonc": '{ "assets": {} }', "package.json": "{}" }).results.length, 0);
 });
@@ -79,9 +79,10 @@ test("a Python service on a vendored wheel passes", () => {
 });
 
 test("an exemption needs a reason, and counts only once it is on the base", () => {
-  const exempt = JSON.stringify({ version: 1, exempt: [{ path: ".", reason: "A static site with no server code." }] });
+  const exempt = JSON.stringify({ version: 1, exempt: [{ path: ".", type: "static-site", reason: "A static site with no server code." }] });
   assert.equal(run({ Dockerfile: "FROM x", ".github/observability.json": exempt }).blocking, 0);
-  assert.throws(() => run({ ".github/observability.json": '{"version":1,"exempt":[{"path":".","reason":"no"}]}' }), /reason/);
+  assert.throws(() => run({ ".github/observability.json": '{"version":1,"exempt":[{"path":".","type":"tool","reason":"no"}]}' }), /reason/);
+  assert.throws(() => run({ ".github/observability.json": '{"version":1,"exempt":[{"path":".","type":"service","reason":"This one is a running service."}]}' }), /type/);
   const root = repo({ Dockerfile: "FROM x" });
   const git = (...a) => execFileSync("git", ["-C", root, "-c", "user.name=t", "-c", "user.email=t@t.invalid", "-c", "commit.gpgsign=false", ...a]);
   git("init", "-q");
@@ -92,6 +93,12 @@ test("an exemption needs a reason, and counts only once it is on the base", () =
   git("add", "-A");
   git("commit", "-qm", "exempt");
   assert.equal(checkObservability(root, { releases, base: "HEAD" }).blocking, 0);
+});
+
+test("a public repository is reported, never blocked", () => {
+  const out = run({ Dockerfile: "FROM x" }, { isPublic: true });
+  assert.equal(out.blocking, 0);
+  assert.equal(out.results[0].status, "public");
 });
 
 test("advisory exits 0, --enforce 1, bad input 2", () => {

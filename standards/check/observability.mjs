@@ -1,14 +1,18 @@
 #!/usr/bin/env node
 // Does every service in a repository report errors through the released observability package?
 //
-//   node observability.mjs [--cwd DIR] [--base REF] [--releases FILE] [--enforce] [--json]
+//   node observability.mjs [--cwd DIR] [--base REF] [--releases FILE] [--public] [--enforce] [--json]
 //
 // A service is a directory that ships something that runs: a Worker (a wrangler config with `main`),
 // a container (a Dockerfile, or a compose file that builds), an Android app, or a path the
 // repository declares. It passes when it depends on a vendored release of the package whose bytes
-// match the released list, and its own code imports it. Anything else needs a stated exemption in
-// .github/observability.json:
-//   { "version": 1, "services": ["jobs/nightly"], "exempt": [{ "path": ".", "reason": "..." }] }
+// match the released list, and its own code imports it.
+//
+// Running services block. Not blocked: assets-only static sites (not services at all), Android apps
+// (until a Kotlin package exists), public repositories (--public; they get their own route), and what
+// .github/observability.json states as a static site or a tool:
+//   { "version": 1, "services": ["jobs/nightly"],
+//     "exempt": [{ "path": ".", "type": "tool", "reason": "..." }] }
 //
 // Advisory by default (exit 0). --enforce: exit 1 when something would block. Exit 2: bad input.
 // Zero dependencies, no network. Not wired into check.mjs yet.
@@ -42,6 +46,7 @@ const SKIP = new Set([
 const SOURCE = /\.(ts|tsx|js|jsx|mjs|cjs|mts|cts|py|astro|svelte|vue)$/;
 const TEST_FILE = /(\.(test|spec|e2e|pw)\.[a-z]+|^test_.*\.py|_test\.py)$/;
 const MIN_REASON = 20;
+const EXEMPT_TYPES = ["static-site", "tool"];
 const MAX_BYTES = 2 * 1024 * 1024;
 
 const read = (p) => (existsSync(p) && statSync(p).size <= MAX_BYTES ? readFileSync(p, "utf8") : "");
@@ -137,8 +142,9 @@ function parseConfig(text) {
   const exempt = c.exempt ?? [];
   const path = (p) => typeof p === "string" && p !== "" && !p.startsWith("/") && !p.split("/").includes("..");
   if (!Array.isArray(services) || !services.every(path)) throw new Error(`${CONFIG}: "services" must be a list of paths`);
-  if (!Array.isArray(exempt) || !exempt.every((e) => path(e?.path) && typeof e.reason === "string" && e.reason.trim().length >= MIN_REASON))
-    throw new Error(`${CONFIG}: each exemption needs "path" and a "reason" of at least ${MIN_REASON} characters`);
+  const stated = (e) => path(e?.path) && EXEMPT_TYPES.includes(e.type) && typeof e.reason === "string" && e.reason.trim().length >= MIN_REASON;
+  if (!Array.isArray(exempt) || !exempt.every(stated))
+    throw new Error(`${CONFIG}: each exemption needs "path", a "type" (${EXEMPT_TYPES.join(" or ")}) and a "reason" of at least ${MIN_REASON} characters`);
   return { services, exempt };
 }
 
@@ -153,7 +159,7 @@ function baseExemptions(root, ref) {
   return new Set(parseConfig(git("show", `${ref}:./${CONFIG}`).stdout).exempt.map((e) => e.path));
 }
 
-export function checkObservability(root, { releases = {}, base } = {}) {
+export function checkObservability(root, { releases = {}, base, isPublic = false } = {}) {
   const config = parseConfig(read(join(root, CONFIG)));
   const agreed = base ? baseExemptions(root, base) : null;
   const tree = walk(root);
@@ -172,6 +178,10 @@ export function checkObservability(root, { releases = {}, base } = {}) {
     const exemption = config.exempt.find((e) => e.path === dir);
     if (exemption && (!agreed || agreed.has(dir))) {
       add(dir, "exempt", exemption.reason);
+      continue;
+    }
+    if (kind === "android") {
+      add(dir, "exempt", "Android app: no Kotlin package yet");
       continue;
     }
     const pending = exemption ? " (its exemption is not on the base branch yet)" : "";
@@ -201,6 +211,8 @@ export function checkObservability(root, { releases = {}, base } = {}) {
           add(under(dir, f), "block", "a copy of the kit: import the package instead");
   for (const e of config.exempt)
     if (!services.has(e.path)) add(e.path, "note", "exemption for a path that is not a service");
+  // A public repository cannot vendor the package; it is reported, never blocked, until its own route exists.
+  if (isPublic) for (const r of results) if (r.status === "block") r.status = "public";
   return { results, blocking: results.filter((r) => r.status === "block").length };
 }
 
@@ -208,16 +220,18 @@ function main(argv) {
   const opt = { cwd: ".", releases: join(dirname(fileURLToPath(import.meta.url)), "observability-releases.json") };
   let enforce = false;
   let json = false;
+  let isPublic = false;
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === "--enforce") enforce = true;
     else if (a === "--json") json = true;
+    else if (a === "--public") isPublic = true;
     else if (["--cwd", "--base", "--releases"].includes(a) && argv[i + 1]) opt[a.slice(2)] = argv[++i];
     else throw new Error(`unknown or incomplete argument: ${a}`);
   }
   // The list is the standards' own, never the checked repository's, unless a caller names one.
   const list = JSON.parse(readFileSync(opt.releases, "utf8"));
-  const out = checkObservability(resolve(opt.cwd), { releases: list.releases, base: opt.base });
+  const out = checkObservability(resolve(opt.cwd), { releases: list.releases, base: opt.base, isPublic });
   if (json) console.log(JSON.stringify(out));
   else {
     for (const r of out.results) console.log(`${r.status.toUpperCase().padEnd(6)} ${r.path}  ${r.detail}`);
