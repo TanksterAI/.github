@@ -32,6 +32,7 @@ import {
   readFileSync,
   realpathSync,
   rmSync,
+  statSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -1073,9 +1074,10 @@ const UI_SOURCE = /\.([cm]?[jt]sx?|vue|svelte|astro)$/;
 const SERVER_SOURCE = /\.([cm]?[jt]sx?|py|rb|go|rs|php)$/;
 const PAGE = /\.(html?|hbs|handlebars|ejs|njk|j2|jinja2?|liquid|mustache)$/;
 // A script tag in a page, and in the source of a server that writes one: there, one with its code in it.
-const PAGE_SCRIPT = /<script(?![^<>]*(json|speculationrules))[\s/>]/i;
+// Data, not code, is told by the script's type alone: a file named json-editor.js is code.
+const PAGE_SCRIPT = /<script(?![^<>]*\stype\s*=\s*["'\\]*[\w/+.-]*(json|speculationrules))[\s/>]/i;
 const INLINE_SCRIPT =
-  /<script(?![^<>]*(\ssrc\s*=|json|speculationrules))(\s[^<>]*)?>(?!\s*<\/script|["'`]\s*[),\]}])/i;
+  /<script(?![^<>]*(\ssrc\s*=|\stype\s*=\s*["'\\]*[\w/+.-]*(json|speculationrules)))(\s[^<>]*)?>(?!\s*<\/script|["'`]\s*[),\]}])/i;
 // What makes such a source a page's and not a sanitiser's or a parser's, which name the tag too.
 const PAGE_SHELL = /<!doctype html|<html[\s>]|<\/head>|<body[\s>]|<\/body>/i;
 const COMMENT_LINE = /^\s*(\/\/|\/?\*|#).*$/gm;
@@ -1083,7 +1085,7 @@ const BUILT_SCRIPT = /\.[cm]?js$/;
 // Every quoted string, whatever its length, so that quotes stay paired and the code between two is never taken for one.
 const LITERAL = /"((?:[^"\\]|\\.)*)"|'((?:[^'\\]|\\.)*)'|`((?:[^`\\]|\\.)*)`/g;
 const NOT_LITERAL_LINE = /^\s*(\/\/|\/?\*|import\b|export\b.*\bfrom\b)/;
-// An obfuscator leaves some literals as they were (javascript-obfuscator moves three in four by default), so one file is
+// An obfuscator may leave a few literals as they were, so one file is
 // readable only when nearly all of a handful are there. Files too small to judge alone are judged together.
 const READABLE_SHARE = 0.8;
 const FILE_SAMPLE = 5;
@@ -1151,20 +1153,41 @@ const inlineScripts = (html) =>
 function shippedScripts(dir) {
   let entries;
   try {
-    entries = readdirSync(dir, { recursive: true, withFileTypes: true });
+    // Paths, not Dirents: Dirent.parentPath is missing before Node 20.12, and a repository may pin an older one.
+    entries = readdirSync(dir, { recursive: true });
   } catch {
     return null;
   }
-  const out = { pages: 0, scripts: [] };
-  for (const e of entries.filter((x) => x.isFile())) {
-    const text = () => readText(join(e.parentPath, e.name));
-    if (BUILT_SCRIPT.test(e.name)) out.scripts.push(text());
-    else if (/\.html?$/i.test(e.name)) {
+  const out = { pages: 0, scripts: [], mapped: [] };
+  for (const name of entries) {
+    const file = join(dir, name);
+    if (!statSync(file, { throwIfNoEntry: false })?.isFile()) continue;
+    if (BUILT_SCRIPT.test(name)) {
+      const script = readText(file);
+      out.scripts.push(script);
+      for (const [, data] of script.matchAll(INLINE_MAP))
+        out.mapped.push(...mappedSources(Buffer.from(data, "base64").toString()));
+    } else if (/\.html?$/i.test(name)) {
       out.pages++;
-      out.scripts.push(...inlineScripts(text()));
-    }
+      out.scripts.push(...inlineScripts(readText(file)));
+    } else if (name.endsWith(".map")) out.mapped.push(...mappedSources(readText(file)));
   }
   return out;
+}
+
+const INLINE_MAP = /sourceMappingURL=data:application\/json;[^,\s]*base64,([A-Za-z0-9+/=]+)/g;
+
+/** The sources a source map carries: shipped beside a script, they are what the obfuscator was to hide. */
+function mappedSources(text) {
+  const contents = (map) => [
+    ...(map?.sourcesContent ?? []),
+    ...(map?.sections ?? []).flatMap((section) => contents(section.map)),
+  ];
+  try {
+    return contents(JSON.parse(text)).filter((c) => typeof c === "string");
+  } catch {
+    return [];
+  }
 }
 
 function literalsOf(text) {
@@ -1217,7 +1240,7 @@ function judgeShippedUi({ cwd, files, shipped, why, build }) {
     };
   const built = build();
   if (built && built.status !== "pass")
-    return { status: "fail", detail: `npm run build: ${built.detail}` };
+    return { status: "fail", detail: `the build script: ${built.detail}` };
   const dirs = shipped.map((d) => d.replace(/\/+$/, ""));
   const below = (f) => dirs.some((d) => f.startsWith(`${d}/`));
   const own = firstParty(cwd, files.all);
@@ -1232,13 +1255,15 @@ function judgeShippedUi({ cwd, files, shipped, why, build }) {
       detail: `${committed} is shipped as it was written: build into another directory`,
     };
   const scripts = [];
+  const mapped = [];
   for (const d of dirs) {
     const found = shippedScripts(join(cwd, d));
     if (!found || (!found.pages && !found.scripts.length))
       return { status: "missing", detail: `"${d}" holds no built script or page` };
     scripts.push(...found.scripts);
+    mapped.push(...found.mapped);
   }
-  if (!scripts.length) return { status: "pass", detail: "no script is shipped" };
+  if (!scripts.length && !mapped.length) return { status: "pass", detail: "no script is shipped" };
   const sources = own
     .filter((f) => !below(f))
     .flatMap((path) =>
@@ -1246,7 +1271,7 @@ function judgeShippedUi({ cwd, files, shipped, why, build }) {
         ? [{ path, text: readText(join(cwd, path)) }]
         : inline(path).map((text) => ({ path, text })),
     );
-  const { readable, total } = readableSources(sources, scripts);
+  const { readable, total } = readableSources(sources, [...scripts, ...mapped]);
   if (readable.length)
     return {
       status: "fail",
@@ -1274,6 +1299,13 @@ function baseNamesShippedUi(cwd, explicit, env) {
   }
 }
 
+/** The build, run by what installed the dependencies: Yarn's Plug'n'Play has no node_modules for npm to find. */
+function buildCommand(cwd) {
+  if (existsSync(join(cwd, "pnpm-lock.yaml"))) return ["pnpm", "run", "build"];
+  if (existsSync(join(cwd, "yarn.lock"))) return ["yarn", "run", "build"];
+  return ["npm", "run", "--silent", "build"];
+}
+
 /** The obfuscation row, or null for a repository with no UI. A skipped one builds nothing. */
 function shippedUiRow({ cwd, shipped, skip, built, env, toStderr }) {
   const list = (...args) => names(git(cwd, "ls-files", "-z", ...args));
@@ -1288,7 +1320,7 @@ function shippedUiRow({ cwd, shipped, skip, built, env, toStderr }) {
   // --built judges what an earlier step left, so that a second build cannot replace what is about to be shipped.
   const build = () =>
     !built && readJson(join(cwd, "package.json")).scripts?.build
-      ? runCmd(["npm", "run", "--silent", "build"], cwd, env, toStderr)
+      ? runCmd(buildCommand(cwd), cwd, env, toStderr)
       : null;
   return { ...row, ...judgeShippedUi({ cwd, files: { tracked, all }, shipped, why, build }) };
 }
@@ -3030,7 +3062,12 @@ function mainRun(o, cwd, env, cleanups) {
   if (uiOnly && !cfgFile.raw?.shipped_ui && isRepo(cwd)) {
     const all = names(git(cwd, "ls-files", "-z", "--cached", "--others", "--exclude-standard"));
     if (all && !findUi(cwd, all) && !baseNamesShippedUi(cwd, o.base, env)) {
-      console.log("check: no browser UI here");
+      // --json promises a document whatever the answer.
+      console.log(
+        o.json
+          ? JSON.stringify({ result: "pass", mode, steps: [], violations: [] })
+          : "check: no browser UI here",
+      );
       return 0;
     }
   }

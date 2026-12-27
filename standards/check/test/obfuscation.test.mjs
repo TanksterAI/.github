@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
-import { makeRepo, run, write } from './helpers.mjs';
+import { makeRepo, makeTools, run, write } from './helpers.mjs';
 
 const WORDS = ['open the settings', 'your files were saved', 'could not reach server', 'choose a project', 'delete this entry', 'sign in to continue'];
 const source = `const labels = [${WORDS.map((w) => `"${w}"`).join(', ')}];\nexport default labels;\n`;
@@ -198,4 +198,51 @@ test('no shipped_ui directory may be dropped or replaced; a trailing slash or an
   for (const head of [of('dist/app'), of('dist/app', 'stub')])
     assert.match(ratchet(of('dist/app', 'dist/admin'), head).violations.join(), /shipped_ui lost "dist\/admin"/);
   assert.deepEqual(ratchet(of('dist/app/'), of('dist/app', 'dist/more')).violations, []);
+});
+
+test('only a script type marks data: json in a file name or another attribute does not', async () => {
+  const { findUi } = await import('../check.mjs');
+  const found = (name, text) => findUi(makeRepo({ [name]: text }), [name]);
+  assert.ok(found('views/report.html', '<script src="/assets/json-editor.js"></script>'));
+  assert.ok(found('src/page.ts', 'res.send(`<html><body><script data-format="json">go()</script></body></html>`);'));
+  assert.equal(found('views/data.html', '<script type="application/ld+json">{}</script>'), null);
+  assert.equal(found('src/meta.ts', 'const p = "<html><script type=\\"application/json\\">{}</script></html>";'), null);
+});
+
+test('a readable script in a nested shipped directory fails', () => {
+  const dir = ui(copy.replaceAll('dist/app.js', 'dist/a/b/app.js').replace('mkdirSync("dist"', 'mkdirSync("dist/a/b"'));
+  const { row } = judge(dir);
+  assert.equal(row.status, 'fail', row.detail);
+});
+
+test('a source map that carries the source fails, beside the script or inside it', () => {
+  const map = JSON.stringify({ version: 3, sources: ['app.js'], sourcesContent: [source], mappings: '' });
+  const inline = `${hidden}\n//# sourceMappingURL=data:application/json;charset=utf-8;base64,${Buffer.from(map).toString('base64')}`;
+  for (const files of [{ 'dist/app.js': hidden, 'dist/app.js.map': map }, { 'dist/app.js': inline }]) {
+    const r = run(ui('true', files), ['--only', 'obfuscation', '--enforce', '--built'], { bin });
+    assert.equal(r.code, 1, r.all);
+    assert.match(r.all, /shipped readable/);
+  }
+});
+
+test('the build is run by the package manager that installed', () => {
+  for (const [lock, call] of [['yarn.lock', 'yarn run build'], ['pnpm-lock.yaml', 'pnpm run build'], ['package-lock.json', 'npm run --silent build']]) {
+    const tools = makeTools(['npm', 'pnpm', 'yarn']);
+    run(ui('true', { [lock]: '{}' }), ['--only', 'obfuscation', '--enforce'], { bin: tools.bin });
+    assert.ok(tools.calls().includes(call), `${lock}: ${tools.calls()}`);
+  }
+});
+
+test('--json answers with a document where there is no UI', () => {
+  const r = run(makeRepo({ 'README.md': 'docs' }), ['--only', 'obfuscation', '--enforce', '--json'], { bin });
+  assert.equal(r.code, 0, r.all);
+  assert.deepEqual(JSON.parse(r.out).steps, []);
+});
+
+test('string arrays alone leave literals readable; the README says to encode them', async () => {
+  const { readableSources } = await import('../check.mjs');
+  const names = ['application-settings', 'dataset.identifier', '/api/v1/sessions', 'keyboard-shortcut', 'notification-panel'];
+  const sources = [{ path: 'a.js', text: `const l = [${names.map((n) => `"${n}"`)}];` }];
+  assert.equal(readableSources(sources, [`var a=[${names.map((n) => `'${n}'`)}]`]).readable.length, 1);
+  assert.match(readFileSync(new URL('../README.md', import.meta.url), 'utf8'), /stringArrayEncoding: \["base64"\]/);
 });

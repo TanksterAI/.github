@@ -157,3 +157,10 @@ test('node-ci and the shipped-ui workflow run the step enforced, with the histor
   assert.match(ci, /built: \$\{\{ inputs\.build != '' \}\}/);
   assert.ok(ci.indexOf('Upload build artifact') < ci.indexOf('Shipped UI is obfuscated'), 'the check must not come before the upload');
 });
+
+test('shipped-ui forwards a pnpm version, and maps the registry token before it installs', () => {
+  const yml = readFileSync(join(ROOT, '.github/workflows/shipped-ui.yml'), 'utf8');
+  assert.match(yml, /pnpm-version:[\s\S]*version: \$\{\{ inputs\.pnpm-version \}\}/);
+  assert.match(yml, /NPM_TOKEN: \$\{\{ secrets\.npm-token \}\}/);
+  assert.ok(yml.indexOf('//npm.pkg.github.com/:_authToken') < yml.indexOf('pnpm install'));
+});

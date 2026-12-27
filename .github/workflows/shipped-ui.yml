@@ -12,9 +12,17 @@ on:
         description: Runner label. Empty uses the CI_RUNNER variable, then ubuntu-latest.
         type: string
         default: ""
+      pnpm-version:
+        description: >-
+          pnpm version. Leave empty to let pnpm/action-setup read
+          packageManager from package.json.
+        type: string
+        default: ""
     secrets:
       npm-token:
-        description: Read token for private packages, given to npm ci as NODE_AUTH_TOKEN.
+        description: >-
+          Read token for private packages on GitHub Packages, given to the install as NPM_TOKEN and NODE_AUTH_TOKEN.
+          The repository's .npmrc names the scope's registry.
         required: false
 
 permissions:
@@ -34,6 +42,8 @@ jobs:
       - name: Install pnpm
         if: hashFiles('pnpm-lock.yaml') != ''
         uses: pnpm/action-setup@v6.0.10
+        with:
+          version: ${{ inputs.pnpm-version }}
 
       - uses: actions/setup-node@v7.0.0
         with:
@@ -44,9 +54,15 @@ jobs:
       - name: Install dependencies
         if: hashFiles('package.json') != ''
         env:
+          NPM_TOKEN: ${{ secrets.npm-token }}
           NODE_AUTH_TOKEN: ${{ secrets.npm-token }}
         run: |
           set -euo pipefail
+          # A user-level mapping, read from the environment: a repository's own .npmrc overrides it.
+          if [ -n "${NODE_AUTH_TOKEN}" ]; then
+            # shellcheck disable=SC2016 # npm expands it when it reads the file, so the token is never written down
+            echo '//npm.pkg.github.com/:_authToken=${NODE_AUTH_TOKEN}' >> "${HOME}/.npmrc"
+          fi
           if [ -f pnpm-lock.yaml ]; then
             pnpm install --frozen-lockfile
           elif [ -f yarn.lock ]; then

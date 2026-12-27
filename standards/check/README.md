@@ -67,8 +67,9 @@ counts as writing a page only where the same file holds the page's own markup.
 To adopt:
 
 1. Add your bundler's obfuscator plugin to the build, for the browser bundle
-   only. With `javascript-obfuscator`, keep `stringArray` on (its default);
-   leave `selfDefending`, `debugProtection` and `renameGlobals` off so a strict
+   only. With `javascript-obfuscator`, set `stringArrayEncoding: ["base64"]`
+   and `stringArrayThreshold: 1`: its default `stringArray` only moves strings,
+   which stay readable. Leave `selfDefending`, `debugProtection` and `renameGlobals` off so a strict
    Content-Security-Policy still works. Minifying alone does not pass.
 2. Set `"shipped_ui": ["dist/client"]` (your output directories) in
    `.github/quality.json`.
