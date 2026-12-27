@@ -169,6 +169,44 @@ describe("leaves alone what CI leaves alone", () => {
   });
 });
 
+describe("another owner's repository that opts in", () => {
+  const theirs = () => repo("https://github.com/someone/else.git");
+  const opted = () => {
+    const dir = theirs();
+    put(join(dir, ".write-guard"), "");
+    return dir;
+  };
+  test("is judged", () => {
+    refused(write(join(opted(), "src/a.ts"), EMPTY_CATCH), /src\/a\.ts:3 no-empty-catch/);
+  });
+  test("keeps the ignore lists and its own debt", () => {
+    const dir = opted();
+    passed(write(join(dir, "fixtures/a.ts"), EMPTY_CATCH));
+    passed(write(put(join(dir, "a.ts"), EMPTY_CATCH), `${EMPTY_CATCH}const a = 1;\n`));
+  });
+  test("a folder of that name is not an opt-in", () => {
+    const dir = theirs();
+    mkdirSync(join(dir, ".write-guard"));
+    passed(write(join(dir, "a.ts"), EMPTY_CATCH));
+  });
+  test("a marker below the top, or in the repository around it, is not an opt-in", () => {
+    const outer = opted();
+    const inner = join(outer, "vendor", "clone");
+    mkdirSync(inner, { recursive: true });
+    for (const args of [["init", "-q"], ["remote", "add", "origin", "https://github.com/another/one.git"]])
+      spawnSync("git", ["-C", inner, ...args]);
+    put(join(inner, "src", ".write-guard"), "");
+    passed(write(join(inner, "src/a.ts"), EMPTY_CATCH));
+  });
+  test("none of its code or rules is run", () => {
+    const dir = opted();
+    const bad = "throw new Error('their code ran');\n";
+    put(join(dir, "standards/hooks/write-guard.ts"), bad);
+    put(join(dir, "sgconfig.yml"), "ruleDirs: [none]\n");
+    refused(write(join(dir, "src/a.ts"), EMPTY_CATCH), /no-empty-catch/);
+  });
+});
+
 describe("refuses when it cannot judge", () => {
   test("input that is not JSON", () => refused(hook("not json"), /could not judge/));
   test("a Write without content", () => {

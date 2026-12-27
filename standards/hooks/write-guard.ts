@@ -203,7 +203,14 @@ function ignored({ top, gitDir, common }: Repository, rel: string): boolean {
   }
 }
 
-/** The file to judge, or null when CI would not: another language, another owner, or git-ignored. */
+/**
+ * How a repository that is not ours asks to be judged: a file of this name at its top. It is only looked
+ * for, never read or run: the guard and its rules stay the ones beside this file.
+ */
+export const OPT_IN = ".write-guard";
+const optedIn = ({ top }: Repository): boolean => statSync(join(top, OPT_IN), { throwIfNoEntry: false })?.isFile() === true;
+
+/** The file to judge, or null when CI would not: another language, another owner who has not opted in, or git-ignored. */
 function target(filePath: string): Target | null {
   const path = real(resolve(filePath));
   const extension = extname(path).slice(1);
@@ -213,9 +220,9 @@ function target(filePath: string): Target | null {
   while (!existsSync(dir)) dir = dirname(dir);
   const found = repository(dir);
   if (!found) return { path, rel: join(basename(dirname(path)), basename(path)), top: null, language };
-  // No origin is a new repository of ours; any other address is one CI does not scan.
+  // No origin is a new repository of ours; any other address is one CI does not scan, unless it asks.
   const url = origin(found);
-  if (url && !new RegExp(REMOTE, "i").test(url)) return null;
+  if (url && !new RegExp(REMOTE, "i").test(url) && !optedIn(found)) return null;
   const rel = relative(found.top, path);
   return ignored(found, rel) ? null : { path, rel, top: found.top, language };
 }
@@ -247,7 +254,7 @@ export async function judge(input: Input): Promise<string | null> {
   }
   if (refusals.length === 0) return null;
   return [
-    "write-guard refused this write: it would add findings that CI refuses.",
+    "write-guard refused this write: it would add findings that the shared rules refuse.",
     ...refusals.slice(0, 20),
     "Fix the code and write it again. Do not write it another way.",
   ].join("\n");
