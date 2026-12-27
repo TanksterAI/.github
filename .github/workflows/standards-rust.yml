@@ -10,6 +10,12 @@ on:
       - "standards/rust/**"
       - "standards/lint/**"
       - ".github/workflows/standards-rust.yml"
+  # Only so the default branch holds a tool cache that pull requests can read.
+  push:
+    branches: [main]
+    paths:
+      - "standards/rust/versions.toml"
+      - ".github/workflows/standards-rust.yml"
   workflow_dispatch:
 
 concurrency:
@@ -33,6 +39,21 @@ jobs:
         with:
           python-version: "3.12"
 
+      # Compiling the cargo tools took two thirds of this job. The key holds the
+      # OS release, since a binary built on a newer one may not run on an older.
+      - name: Name the OS release
+        id: os
+        run: . /etc/os-release && echo "release=$ID-$VERSION_ID" >> "$GITHUB_OUTPUT"
+
+      # Restore and save are split so that a later failing step still leaves
+      # the compiled tools cached.
+      - name: Restore the compiled cargo tools
+        id: tools
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cargo-tools
+          key: cargo-tools-${{ steps.os.outputs.release }}-${{ runner.arch }}-${{ hashFiles('standards/rust/versions.toml') }}
+
       - name: Install the pinned toolchain and cargo tools
         run: |
           set -euo pipefail
@@ -41,9 +62,18 @@ jobs:
           components=$(pins "print(','.join(v['toolchain']['components']))")
           rustup toolchain install "$toolchain" --profile minimal --component "$components"
           tools=$(pins "print(' '.join(f'{n}@{x}' for n, x in v['tools'].items()))")
+          echo "$HOME/.cargo-tools/bin" >> "$GITHUB_PATH"
           for tool in $tools; do
-            cargo "+$toolchain" install --locked "$tool"
+            # A version already in the cached root is skipped.
+            cargo "+$toolchain" install --locked --root "$HOME/.cargo-tools" "$tool"
           done
+
+      - name: Save the compiled cargo tools
+        if: steps.tools.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cargo-tools
+          key: ${{ steps.tools.outputs.cache-primary-key }}
 
       - name: Install the pinned ast-grep
         run: |
