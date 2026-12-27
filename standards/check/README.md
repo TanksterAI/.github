@@ -57,6 +57,10 @@ created once, with `--init`, in a reviewed commit, and the row says so. When
 nothing could be compared (no baseline, unusable input) the row is a warning,
 and a failure where `strict_missing` is on.
 
+For TypeScript the step compares `lint-ratchet.json` and `eslint-suppressions.json` (summed per rule, so a moved file
+adds nothing) with the base in the same way. It runs no command: the repository's own lint scripts hold the code to
+those files. A repository with neither has no row.
+
 The command is handed a copy of the file as it was checked, so a change made to
 it while the tools run does not move the bar. The copy compared with is the one
 where the branch left the base. A branch behind a base that has since lowered a

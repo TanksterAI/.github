@@ -99,7 +99,7 @@ const ONLY = {
   imports: ["python"],
   deadcode: ["python"],
   ast: ["python", "rust", "go"],
-  ratchet: ["python", "rust", "go"],
+  ratchet: ["typescript", "python", "rust", "go"],
 };
 // The quality.json step a runnable step answers to for skip and advisory.
 const stepKey = (step) => (step === "lint:typed" ? "lint" : step);
@@ -1171,11 +1171,11 @@ function absentCommand(text, cwd, env) {
  * { fail } the bar was loosened, { unknown } it cannot be compared, { note }, { behind } the tip of the base has since
  * lowered it, or {}; with each, { file, text }: its name and the contents that were judged (null when there is none).
  */
-function baselineCheck(cwd, ref, command, from = null, tip = null) {
+function baselineCheck(cwd, ref, command, from = null, tip = null, toCounts = (json) => json) {
   const file = (/--baseline ([\w./-]+)/.exec(command || "") || [])[1] || "ratchet-baseline.json";
   const parse = (text) => {
     try {
-      const j = JSON.parse(text);
+      const j = toCounts(JSON.parse(text));
       return j &&
         typeof j === "object" &&
         !Array.isArray(j) &&
@@ -1230,6 +1230,38 @@ function baselineCheck(cwd, ref, command, from = null, tip = null) {
           behind: `${tip} has since lowered ${file} (${list(lowered, (k) => `${head[k]} -> ${count(latest, k)}`)}): this run compared with where the branch left it, so merge ${tip} in`,
         }
       : {},
+  );
+}
+
+// ESLint records findings per file; the debt is per rule, so a file that is moved or split adds none.
+function suppressionCounts(byFile) {
+  const total = new Map();
+  for (const rules of Object.values(byFile)) {
+    for (const [rule, entry] of Object.entries(rules)) {
+      if (!Number.isInteger(entry?.count) || entry.count < 0) return null;
+      total.set(rule, (total.get(rule) ?? 0) + entry.count);
+    }
+  }
+  return Object.fromEntries(total);
+}
+
+// TypeScript's two baselines, which its own lint scripts read: no command here needs to run to hold them to the base.
+const TS_BASELINES = [
+  ["lint-ratchet.json", undefined],
+  ["eslint-suppressions.json", suppressionCounts],
+];
+
+/** The verdicts of the TypeScript baselines that exist here or at the base, or null when there is none. */
+function typescriptDebt(cwd, ref, from, tip) {
+  const verdicts = TS_BASELINES.map(([file, toCounts]) =>
+    baselineCheck(cwd, ref, `--baseline ${file}`, from, tip, toCounts),
+  ).filter((v) => v.text !== null || v.fail);
+  if (!verdicts.length) return null;
+  return Object.fromEntries(
+    ["fail", "unknown", "note", "behind"].map((key) => [
+      key,
+      verdicts.flatMap((v) => v[key] ?? []).join("; "),
+    ]),
   );
 }
 
@@ -2963,6 +2995,25 @@ function mainRun(o, cwd, env, cleanups) {
         row.delegated_to = "coverage";
         row.detail = `run by the coverage step (${lang === "typescript" ? "test:coverage" : "pytest --cov"}); the suite runs once`;
         delegated.set(lang, row);
+        continue;
+      }
+      if (step === "ratchet" && lang === "typescript") {
+        const debt = typescriptDebt(cwd, mb || base, was, base);
+        if (!debt) {
+          rows.pop();
+          continue;
+        }
+        row.status = debt.fail
+          ? "fail"
+          : debt.unknown
+            ? cfg.strict_missing
+              ? "missing"
+              : "warn"
+            : debt.behind
+              ? "warn"
+              : "pass";
+        row.detail = [debt.fail, debt.unknown, debt.note, debt.behind].filter(Boolean).join("; ");
+        soften(row, step);
         continue;
       }
       let baseline = {};
