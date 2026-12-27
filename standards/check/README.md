@@ -48,6 +48,32 @@ it (`kill -9`, or a runner that escalates to it) can leave the running step
 orphaned, with no time limit left on it. Stop a run with one of the other
 signals. If it was killed, find the step's processes and end them by their ids.
 
+## Shipped UI is obfuscated
+
+The `obfuscation` step (default mode and the CI enforce lane) judges a
+repository once. One with no browser UI gets no row. A UI is an `index.html`, an
+extension `manifest.json`, or a `package.json` that depends on a UI framework
+(the list is `UI_PACKAGES` in `check.mjs`). Such a repository must name what
+browsers are sent in `shipped_ui`, or the step is MISSING, which `--enforce`
+fails. The step runs `npm run build`, reads the scripts in those directories
+(inline ones too) and fails when a source file's string literals are still there
+as written, or when source is committed inside them.
+
+To adopt:
+
+1. Add your bundler's obfuscator plugin to the build, for the browser bundle
+   only. With `javascript-obfuscator`, keep `stringArray` on (its default);
+   leave `selfDefending`, `debugProtection` and `renameGlobals` off so a strict
+   Content-Security-Policy still works. Minifying alone does not pass.
+2. Set `"shipped_ui": ["dist/client"]` (your output directories) in
+   `.github/quality.json`.
+3. Run `node standards/check/check.mjs --only obfuscation --enforce`.
+
+It does not see a UI that a server writes out of strings at run time (name a
+built directory in `shipped_ui` once there is one), a second UI left out of
+`shipped_ui`, or native apps. It is a check for forgetting, not proof of
+strength.
+
 ## The per-rule count baseline
 
 The `ratchet` step compares today's counts with `ratchet-baseline.json`. That

@@ -54,6 +54,7 @@ export const STEPS = [
   "coverage",
   "deps",
   "mutation",
+  "obfuscation",
 ];
 export const QUALITY_KEYS = [
   "$schema",
@@ -66,6 +67,7 @@ export const QUALITY_KEYS = [
   "lint_profile",
   "trunk",
   "edit_hook",
+  "shipped_ui",
 ];
 export const FLOOR_KEYS = ["coverage_lines", "mutation_score_min"];
 // fast = staged format and lint (pre-commit); full = the TypeScript `check` script's list plus the language-specific static
@@ -86,6 +88,7 @@ const MODES = {
     "test",
     "coverage",
     "deps",
+    "obfuscation",
   ],
 };
 // Which languages a step exists for; a step not listed exists for all of them.
@@ -141,11 +144,21 @@ export function validateQuality(q) {
     errs.push('"lint_scope" must be "diff" or "all"');
   if ("lint_profile" in q && (typeof q.lint_profile !== "string" || !q.lint_profile))
     errs.push('"lint_profile" must be a non-empty string');
+  if (
+    "shipped_ui" in q &&
+    (!Array.isArray(q.shipped_ui) || !q.shipped_ui.length || !q.shipped_ui.every(isSubdirectory))
+  )
+    errs.push('"shipped_ui" must be a non-empty list of directories below this one');
   if ("trunk" in q && typeof q.trunk !== "boolean") errs.push('"trunk" must be true or false');
   if ("edit_hook" in q && typeof q.edit_hook !== "boolean")
     errs.push('"edit_hook" must be true or false');
   return errs;
 }
+
+const isSubdirectory = (d) =>
+  typeof d === "string" &&
+  /^[^/-]/.test(d) &&
+  !d.split("/").some((part) => part === ".." || part === ".");
 
 /** `strict` is the default of strict_missing: false, and true under --enforce, where a check nobody could run must not pass. */
 export function withDefaults(q = {}, strict = false) {
@@ -188,6 +201,7 @@ export function ratchet(base, head, strict = false) {
     violations.push("ratchet: strict_missing was turned off");
   if (b.lint_scope === "all" && h.lint_scope !== "all")
     violations.push('ratchet: lint_scope went from "all" back to "diff"');
+  if (base.shipped_ui && !head.shipped_ui) violations.push("ratchet: shipped_ui was removed");
   if (base.edit_hook && !head.edit_hook) violations.push("ratchet: edit_hook was turned off");
   return { violations, effective: eff };
 }
@@ -1029,6 +1043,177 @@ function planStep(lang, step, ctx) {
   }
 
   return { status: "na", detail: "not defined" };
+}
+
+// ------------------------------------------------------------------ shipped UI
+
+// Shipped UI is obfuscated by default. It is judged by what was built, whichever tool built it: an obfuscator hides the
+// source's string literals, while a copy, a bundle or a minifier keeps them as they were written.
+const UI_PACKAGES = [
+  "react-dom",
+  "next",
+  "astro",
+  "vue",
+  "svelte",
+  "solid-js",
+  "preact",
+  "@angular/core",
+];
+const NOT_SHIPPED =
+  /(^|\/)(node_modules|standards|scripts|tests?|__tests__|e2e|fixtures|examples?|docs|stories)\/|\.(test|spec|stories|pw|config|d)\.[^/]+$/;
+const UI_SOURCE = /\.([cm]?[jt]sx?|vue|svelte|astro)$/;
+const BUILT_SCRIPT = /\.[cm]?js$/;
+const LITERAL = /(["'`])((?:(?!\1|\\|\$\{).){10,}?)\1/g;
+const NOT_LITERAL_LINE = /^\s*(\/\/|\/?\*|import\b|export\b.*\bfrom\b)/;
+// An obfuscator leaves some literals as they were (javascript-obfuscator moves three in four by default), so one file is
+// readable only when nearly all of a handful are there. Files too small to judge alone are judged together.
+const READABLE_SHARE = 0.8;
+const FILE_SAMPLE = 5;
+const POOLED_SAMPLE = 8;
+
+const readText = (file) => {
+  try {
+    return readFileSync(file, "utf8");
+  } catch {
+    return "";
+  }
+};
+
+/** Why this repository ships a browser UI, or null. */
+export function findUi(cwd, files) {
+  for (const f of files.filter((x) => !NOT_SHIPPED.test(x))) {
+    const name = basename(f);
+    if (name === "index.html") return f;
+    if (name === "manifest.json" && /"manifest_version"/.test(readText(join(cwd, f)))) return f;
+    if (name !== "package.json") continue;
+    let pkg;
+    try {
+      pkg = JSON.parse(readText(join(cwd, f)));
+    } catch {
+      continue;
+    }
+    const found = UI_PACKAGES.find((p) => pkg?.dependencies?.[p] || pkg?.devDependencies?.[p]);
+    if (found) return `${f} depends on ${found}`;
+  }
+  return null;
+}
+
+/** The scripts a browser would be sent from a built directory, inline ones included. */
+function shippedScripts(dir) {
+  let entries;
+  try {
+    entries = readdirSync(dir, { recursive: true, withFileTypes: true });
+  } catch {
+    return null;
+  }
+  const out = { pages: 0, scripts: [] };
+  for (const e of entries.filter((x) => x.isFile())) {
+    const text = () => readText(join(e.parentPath, e.name));
+    if (BUILT_SCRIPT.test(e.name)) out.scripts.push(text());
+    else if (e.name.endsWith(".html")) {
+      out.pages++;
+      for (const [, attrs, body] of text().matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script>/gi))
+        if (body.trim() && !/type\s*=\s*["']?[\w/+.-]*(json|speculationrules)/i.test(attrs))
+          out.scripts.push(body);
+    }
+  }
+  return out;
+}
+
+function literalsOf(text) {
+  const found = new Set();
+  for (const line of text.split("\n"))
+    if (!NOT_LITERAL_LINE.test(line)) for (const m of line.matchAll(LITERAL)) found.add(m[2]);
+  return [...found];
+}
+
+/** The source files whose literals are still readable in the shipped scripts, and how many literals there were. */
+export function readableSources(sources, shipped) {
+  const readable = [];
+  const small = { files: [], total: 0, seen: 0 };
+  let total = 0;
+  for (const { path, text } of sources) {
+    const literals = literalsOf(text);
+    const seen = literals.filter((l) => shipped.some((s) => s.includes(l))).length;
+    total += literals.length;
+    if (literals.length >= FILE_SAMPLE) {
+      if (seen >= literals.length * READABLE_SHARE) readable.push(path);
+    } else if (seen) {
+      small.files.push(path);
+      small.total += literals.length;
+      small.seen += seen;
+    }
+  }
+  if (small.seen >= POOLED_SAMPLE && small.seen >= small.total * READABLE_SHARE)
+    readable.push(...small.files);
+  return { readable, total };
+}
+
+/** The verdict on a UI repository: it builds it, then reads what the build left in quality.json's shipped_ui. */
+function judgeShippedUi({ cwd, files, shipped, why, build }) {
+  if (!shipped)
+    return {
+      status: "missing",
+      detail: `this repository ships a UI (${why}) but quality.json names no "shipped_ui" directory`,
+    };
+  const built = build();
+  if (built && built.status !== "pass")
+    return { status: "fail", detail: `npm run build: ${built.detail}` };
+  const dirs = shipped.map((d) => d.replace(/\/+$/, ""));
+  const below = (f) => dirs.some((d) => f.startsWith(`${d}/`));
+  const committed = files.tracked.find((f) => below(f) && UI_SOURCE.test(f));
+  if (committed)
+    return {
+      status: "fail",
+      detail: `${committed} is shipped as it was written: build into another directory`,
+    };
+  const scripts = [];
+  for (const d of dirs) {
+    const found = shippedScripts(join(cwd, d));
+    if (!found || (!found.pages && !found.scripts.length))
+      return { status: "missing", detail: `"${d}" holds no built script or page` };
+    scripts.push(...found.scripts);
+  }
+  if (!scripts.length) return { status: "pass", detail: "no script is shipped" };
+  const sources = files.all
+    .filter((f) => UI_SOURCE.test(f) && !NOT_SHIPPED.test(f) && !below(f))
+    .map((path) => ({ path, text: readText(join(cwd, path)) }));
+  const { readable, total } = readableSources(sources, scripts);
+  if (readable.length)
+    return {
+      status: "fail",
+      detail: `shipped readable: ${readable.slice(0, 5).join(", ")}${readable.length > 5 ? ` and ${readable.length - 5} more` : ""}`,
+    };
+  if (total < FILE_SAMPLE)
+    return {
+      status: "missing",
+      detail: "too few string literals in the source to judge the build",
+    };
+  return { status: "pass", detail: `${scripts.length} shipped script(s) do not show the source` };
+}
+
+/** The obfuscation row, or null for a repository with no UI. */
+function shippedUiRow({ cwd, shipped, env, toStderr }) {
+  const list = (...args) => names(git(cwd, "ls-files", "-z", ...args));
+  const tracked = list("--cached");
+  const all = list("--cached", "--others", "--exclude-standard");
+  const row = { language: "repo", step: "obfuscation" };
+  if (!tracked || !all)
+    return { ...row, status: "missing", detail: "git could not list the files" };
+  const why = shipped ? "shipped_ui" : findUi(cwd, all);
+  if (!why) return null;
+  const build = () => {
+    let pkg = {};
+    try {
+      pkg = JSON.parse(readText(join(cwd, "package.json")));
+    } catch {
+      /* no package.json: nothing to build */
+    }
+    return pkg.scripts?.build
+      ? runCmd(["npm", "run", "--silent", "build"], cwd, env, toStderr)
+      : null;
+  };
+  return { ...row, ...judgeShippedUi({ cwd, files: { tracked, all }, shipped, why, build }) };
 }
 
 // ---------------------------------------------------------------------- running
@@ -2638,7 +2823,7 @@ const HELP = `usage: node check.mjs [mode] [options]
 modes (default: everything except mutation)
   --fast        format + lint on staged files; untyped lint tier only   (pre-commit)
   --full        format, lint (typed rules too), typecheck, test          (pre-push)
-  (default)     --full plus knip (TypeScript) and deps (Rust); coverage runs the suite once instead of test   (CI)
+  (default)     --full plus knip (TypeScript), deps (Rust) and the shipped-UI build (obfuscation); coverage runs the suite once instead of test   (CI)
   --only STEPS  run just these steps (comma-separated; STEPS or lint:typed), whatever the mode
   --mutation    also run the diff-scoped mutation step (opt-in, advisory unless quality.json says otherwise)
   --preflight   branch fresh? tools present? quality.json and limits; always exits 0
@@ -2928,6 +3113,8 @@ function mainRun(o, cwd, env, cleanups) {
       toml: LANG_DIR[lang] ? loadLang(scriptDir, lang) : null,
     };
     for (const step of stepsWanted) {
+      // Judged once for the repository, after the languages.
+      if (step === "obfuscation") continue;
       if (ONLY[step] && !ONLY[step].includes(lang)) continue;
       const row = { language: lang, step, status: "skip", detail: "" };
       rows.push(row);
@@ -3036,6 +3223,17 @@ function mainRun(o, cwd, env, cleanups) {
         t.detail = `run by the coverage step; ${row.status === "pass" ? "passed" : row.status === "missing" ? "the coverage step could not run" : row.status}${row.detail ? ` (${row.detail})` : ""}`;
       }
       if (row.status !== "missing") floorNote(lang, step);
+    }
+  }
+
+  if (stepsWanted.includes("obfuscation") && repo) {
+    const row = shippedUiRow({ cwd, shipped: cfgFile.raw.shipped_ui, env: env2, toStderr });
+    if (row && cfg.skip.includes(row.step))
+      rows.push({ ...row, status: "skip", detail: "skipped in quality.json" });
+    else if (row) {
+      soften(row, row.step);
+      if (row.status !== "missing") executed++;
+      rows.push(row);
     }
   }
 
