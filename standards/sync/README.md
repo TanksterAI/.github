@@ -31,6 +31,19 @@ Flags: `--standards <dir>` (default: the `standards/` directory this script live
 
 Text that comes from the target repository is printed with its control characters escaped.
 
+## Adopting a Node repository
+
+`adopt.ts` does the whole first adoption in one run, and can be run again:
+
+```sh
+node standards/sync/adopt.ts --target ../some-repo --commit --verbatim path/to/a/copied-file.ts
+```
+
+It runs this sync without the agent configuration, merges `package.json`, records the debt baseline once, and adds a
+`quality` job (pinned to this checkout's commit) that `ci-gate` needs. The job also fails a pull request that raises a
+recorded count. The header of `adopt.ts` lists its options and exit codes. Node repositories with a `package.json` at
+the root and a `ci-gate` job only.
+
 ## What it manages
 
 `manifest.json` lists the files per language. Each file has a mode:
