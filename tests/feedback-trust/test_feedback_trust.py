@@ -231,7 +231,10 @@ class Jobs(unittest.TestCase):
 
     def test_nothing_runs_git_after_claude_in_its_job(self):
         after = job("address").split("anthropics/claude-code-action@")[1]
-        self.assertNotRegex(after.split("      - name: Collect the changes")[1], r"\bgit\b")
+        # Every later step, whole; the Claude step's own inputs end where the next step starts.
+        later = after[after.index("\n      - "):]
+        self.assertIn("- name: Collect the changes", later)
+        self.assertNotRegex(later, r"\bgit\b")
 
     def test_claude_is_not_asked_what_to_resolve(self):
         text = " ".join(WORKFLOW.read_text().split())
