@@ -42,6 +42,16 @@ test('CHECK_PASS_ENV passes named, non-secret-looking variables through', () => 
   assert.ok(!seen.includes(SECRET), 'secret-looking names are refused even when listed');
 });
 
+test('enforced, a UV_ variable that CHECK_PASS_ENV names and --enforce drops is said so, without its value', () => {
+  const dir = makeRepo({ 'package.json': TS_PKG });
+  const env = { CHECK_PASS_ENV: 'UV_HTTP_RETRIES', UV_HTTP_RETRIES: 'retries-value' };
+  const note = /CHECK_PASS_ENV names UV_HTTP_RETRIES, which --enforce does not pass/;
+  const hard = run(dir, ['--enforce', '--base', 'main'], { bin: makeTools(['npm']).bin, env });
+  assert.match(hard.all, note);
+  assert.doesNotMatch(hard.all, /retries-value/);
+  assert.doesNotMatch(run(dir, ['--base', 'main'], { bin: makeTools(['npm']).bin, env }).all, note);
+});
+
 test('works with no network: the script has no network imports and no fetch', () => {
   const src = readFileSync(CHECK, 'utf8');
   assert.doesNotMatch(src, /node:https?['"]|node:net['"]|node:dns['"]|\bfetch\(|XMLHttpRequest|WebSocket/);

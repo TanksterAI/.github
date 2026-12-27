@@ -78,7 +78,12 @@ exit 0
 let bare = null;
 const bareCheck = () => (bare ??= installCheck({ commands: null, versions: null }));
 
-/** Run check.mjs in `cwd`. PATH is the shim dir plus the system dirs (git lives there). */
+/**
+ * Run check.mjs in `cwd`. PATH is the shim dir plus the system dirs (git lives there).
+ * @param {string} cwd
+ * @param {string[]} [args]
+ * @param {{ bin?: string, env?: Record<string, string>, script?: string }} [options]
+ */
 export function run(cwd, args = [], { bin, env = {}, script = bareCheck() } = {}) {
   const r = spawnSync(process.execPath, [script, ...args], {
     cwd,
@@ -100,6 +105,7 @@ export const exists = existsSync;
  * check.mjs reads the Rust commands from standards/rust/ NEXT TO ITSELF (never from the repository
  * being checked: that copy can be a pull request's own). So a Rust test installs a copy of check.mjs
  * into a throw-away standards/ tree that holds the given commands.toml and versions.toml, and runs that.
+ * @param {{ commands?: string | null, versions?: string | null, limits?: string | null, python?: object | null, go?: object | null, patch?: (source: string) => string }} [options]
  */
 export function installCheck({ commands = realRust().commands.text, versions = realRust().versions.text, limits = null, python = null, go = null, patch = (source) => source } = {}) {
   const root = tempDir('check-install-');
