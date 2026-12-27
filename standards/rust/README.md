@@ -143,7 +143,9 @@ Use 0.1.0 or later: earlier releases under that name are an older community SDK.
 Pin it exactly (`=` before the version in `Cargo.toml`) and commit
 `Cargo.lock`: it is in public beta, and before its first stable release a minor
 release may break the build. Upgrade it in its own pull request; the Renovate
-presets give it one and never automerge it.
+presets give it one and never automerge it. They also label
+it `needs-human-review`, the default opt-out label of `auto-merge-gate.yml`; a
+repository that gave the gate another label adds that one itself.
 
 Adopting it also needs the `CDLA-Permissive-2.0` licence allowed, for
 `webpki-root-certs`, which the SDK's HTTP stack brings in. The baseline

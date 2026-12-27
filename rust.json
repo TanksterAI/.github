@@ -19,12 +19,13 @@
       "automerge": true
     },
     {
-      "description": "The official Claude SDK for Rust: its own pull request, never automerged (as in default.json). Keep this after the patch rule above, which would otherwise group and automerge it.",
+      "description": "The official Claude SDK for Rust: its own pull request, never automerged, and labelled so that auto-merge-gate.yml leaves it alone (as in default.json). Keep this after the patch rule above, which would otherwise group and automerge it.",
       "matchManagers": ["cargo"],
       "matchPackageNames": ["anthropic"],
       "groupName": null,
       "groupSlug": null,
-      "automerge": false
+      "automerge": false,
+      "addLabels": ["needs-human-review"]
     }
   ]
 }
