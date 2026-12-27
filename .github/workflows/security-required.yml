@@ -15,10 +15,6 @@ on:
 permissions:
   contents: read
 
-concurrency:
-  group: security-required-${{ github.ref }}
-  cancel-in-progress: true
-
 jobs:
   security:
     # By full name, not ./: the run belongs to the repository being checked.
