@@ -52,8 +52,9 @@ signals. If it was killed, find the step's processes and end them by their ids.
 
 The `obfuscation` step (default mode and the CI enforce lane) judges a
 repository once. One with no browser UI gets no row. A UI is an `index.html`, an
-extension `manifest.json`, or a `package.json` that depends on a UI framework
-(the list is `UI_PACKAGES` in `check.mjs`). Such a repository must name what
+extension `manifest.json`, a `package.json` that depends on a UI framework
+(the list is `UI_PACKAGES` in `check.mjs`), or source that writes a page with a
+`<script>` in it. Such a repository must name what
 browsers are sent in `shipped_ui`, or the step is MISSING, which `--enforce`
 fails. The step runs `npm run build`, reads the scripts in those directories
 (inline ones too) and fails when a source file's string literals are still there
@@ -69,9 +70,10 @@ To adopt:
    `.github/quality.json`.
 3. Run `node standards/check/check.mjs --only obfuscation --enforce`.
 
-It does not see a UI that a server writes out of strings at run time (name a
-built directory in `shipped_ui` once there is one), a second UI left out of
-`shipped_ui`, or native apps. It is a check for forgetting, not proof of
+A server that writes its page's script itself has to move that script into a
+file its build obfuscates into a `shipped_ui` directory: the server's own bundle
+is not one. The check does not see a second UI left out of `shipped_ui`, or
+native apps. It is a check for forgetting, not proof of
 strength.
 
 ## The per-rule count baseline

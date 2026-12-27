@@ -69,3 +69,12 @@ test('shipped_ui cannot be removed, and must stay below the repository', async (
   assert.match(ratchet(quality, { version: 1 }).violations.join(), /shipped_ui was removed/);
   for (const bad of [[], ['../x'], ['/x'], ['.'], 'dist']) assert.notDeepEqual(validateQuality({ version: 1, shipped_ui: bad }), []);
 });
+
+test('a server that writes its page with a script is a UI; a JSON-LD block is not', async () => {
+  const { findUi } = await import('../check.mjs');
+  const found = (text) => findUi(makeRepo({ 'src/page.ts': text }), ['src/page.ts']);
+  assert.ok(found('const page = `<script>${APP}</script>`;\n'));
+  assert.ok(found('const page = `\n<script>\ngo();\n</script>`;\n'));
+  assert.equal(found('const ld = `<script type="application/ld+json">${data}</script>`;\n'), null);
+  assert.equal(found('const banned = /<script|<style/;\n'), null);
+});

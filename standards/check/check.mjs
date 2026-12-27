@@ -1062,6 +1062,9 @@ const UI_PACKAGES = [
 const NOT_SHIPPED =
   /(^|\/)(node_modules|standards|scripts|tests?|__tests__|e2e|fixtures|examples?|docs|stories)\/|\.(test|spec|stories|pw|config|d)\.[^/]+$/;
 const UI_SOURCE = /\.([cm]?[jt]sx?|vue|svelte|astro)$/;
+// A page a server writes with its script inside: `<script>` at the end of a line, or filled from a variable.
+const INLINE_SCRIPT = /<script(?![^>\n]*json)[^>\n]*>(\$\{|\{[A-Za-z_]|[ \t]*\r?$)/m;
+const SERVER_SOURCE = /\.([cm]?[jt]sx?|py)$/;
 const BUILT_SCRIPT = /\.[cm]?js$/;
 const LITERAL = /(["'`])((?:(?!\1|\\|\$\{).){10,}?)\1/g;
 const NOT_LITERAL_LINE = /^\s*(\/\/|\/?\*|import\b|export\b.*\bfrom\b)/;
@@ -1085,6 +1088,8 @@ export function findUi(cwd, files) {
     const name = basename(f);
     if (name === "index.html") return f;
     if (name === "manifest.json" && /"manifest_version"/.test(readText(join(cwd, f)))) return f;
+    if (SERVER_SOURCE.test(name) && INLINE_SCRIPT.test(readText(join(cwd, f))))
+      return `${f} writes a page with a script`;
     if (name !== "package.json") continue;
     let pkg;
     try {
