@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { chmodSync, copyFileSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
-import { CHECK, git, installCheck, exists, landed, makeRepo, makeTools, realPython, run, tempDir, TS_FULL, TS_PKG, write } from './helpers.mjs';
+import { CHECK, git, installCheck, exists, landed, makeRepo, makeTools, realGo, realPython, run, tempDir, TS_FULL, TS_PKG, write } from './helpers.mjs';
 
 const ALL = ['npm', 'python3', 'python', 'ruff', 'mypy', 'pytest', 'mutmut', 'cargo'];
 const q = (o = {}) => ({ version: 1, ...o });
@@ -151,12 +151,12 @@ test('enforced, a run of no step fails: --fast in a CI checkout, a repository wi
   assert.match(run(off, ['--enforce', '--base', 'main'], { bin: makeTools(ALL).bin }).out, /--enforce: no step ran/);
 });
 
-test('enforced, a missing script or tool fails unless the base says otherwise', () => {
+test('enforced, a missing script or tool fails, whatever the base says', () => {
   const dir = topic({ 'package.json': TS_PKG });
   assert.equal(run(dir, ['--base', 'main'], { bin: makeTools(ALL).bin }).code, 0);
   assert.equal(run(dir, ['--enforce', '--base', 'main'], { bin: makeTools(ALL).bin }).code, 1);
   const lax = topic({ 'package.json': TS_PKG, '.github/quality.json': q({ strict_missing: false }) });
-  assert.equal(run(lax, ['--enforce', '--base', 'main'], { bin: makeTools(ALL).bin }).code, 0, 'reviewed on the base');
+  assert.equal(run(lax, ['--enforce', '--base', 'main'], { bin: makeTools(ALL).bin }).code, 1, 'the base cannot switch it off');
 });
 
 test('enforced, manifests only in a subdirectory fail: nothing was found to check', () => {
@@ -520,7 +520,7 @@ function counting(during, helper = null) {
   write(dirname(dirname(script)), 'lint/ratchet.py', readFileSync(join(import.meta.dirname, '../../lint/ratchet.py'), 'utf8'));
   const t = makeTools(['uv', 'python', 'python3']);
   const real = spawnSync('sh', ['-c', 'command -v python3'], { encoding: 'utf8' }).stdout.trim();
-  const python_ = helper ?? `"run --frozen python "*) shift 3; exec "${real}" "$@";;`;
+  const python_ = helper ?? `"run --locked python "*) shift 3; exec "${real}" "$@";;`;
   shim(t.bin, 'uv', `case "$*" in *"ruff check"*) ${during}; echo '[{"code":"E501"},{"code":"E501"}]';; ${python_} esac\nexit 0`);
   shim(t.bin, 'python', 'exit 127');
   shim(t.bin, 'python3', 'exit 127');
@@ -556,7 +556,7 @@ test('a branch level with its base is told nothing of the sort', () => {
 });
 
 test('a uv that cannot start the helper is a failure, though it exits with the code for "nothing compared"', () => {
-  const r = counting(':', '"run --frozen python "*) echo "error: failed to sync" >&2; exit 2;;');
+  const r = counting(':', '"run --locked python "*) echo "error: failed to sync" >&2; exit 2;;');
   assert.equal(r.code, 1, r.all);
   assert.match(r.out, /FAIL\s+python\s+ratchet\s+ratchet: exit 1/);
 });
@@ -577,4 +577,13 @@ test('enforced, a step the base branch already skips is still skipped, command f
   const r = run(dir, ['--enforce', '--base', 'main'], { bin: makeTools(ALL).bin });
   assert.equal(r.code, 0, r.all);
   assert.match(r.out, /SKIP\s+python\s+imports\s+skipped in quality\.json/);
+});
+
+test('go: under --enforce, deleting .go-arch-lint.yml does not turn the layer check into a silent skip', () => {
+  const script = installCheck({ go: { commands: realGo().commands.text, versions: realGo().versions.text } });
+  const dir = topic({ 'go.mod': 'module x\n\ngo 1.0\n', 'a.go': 'package x\n', '.go-arch-lint.yml': 'version: 3\n' });
+  rmSync(join(dir, '.go-arch-lint.yml')); commit(dir);
+  const r = run(dir, ['--enforce', '--only', 'arch', '--base', 'main'], { bin: makeTools(['go', 'go-arch-lint']).bin, script });
+  assert.equal(r.code, 1, r.all);
+  assert.match(r.out, /MISSING\s+go\s+arch\s+the base has \.go-arch-lint\.yml/);
 });

@@ -16,6 +16,7 @@ on:
       - "standards/template/common/quality.json"
       - ".github/actions/node-stable/**"
       - ".github/actions/quality/**"
+      - ".github/workflows/rust-ci.yml"
       - ".github/workflows/standards-check.yml"
   workflow_dispatch:
 
@@ -46,6 +47,13 @@ jobs:
       - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
         with:
           python-version: "3.x"
+
+      # The lock tests run the real uv: a shim cannot show what uv itself lets through.
+      - name: Install the pinned uv
+        run: |
+          set -euo pipefail
+          v=$(python -c "import tomllib; print(tomllib.load(open('standards/python/versions.toml','rb'))['tools']['uv'])")
+          python -m pip install --quiet "uv==$v"
 
       - name: Type-check the TypeScript tests
         run: |
