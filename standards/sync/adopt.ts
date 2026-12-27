@@ -226,11 +226,14 @@ function adopt({ target, verbatim, commit, install }: Options): void {
   const fragment = JSON.parse(run(process.execPath, [join(standards, "typescript", "package-fragment.mjs"), profile], { quiet: true }));
   const merged = mergePackage(readJson(at("package.json")), fragment);
   writeJson(at("package.json"), merged.pkg);
-  if (merged.nodeTest && first) {
-    const stryker = readJson(join(standards, "typescript", "stryker.config.command-runner.example.json"));
-    // The repository's own test script may build first; a bare \`node --test\` would not.
-    stryker.commandRunner.command = "npm test";
-    writeJson(at("stryker.config.json"), stryker);
+  if (merged.nodeTest) {
+    // The repository's own test script may build first, which a bare `node --test` would not.
+    if (first) cpSync(join(standards, "typescript", "stryker.config.command-runner.example.json"), at("stryker.config.json"));
+    const stryker = existsSync(at("stryker.config.json")) ? readJson(at("stryker.config.json")) : {};
+    if (stryker.commandRunner?.command === "node --test") {
+      stryker.commandRunner.command = "npm test";
+      writeJson(at("stryker.config.json"), stryker);
+    }
   }
 
   // 4. Typed lint must see every tsconfig; the project service only finds tsconfig.json.
