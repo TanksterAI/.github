@@ -19,6 +19,8 @@ on:
       - ".github/**"
       - "*.json"
       - "tests/**"
+      - "plugins/**"
+      - ".claude-plugin/**"
       - "test/**"
       - "scripts/**"
   workflow_dispatch:
@@ -171,6 +173,21 @@ jobs:
       - name: Test the verification rules
         if: ${{ !cancelled() }}
         run: python3 -m unittest discover -s tests/verification -v
+
+      # The agent plugin's hooks, run as an agent runs them, under the latest
+      # stable Node.
+      - name: Resolve Node for the plugin tests
+        if: ${{ !cancelled() }}
+        id: stable
+        uses: ./.github/actions/node-stable
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        if: ${{ !cancelled() }}
+        with:
+          node-version: ${{ steps.stable.outputs.version }}
+          package-manager-cache: false
+      - name: Test the no-new-js plugin
+        if: ${{ !cancelled() }}
+        run: node --test plugins/no-new-js/test/*.test.ts
 
   # The whole reusable workflow, as consumers get it, over this repository.
   workflows-lint:

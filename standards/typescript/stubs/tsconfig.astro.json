@@ -1,6 +1,6 @@
 {
   "extends": ["astro/tsconfigs/strictest", "./tsconfig.bundler.shared.json"],
-  "compilerOptions": { "lib": ["ES2024", "DOM", "DOM.Iterable"] },
+  "compilerOptions": { "lib": ["ES2025", "DOM", "DOM.Iterable"] },
   "include": [".astro/types.d.ts", "**/*"],
   "exclude": ["dist"]
 }

@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# ruff: noqa: E501, EXE001, FURB167, RUF100, TRY004  # reason: managed file, linted in the standards
+# fmt: off
 """Generate a diff-scoped mutmut config from `git diff --name-only -z`.
 
 mutmut 3 has no "only the changed files" flag. It reads `only_mutate` (glob

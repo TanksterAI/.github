@@ -4,6 +4,8 @@ import { basename, join } from 'node:path';
 import { test } from 'node:test';
 import { pathToFileURL } from 'node:url';
 import { hollow, unrun } from './eslint.cases.mjs';
+import * as modern from './eslint.cases.modern.ts';
+import { heldWhole, written } from './eslint.cases.written.ts';
 import { bin, eslint, exec, makeLintProject, run, write } from './helpers.mjs';
 
 /** Untyped rules run in the fast tier. Each case: a rule id, a bad file and a good one. */
@@ -106,6 +108,23 @@ const untyped = [
   },
 ];
 
+untyped.push(...modern.untyped, ...heldWhole);
+
+// match() or P under another name, where the rules would not know them.
+untyped.push(
+  ...[
+    "import { match, P } from 'ts-pattern';\n\nexport const Q = P;\n",
+    "import * as tp from 'ts-pattern';\n\nexport const Q = tp.P;\n",
+    "import { match, P } from 'ts-pattern';\n\nconst Q = P as typeof P;\nexport { Q };\n",
+    "import * as tp from 'ts-pattern';\n\nexport default tp.P;\n",
+    "import * as tp from 'ts-pattern';\n\nimport m = tp.match;\nexport const a = m(mode).run();\n",
+  ].map((bad) => ({
+    rule: 'house/exhaustive-match',
+    bad,
+    good: "import { match, P } from 'ts-pattern';\n\nconst { number } = P;\nexport const a = match(mode).with(P.string, () => 1).with(number, () => 2).exhaustive();\n",
+  })),
+);
+
 /** Lints every case in one project, so the tool starts once, and returns the rules per file. */
 const judge = (table, tier) => {
   const dir = makeLintProject();
@@ -142,7 +161,9 @@ provenIn('untyped', [...untyped, ...hollow, ...unrun]);
 test('every configured rule has a case, so none can be switched off unnoticed', async () => {
   const dir = makeLintProject();
   const config = await import(pathToFileURL(join(dir, 'eslint.shared.mjs')).href);
-  const on = config.typed.flatMap((entry) =>
+  // The preset is typescript-eslint's to define; it is held to being on by the test below.
+  const own = config.typed.filter((entry) => entry.name !== 'house/strict-type-checked');
+  const on = own.flatMap((entry) =>
     Object.entries(entry.rules ?? {})
       .filter(([, level]) => level !== 'off')
       .map(([rule]) => rule),
@@ -198,7 +219,11 @@ const typed = [
   },
 ];
 
+typed.push(...modern.typed, ...written);
+
 provenIn('typed', typed);
+
+provenIn('typed', modern.strict);
 
 test('the clean repository passes both tiers', () => {
   const dir = makeLintProject();
