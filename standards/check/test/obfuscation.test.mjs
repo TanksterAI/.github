@@ -305,9 +305,22 @@ test('a source map in a block comment with code right after it fails', () => {
   }
 });
 
+test('a closing mark quoted or commented inside a template block does not end it', async () => {
+  const { findUi } = await import('../check.mjs');
+  const blocks = [
+    '<?php $x = "?>"; ?>', "<?php $x = '?>'; ?>", '<?= "a\\"?>" ?>', '<?php $x = `?>`; ?>', '<?php /* ?> */ ?>',
+    "<?php /* isn't */ ?>", "<?php // isn't ?>", "<?php # isn't\n$x = 1; ?>", '<?php #[A("?>")] ?>', '<?= $a / 2 ?>',
+    "<%# isn't %>", '<%= "a" %>',
+  ];
+  for (const block of blocks) {
+    const page = `<body><script ${block} nonce="n">go()</script></body>`;
+    assert.ok(findUi(makeRepo({ 'views/a.ejs': page }), ['views/a.ejs']), block);
+  }
+});
+
 test('a script tag full of template blocks that never closes is read at once', async () => {
   const { findUi } = await import('../check.mjs');
-  for (const block of ['<%=nonce%>', '<?=$nonce?>']) {
+  for (const block of ['<%=nonce%>', '<?=$nonce?>', '<?="?>"?>', '<?/*?>*/?>', "<?//'?>"]) {
     const dir = makeRepo({ 'views/a.ejs': `<script ${block.repeat(30)}`, 'views/b.ejs': `<script ${block.repeat(30)}>go()</script>` });
     const started = performance.now();
     assert.equal(findUi(dir, ['views/a.ejs']), null, block);

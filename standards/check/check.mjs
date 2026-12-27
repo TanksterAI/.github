@@ -1075,10 +1075,24 @@ const SERVER_SOURCE = /\.([cm]?[jt]sx?|py|rb|go|rs|php)$/;
 const PAGE = /\.(html?|hbs|handlebars|ejs|njk|j2|jinja2?|liquid|mustache)$/;
 // A script tag in a page, and in the source of a server that writes one: there, one with its code in it.
 // Tags are read attribute by attribute: data is told by the script's type alone, and neither a data-type nor a quoted
-// value is one. A template's own tags may sit among the attributes, each ending at its first closing mark: one that
-// could run on into the next would take exponential time over a tag that never closes.
-const SCRIPT_TAG =
-  /<script(?=[\s/>])((?:"[^"]*"|'[^']*'|<%(?:(?!%>)[\s\S])*%>|<\?(?:(?!\?>)[\s\S])*\?>|[^"'<>])*)>/gi;
+// value is one. A template's own tags may sit among the attributes. `<%` ends at its first `%>`, as ERB and EJS end it;
+// `<?` ends at its first `?>` outside a string or comment. Each block can be read only one way: one that could run on
+// into the next would take exponential time over a tag that never closes.
+const PHP_BLOCK = [
+  /"(?:\\[\s\S]|[^"\\])*"/,
+  /'(?:\\[\s\S]|[^'\\])*'/,
+  /`(?:\\[\s\S]|[^`\\])*`/,
+  /\/\*(?:(?!\*\/)[\s\S])*\*\//,
+  // A line comment ends with its line or its block.
+  /(?:\/\/|#(?!\[))(?:(?!\?>)[^\n])*(?=\n|\?>)/,
+  /(?!\?>|\/[/*]|#(?!\[))[^"'`]/,
+]
+  .map((part) => part.source)
+  .join("|");
+const SCRIPT_TAG = new RegExp(
+  String.raw`<script(?=[\s/>])((?:"[^"]*"|'[^']*'|<%(?:(?!%>)[\s\S])*%>|<\?(?:${PHP_BLOCK})*\?>|[^"'<>])*)>`,
+  "gi",
+);
 const ATTRIBUTE = /([^\s"'=/<>]+)(?:\s*=\s*("[^"]*"|'[^']*'|[^\s>]+))?/g;
 const attributes = (tag) =>
   new Map(
