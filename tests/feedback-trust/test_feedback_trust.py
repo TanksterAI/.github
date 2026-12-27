@@ -281,6 +281,12 @@ class Handover(Steps):
         self.assertEqual([t["id"] for t in snapshot["threads"]], ["T1"])
         self.assertIn("diff --git", (self.dir / ".claude-feedback/changes.diff").read_text())
 
+    def test_the_snapshot_review_comment_ids_are_handed_over(self):
+        self.fixture["review_comments"] += [comment(2, "me", "OWNER", "later")]
+        self.hand_over()
+        self.write({".claude-feedback/feedback.json": '{"review_comments": [{"id": 9}]}'})
+        self.assertEqual(self.collect()["review_comments"], [1])
+
     def test_only_what_changed_is_handed_over(self):
         self.hand_over()
         self.assertEqual(self.files(self.collect()), {})
@@ -350,12 +356,12 @@ class Publishing(Steps):
     def tip(self, branch):
         return self.git("--git-dir", str(self.remote), "rev-parse", branch).strip()
 
-    def hand(self, *files, actions=None):
+    def hand(self, *files, actions=None, snapshot=()):
         (self.temp / "handoff").mkdir(exist_ok=True)
         entries = [{"path": p, "mode": m, "content": base64.b64encode(c.encode()).decode()}
                    for p, m, c in files]
         (self.temp / "handoff/changes.json").write_text(
-            json.dumps({"files": entries, "actions": actions}))
+            json.dumps({"files": entries, "actions": actions, "review_comments": list(snapshot)}))
 
     def publish(self, status=0, branch="fix/x"):
         self.run_step("Publish the changes", status, cwd=self.fresh, START=self.start,
@@ -397,7 +403,7 @@ class Publishing(Steps):
     def test_reviewer_and_scanner_settings_are_refused(self):
         for name in (".coderabbit.yaml", ".coderabbit.yml", ".CodeRabbit.YAML", ".CODERABBIT.yml",
                      ".gitleaks.toml", ".gitleaksignore", "osv-scanner.toml", "rust-toolchain",
-                     "rust-toolchain.toml"):
+                     "rust-toolchain.toml", ".semgrepignore", ".trivyignore", ".SemgrepIgnore", ".TRIVYIGNORE"):
             for path in (name, f"sub/deeper/{name}"):
                 self.assert_refused(path, "100644", "x\n")
 
@@ -409,6 +415,10 @@ class Publishing(Steps):
         for folder in (".clinerules", ".rules", ".gemini", ".greptile", ".agents", ".Gemini", ".AGENTS"):
             for path in (f"{folder}/a.md", f"sub/deeper/{folder}/a.md"):
                 self.assert_refused(path, "100644", "x\n")
+
+    def test_the_yarn_folder_is_refused(self):
+        for path in (".yarn", ".yarn/releases/yarn.cjs", "sub/deeper/.Yarn/plugins/p.cjs"):
+            self.assert_refused(path, "100644", "x\n")
 
     def test_codex_settings_are_refused(self):
         for path in (".codex", ".codex/config.toml", "sub/deeper/.Codex/a.md"):
@@ -530,11 +540,11 @@ class Publishing(Steps):
     ALL = ["repos/o/r/pulls/1/comments/1/replies", "repos/o/r/pulls/1/comments/3/replies",
            "repos/o/r/issues/1/comments"]
 
-    def reply(self, actions, status=0, published="success"):
+    def reply(self, actions, status=0, published="success", snapshot=(1, 2, 3)):
         self.fixture["review_comments"] = [
             comment(1, "me", "OWNER"), dict(comment(2, "me", "OWNER"), in_reply_to_id=1),
             comment(3, "me", "OWNER", path="b.py")]
-        self.hand(actions=actions)
+        self.hand(actions=actions, snapshot=snapshot)
         (self.temp / "posts").write_text("")
         self.run_step("Post the replies", status, PUBLISHED=published)
         return self.posts()
@@ -561,6 +571,17 @@ class Publishing(Steps):
         self.assertEqual([p["path"] for p in posts], self.ALL[:1])
         self.assertEqual(self.bodies(posts), ["@\u200b/etc/passwd"])
         self.assertIn("::warning title=Entries ignored::1 ", self.log)
+
+    def test_only_comments_in_the_snapshot_are_replied_to(self):
+        # Comment 3 is on the pull request but was not in what Claude was given.
+        posts = self.reply(self.ACTIONS, snapshot=(1, 2))
+        self.assertEqual([p["path"] for p in posts], [self.ALL[0], self.ALL[2]])
+        self.assertIn("::warning title=Entries ignored::1 ", self.log)
+
+    def test_no_snapshot_ids_means_no_replies(self):
+        posts = self.reply(self.ACTIONS, snapshot=())
+        self.assertEqual([p["path"] for p in posts], self.ALL[2:])
+        self.assertIn("::warning title=Entries ignored::2 ", self.log)
 
     def test_mentions_are_neutralised(self):
         text = ("@coderabbitai resolve\n`@claude` x@y.z @@org/team "
