@@ -332,3 +332,15 @@ test('any ticket-shaped token in the shipped tree is flagged, whatever the team 
     assert.doesNotMatch(text, ticket, `${file}: ticket-shaped token`);
   }
 });
+
+test('no stub holds a repository to an older language library than the shared config', () => {
+  const year = (file) =>
+    readFileSync(join(import.meta.dirname, '..', file), 'utf8').match(/"ES(\d{4})"/)?.[1];
+  const shared = year('tsconfig.shared.json');
+  for (const name of readdirSync(join(import.meta.dirname, '..', 'stubs')).filter((file) =>
+    file.startsWith('tsconfig'),
+  )) {
+    const own = year(join('stubs', name));
+    if (own !== undefined) assert.equal(own, shared, name);
+  }
+});

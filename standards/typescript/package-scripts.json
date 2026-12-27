@@ -30,6 +30,7 @@
         "check": "npm run lint && npm run format:check && npm run typecheck && npm run test",
         "check:full": "npm run lint && npm run format:check && npm run typecheck && npm run test:coverage && npm run test:mutation:diff"
       },
+      "dependencies": ["ts-pattern"],
       "devDependencies": [
         "@ast-grep/cli",
         "@biomejs/biome",
@@ -44,6 +45,7 @@
         "eslint",
         "eslint-plugin-functional",
         "eslint-plugin-sonarjs",
+        "eslint-plugin-unicorn",
         "fast-check",
         "knip",
         "lefthook",
@@ -77,6 +79,7 @@
         "check": "npm run lint && npm run format:check && npm run typecheck && npm run test",
         "check:full": "npm run lint && npm run format:check && npm run typecheck && npm run test:coverage && npm run test:mutation:diff"
       },
+      "dependencies": ["ts-pattern"],
       "devDependencies": [
         "@ast-grep/cli",
         "@biomejs/biome",
@@ -92,6 +95,7 @@
         "eslint",
         "eslint-plugin-functional",
         "eslint-plugin-sonarjs",
+        "eslint-plugin-unicorn",
         "fast-check",
         "knip",
         "lefthook",
@@ -126,6 +130,7 @@
         "check": "npm run lint && npm run format:check && npm run typecheck && npm run test",
         "check:full": "npm run lint && npm run format:check && npm run typecheck && npm run test:coverage && npm run test:mutation:diff"
       },
+      "dependencies": ["ts-pattern"],
       "devDependencies": [
         "@ast-grep/cli",
         "@biomejs/biome",
@@ -140,6 +145,7 @@
         "eslint",
         "eslint-plugin-functional",
         "eslint-plugin-sonarjs",
+        "eslint-plugin-unicorn",
         "fast-check",
         "knip",
         "lefthook",

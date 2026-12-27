@@ -49,6 +49,8 @@ export const ALLOWED_PATHS = Object.freeze([
   "standards/typescript/mutate-diff.mjs",
   "standards/lint/lint.config.json",
   "standards/lint/house.mjs",
+  "standards/lint/match-rules.ts",
+  "standards/lint/closed-types.ts",
   "standards/lint/counts.mjs",
   "standards/lint/ratchet.py",
   "standards/lint/no-baseline.json",
@@ -133,6 +135,27 @@ export const ALLOWED_PATHS = Object.freeze([
 const SETTINGS_PATH = ".claude/settings.json";
 // The script the hooks run. The hooks are only as approved as this file is the standard's.
 const CHECK_PATH = "standards/check/check.mjs";
+// A file that runs another managed file: held back while that one is, and stays, not the standard's.
+const DEPENDENTS = Object.freeze([
+  {
+    path: SETTINGS_PATH, on: CHECK_PATH, uses: "its hooks run",
+    missing: "they would run another script",
+    present: "they run another script than the standard's; the sync never removes them: check that script",
+  },
+  {
+    path: "standards/lint/match-rules.ts", on: "standards/lint/closed-types.ts", uses: "it imports",
+    missing: "it would judge types by other rules",
+    present: "it judges types by other rules than the standard's; the sync never removes it: check that file",
+  },
+  {
+    path: "eslint.shared.mjs", on: "standards/lint/match-rules.ts", uses: "it loads",
+    missing: "it would lint with other rules",
+    present: "it lints with other rules than the standard's; the sync never removes it: check those rules",
+  },
+  ...["eslint.config.mjs", "eslint.typed.config.mjs"].map((path) => ({
+    path, on: "eslint.shared.mjs", uses: "it imports", missing: "it would not get the standard's config",
+  })),
+]);
 const GUARD = "[ -f standards/check/check.mjs ] && node standards/check/check.mjs";
 // The only hooks the standards may install: event -> the one command allowed for it.
 // The blocking hooks run from the project root and must pass the script's exit code on: 2 is what blocks.
@@ -1266,15 +1289,23 @@ export function plan({ standardsDir, targetDir, langs, keepLocal = false, profil
     else state = "diverged";
     files.push({ path: e.path, mode: e.mode, state, detail, source: v.source, hash: v.hash, seen: C, entry: e, content: v.content, data });
   }
-  // The hooks run the check script, so they are not installed while that script is, and stays, another one.
-  const script = files.find((f) => f.path === CHECK_PATH);
-  const hooks = files.find((f) => f.path === SETTINGS_PATH);
-  if (script && hooks && hooks.state !== "blocked" && (script.state === "blocked" || (keepLocal && (script.state === "locally-edited" || script.state === "diverged")))) {
-    hooks.detail = hooks.state === "missing"
-      ? `not installed: its hooks run ${CHECK_PATH}, which is ${script.state} here and stays as it is, so they would run another script; settle that file first`
-      : `its hooks are already in place and run ${CHECK_PATH}, which is ${script.state} here, so they run another script than the standard's; the sync never removes them: check that script, or remove this file by hand`;
-    hooks.state = "blocked";
-    hooks.held = true;
+  // What runs another managed file is not installed while that file is, and stays, another one.
+  const kept = (f) => f.state === "blocked" || (keepLocal && (f.state === "locally-edited" || f.state === "diverged"));
+  // A seed is the repository's once written, so only one still to write is held, and only while what it
+  // imports is blocked.
+  const held = (dependent, needed) => (dependent.mode === "seed"
+    ? dependent.state === "seed-missing" && needed.state === "blocked"
+    : dependent.state !== "blocked" && kept(needed));
+  // In the order of DEPENDENTS, so that what is held back holds back what imports it.
+  for (const d of DEPENDENTS) {
+    const needed = files.find((f) => f.path === d.on);
+    const dependent = files.find((f) => f.path === d.path);
+    if (!needed || !dependent || !held(dependent, needed)) continue;
+    dependent.detail = ["missing", "seed-missing"].includes(dependent.state)
+      ? `not installed: ${d.uses} ${d.on}, which is ${needed.state} here and stays as it is, so ${d.missing}; settle that file first`
+      : `already in place: ${d.uses} ${d.on}, which is ${needed.state} here, so ${d.present}, or remove this file by hand`;
+    dependent.state = "blocked";
+    dependent.held = true;
   }
   // A managed file that only other profiles of the language get: if this repo has one (it was shipped, or the lock
   // says it was), it is reported as orphaned and left where it is. The sync never deletes.
@@ -1309,7 +1340,7 @@ export function plan({ standardsDir, targetDir, langs, keepLocal = false, profil
     const shipped = lock.files[f.path] ?? lock.leftBehind[f.path];
     if (f.state === "orphaned" && shipped) leftBehind[f.path] = shipped;
     if (f.mode !== "managed" || f.state === "orphan" || f.state === "orphaned") continue;
-    // Hooks held back for their script were ours before and stay tracked; any other blocked file is not.
+    // A file held back for what it runs was ours before and stays tracked; any other blocked file is not.
     if (f.state === "blocked" && !f.held) continue;
     if (skipped(f)) {
       if (lock.files[f.path]) lockFiles[f.path] = lock.files[f.path];
@@ -1385,8 +1416,9 @@ function lockAfter(p, planned) {
 
 /**
  * Writes the plan. What a write was decided on is read again first: a file that changed since is left as it is
- * and listed in `p.refused`. The hooks go after the script they run, and the lock goes last: until it is
- * written, it describes the last run that finished.
+ * and listed in `p.refused`. The hooks go after the script they run (so does eslint.shared.mjs after the
+ * rules it loads, and the ESLint entry points after it), and the lock goes last: until it is written, it
+ * describes the last run that finished.
  */
 export function apply(p) {
   const changed = [];
@@ -1395,8 +1427,18 @@ export function apply(p) {
     p.refused.push(f.path);
     f.detail = "not written: it, or what it depends on, changed after it was read; run the sync again";
   };
-  const order = (f) => (f.path === LOCK_PATH ? 2 : f.path === SETTINGS_PATH ? 1 : 0);
-  const script = p.files.find((f) => f.path === CHECK_PATH);
+  const needs = (f) => DEPENDENTS.find((d) => d.path === f.path);
+  const depth = (path) => {
+    const d = needs({ path });
+    return d ? 1 + depth(d.on) : 0;
+  };
+  const order = (f) => (f.path === LOCK_PATH ? DEPENDENTS.length + 1 : depth(f.path));
+  // Everything a file needs, all the way down, must be what this run planned to leave there: the standard's
+  // file, or a kept edit.
+  const intact = (f) => {
+    const needed = p.files.find((x) => x.path === needs(f)?.on);
+    return !needed || (hashNow(p.targetRoot, needed.path) === (p.skipped(needed) ? needed.seen : needed.hash) && intact(needed));
+  };
   for (const f of [...p.files].sort((a, b) => order(a) - order(b))) {
     let data = null;
     let absent = false;
@@ -1409,7 +1451,10 @@ export function apply(p) {
       absent = text === null;
     } else if (f.mode === "seed") {
       // A seed is written once: whatever has appeared there, or does the same job, is the repository's.
-      if (f.state === "seed-missing" && hashNow(p.targetRoot, f.path) === null && !equivalentsOf(f.entry, p.targetRoot).length) data = f.content;
+      if (f.state === "seed-missing" && hashNow(p.targetRoot, f.path) === null && !equivalentsOf(f.entry, p.targetRoot).length) {
+        if (intact(f)) data = f.content;
+        else refuse(f);
+      }
       absent = true;
     } else if (f.mode === "append-if-absent") {
       // Decided again on the bytes now on disk: only an untouched, unblocked file is appended to.
@@ -1428,8 +1473,7 @@ export function apply(p) {
       absent = cur === null;
       if (cur === f.hash) continue;
       const shadowed = cur === null && equivalentsOf(f.entry, p.targetRoot).length > 0;
-      const otherScript = f.path === SETTINGS_PATH && script && hashNow(p.targetRoot, CHECK_PATH) !== script.hash;
-      if (cur !== f.seen || shadowed || otherScript) refuse(f);
+      if (cur !== f.seen || shadowed || !intact(f)) refuse(f);
       else data = f.content;
     }
     if (data === null) continue;

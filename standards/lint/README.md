@@ -6,6 +6,8 @@ the file that applies it. This page only points.
 - Ignore list, read by every tool that can read a JSON file: [`lint.config.json`](lint.config.json)
 - Untyped and typed ESLint rules, one shared suppressions file: [`eslint.shared.mjs`](eslint.shared.mjs)
 - House ESLint rules that no published plugin has: [`house.mjs`](house.mjs)
+- ts-pattern branching rules: [`match-rules.ts`](match-rules.ts)
+- Which types those rules treat as closed: [`closed-types.ts`](closed-types.ts)
 - Import boundaries for source, tests and mocks: [`depcruise.shared.mjs`](depcruise.shared.mjs)
 - The per-rule count collector, which reads every tool and prints JSON: [`counts.mjs`](counts.mjs)
 - The count ratchet, shared by every language and byte-identical across repositories: [`ratchet.py`](ratchet.py)
@@ -24,6 +26,37 @@ Thresholds and levels live in the config files above, never in this page or in t
 
 The files a repository copies, and where they go, are listed once, in
 [the TypeScript README](../typescript/README.md).
+
+## Branching with ts-pattern
+
+`switch` and `else if` chains over one value become `match()`, ending in `.exhaustive()`. `.otherwise()`
+and `.with(P._)` are for open input only. Zod stays the validator at the boundary and the source of
+branded types. A state transition matches the pair:
+
+```ts
+const next = (state: 'idle' | 'busy', event: 'start' | 'stop') =>
+  match([state, event] as const)
+    .with(['idle', 'start'], () => 'busy' as const)
+    .with(['busy', 'stop'], () => 'idle' as const)
+    .with(['idle', 'stop'], ['busy', 'start'], () => state)
+    .exhaustive();
+```
+
+The compiler checks every combination, and that cost multiplies: keep a tuple to a few small unions
+(a few hundred combinations can take minutes and gigabytes), and split larger state machines by
+state. On a closed union every wildcard or guard of `P` is refused unless it sits beside a written
+value (`P.union` of written values and `P.nullish` name theirs; `P.shape` and `P.intersection` count
+as what they are given). Closed means written values, tuples of them and discriminated unions. A
+single object with a union property, such as `{ type: 'go' | 'stop' }`, is not one, so
+`.otherwise()` is allowed on it; match `value.type` to have every case checked. Call `match()` in
+the file that imports it from `ts-pattern`: holding `match` or `P` whole in another name, argument
+or object, or re-exporting either, is refused. The rules read the source as written: a pattern or constant held in a variable
+is not looked into, an `else if` chain is seen only when it compares with a literal or an Upper-case
+name (`Kind.A`, `KIND_A`), and `.when()` is not judged. `ts-pattern` reached through `require()` or
+`import()` is not followed. Nor are contortions that hide what is written: a wildcard in a spread
+object, behind `?:` or `??`, or in `P.select(KEY)` with the name in a constant, and `tp[name]` on a
+namespace import. `.exhaustive()` trusts type guards and class shapes. Give a generic value its
+union, `match<State>(value)`.
 
 ## Adopting with a backlog
 
