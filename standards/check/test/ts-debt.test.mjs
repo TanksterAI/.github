@@ -116,17 +116,26 @@ test('a malformed first baseline is not adopted', () => {
   }
 });
 
-test('a first baseline that is a link to nowhere is not skipped', () => {
+test('a baseline that is a link is refused, whether or not it leads anywhere', () => {
   for (const file of ['lint-ratchet.json', 'eslint-suppressions.json']) {
-    const dir = makeRepo({ 'package.json': TS_FULL });
-    git(dir, 'checkout', '-q', '-b', 'topic');
-    symlinkSync('nowhere.json', join(dir, file));
-    git(dir, 'add', '-A');
-    git(dir, 'commit', '-qm', 'link');
-    const r = run(dir, ['--base', 'main', '--only', 'ratchet', '--enforce'], { bin: makeTools(ALL).bin });
-    assert.equal(r.code, 1, r.all);
-    assert.match(r.all, /is not an object of rule to count/);
+    for (const target of ['nowhere.json', 'real.json']) {
+      const dir = makeRepo({ 'package.json': TS_FULL, 'real.json': {} });
+      git(dir, 'checkout', '-q', '-b', 'topic');
+      symlinkSync(target, join(dir, file));
+      git(dir, 'add', '-A');
+      git(dir, 'commit', '-qm', 'link');
+      const r = run(dir, ['--base', 'main', '--only', 'ratchet', '--enforce'], { bin: makeTools(ALL).bin });
+      assert.equal(r.code, 1, r.all);
+      assert.match(r.all, /must be a regular file, not a link/);
+    }
   }
+  const swapped = judged((dir) => {
+    write(dir, 'counts.json', counts);
+    rmSync(join(dir, 'lint-ratchet.json'));
+    symlinkSync('counts.json', join(dir, 'lint-ratchet.json'));
+  });
+  assert.equal(swapped.code, 1, swapped.all);
+  assert.match(swapped.row.detail, /must be a regular file/);
 });
 
 test('a count too large to compare exactly is refused', () => {

@@ -1206,6 +1206,9 @@ function baselineCheck(
   const at = from === null ? [cwd, file] : [repoTop(cwd), join(from, file)];
   const was = ref ? baseFile(at[0], ref, at[1]) : { error: true };
   if (was.error) return judged({ unknown: `${file} could not be read at the base commit` });
+  // The base is read from git, where a link is only its target's path: adopted, it could never be compared.
+  if (checkFirst && isLink(join(cwd, file)))
+    return judged({ fail: `${file} must be a regular file, not a link` });
   if (was.absent && !(there && ifAbsent !== null)) {
     // Where no command reads the file afterwards, a first baseline that cannot be read would be adopted as it is.
     if (there && checkFirst && !(text !== null && parse(text)))
@@ -1252,6 +1255,14 @@ function listed(path) {
     return true;
   } catch (err) {
     return !["ENOENT", "ENOTDIR"].includes(err?.code);
+  }
+}
+
+function isLink(path) {
+  try {
+    return lstatSync(path).isSymbolicLink();
+  } catch {
+    return false;
   }
 }
 
