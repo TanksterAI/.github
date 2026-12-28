@@ -136,6 +136,48 @@ test('suppressions are matched to their files when the project has moved', () =>
   assert.match(raised.all, /no-let 2 -> 3/);
 });
 
+test("a moved project with no quality.json is still held to its old directory's counts", () => {
+  for (const [file, contents, raised] of [
+    ['lint-ratchet.json', counts, { 'ast-grep/comment-banner': 3 }],
+    ['eslint-suppressions.json', suppressions, { 'src/a.ts': { 'no-let': { count: 3 } } }],
+  ]) {
+    const dir = makeRepo({ 'app/package.json': TS_FULL, 'app/src/a.ts': 'export {};\n', [`app/${file}`]: contents });
+    git(dir, 'checkout', '-q', '-b', 'topic');
+    git(dir, 'mv', 'app', 'moved');
+    symlinkSync('moved', join(dir, 'app'));
+    write(dir, `moved/${file}`, raised);
+    git(dir, 'add', '-A');
+    git(dir, 'commit', '-qm', 'move and raise');
+    const r = run(join(dir, 'moved'), ['--base', 'main', '--only', 'ratchet', '--enforce'], { bin: makeTools(ALL).bin });
+    assert.equal(r.code, 1, r.all);
+    assert.match(r.all, /was raised: \S+ 2 -> 3/);
+  }
+});
+
+test('files that cannot be listed leave the debt unknown, not zero', () => {
+  const dir = makeRepo({ 'package.json': TS_FULL, ...SOURCES, 'eslint-suppressions.json': suppressions });
+  write(dir, 'eslint-suppressions.json', { 'src/a.ts': { 'no-let': { count: 3 } } });
+  write(dir, '.git/index', 'broken');
+  const broken = run(dir, ['--base', 'main', '--only', 'ratchet', '--enforce'], { bin: makeTools(ALL).bin });
+  assert.equal(broken.code, 1, broken.all);
+  assert.match(broken.all, /could not be listed/);
+});
+
+test("an ignored file's suppressions count, and a generated file does not wedge the check", () => {
+  const generated = { 'generated/a.ts': { 'no-let': { count: 3 } } };
+  const raised = judged((dir) => {
+    write(dir, '.gitignore', 'generated/\n');
+    write(dir, 'generated/a.ts', 'export {};\n');
+    write(dir, 'eslint-suppressions.json', generated);
+  });
+  assert.equal(raised.code, 1, raised.all);
+  assert.match(raised.row.detail, /no-let 2 -> 3/);
+  const dir = makeRepo({ 'package.json': TS_FULL, '.gitignore': 'generated/\n', 'eslint-suppressions.json': generated });
+  write(dir, 'generated/a.ts', 'export {};\n');
+  const same = run(dir, ['--base', 'main', '--only', 'ratchet', '--enforce'], { bin: makeTools(ALL).bin });
+  assert.equal(same.code, 0, same.all);
+});
+
 test('a suppression file that is not rules per file fails, not counts as no debt', () => {
   for (const contents of [0, [], null, { 'src/a.ts': 0 }, { 'src/a.ts': [] }, { 'src/a.ts': null }]) {
     const r = judged((dir) => write(dir, 'eslint-suppressions.json', JSON.stringify(contents)));
@@ -162,7 +204,8 @@ test('a malformed first baseline is not adopted', () => {
 
 test('a baseline that is a link is refused, whether or not it leads anywhere', () => {
   for (const file of ['lint-ratchet.json', 'eslint-suppressions.json']) {
-    for (const target of ['nowhere.json', 'real.json']) {
+    // An endless target shows the link is refused before anything reads it.
+    for (const target of ['nowhere.json', 'real.json', '/dev/zero']) {
       const dir = makeRepo({ 'package.json': TS_FULL, 'real.json': {} });
       git(dir, 'checkout', '-q', '-b', 'topic');
       symlinkSync(target, join(dir, file));

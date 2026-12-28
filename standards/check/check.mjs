@@ -28,6 +28,7 @@ import {
   appendFileSync,
   existsSync,
   lstatSync,
+  statSync,
   mkdtempSync,
   readdirSync,
   readFileSync,
@@ -280,12 +281,12 @@ function baseFile(cwd, ref, path) {
  * The directory, from the repository root, that held this one's quality.json at the base, when the run's directory was
  * moved and the old path turned into a link to it; else null. git reports the new place as never having had a file.
  */
-function movedFrom(cwd, ref) {
+function movedFrom(cwd, ref, marker = /^(?:(.*)\/)?\.github\/quality\.json$/) {
   const ls = git(cwd, "ls-tree", "-r", "-z", "--full-tree", "--name-only", ref);
   if (ls.status !== 0) return null;
   const top = repoTop(cwd);
   for (const f of ls.stdout.split("\0")) {
-    const m = /^(?:(.*)\/)?\.github\/quality\.json$/.exec(f);
+    const m = marker.exec(f);
     if (!m) continue;
     try {
       if (realpathSync(join(top, m[1] || ".")) === realpathSync(cwd)) return m[1] || ".";
@@ -1181,9 +1182,9 @@ function baselineCheck(
   { toCounts = (json) => json, ifAbsent = null, checkFirst = false, keyedByFile = false } = {},
 ) {
   const file = (/--baseline ([\w./-]+)/.exec(command || "") || [])[1] || "ratchet-baseline.json";
-  const parse = (text, files) => {
+  const parse = (text, has) => {
     try {
-      const j = toCounts(JSON.parse(text), files);
+      const j = toCounts(JSON.parse(text), has);
       return j &&
         typeof j === "object" &&
         !Array.isArray(j) &&
@@ -1194,6 +1195,10 @@ function baselineCheck(
       return null;
     }
   };
+  // The base is read from git, where a link is only its target's path: adopted, it could never be compared. It is
+  // refused before anything opens it, since the target may never end.
+  if (checkFirst && isLink(join(cwd, file)))
+    return { fail: `${file} must be a regular file, not a link`, file, text: null };
   // A link that points nowhere is still a committed file, so it must be read, not skipped.
   const there = listed(join(cwd, file));
   let text = null;
@@ -1207,19 +1212,24 @@ function baselineCheck(
   const was = ref ? baseFile(at[0], ref, at[1]) : { error: true };
   if (was.error) return judged({ unknown: `${file} could not be read at the base commit` });
   // An entry for a file that is gone is spare allowance another file could take over, so only files that exist count.
-  const files = (dir, prefix, ...args) => {
-    const r = keyedByFile ? git(dir, ...args) : null;
-    if (r?.status !== 0) return new Set();
-    const paths = r.stdout.split("\0").filter((p) => p.startsWith(prefix));
-    return new Set(paths.map((p) => p.slice(prefix.length)));
+  const names = (dir, ...args) => {
+    const r = git(dir, ...args);
+    return r.status === 0 ? r.stdout.split("\0").filter(Boolean) : null;
   };
   const inside = from === null || from === "." ? "" : `${from}/`;
-  const filesAt = (commit) => files(at[0], inside, "ls-tree", "-r", "-z", "--name-only", commit);
-  const listedHere = files(cwd, "", "ls-files", "-z", "--cached", "--others", "--exclude-standard");
-  const here = new Set([...listedHere].filter((p) => listed(join(cwd, p))));
-  // The base is read from git, where a link is only its target's path: adopted, it could never be compared.
-  if (checkFirst && isLink(join(cwd, file)))
-    return judged({ fail: `${file} must be a regular file, not a link` });
+  const tree = (commit) => {
+    const all = names(at[0], "ls-tree", "-r", "-z", "--name-only", commit);
+    const own = all?.filter((p) => p.startsWith(inside));
+    return own ? new Set(own.map((p) => p.slice(inside.length))) : null;
+  };
+  const index = keyedByFile ? names(cwd, "ls-files", "-z") : [];
+  const baseTree = keyedByFile ? tree(ref) : new Set();
+  if (!index || !baseTree)
+    return judged({ unknown: `the files ${file} names could not be listed` });
+  const tracked = new Set(index);
+  const here = (p) => isFile(join(cwd, p));
+  // A generated file git does not track is in no commit: where it exists, it counts on both sides.
+  const inCommit = (files) => (p) => files.has(p) || (!tracked.has(p) && here(p));
   if (was.absent && !(there && ifAbsent !== null)) {
     // Where no command reads the file afterwards, a first baseline that cannot be read would be adopted as it is.
     if (there && checkFirst && !(text !== null && parse(text, here)))
@@ -1231,7 +1241,7 @@ function baselineCheck(
     );
   }
   if (!there) return judged({ fail: `${file} was deleted (the base commit has it)` });
-  const base = parse(was.absent ? ifAbsent : was.text, filesAt(ref));
+  const base = parse(was.absent ? ifAbsent : was.text, inCommit(baseTree));
   if (!base)
     return judged({ unknown: `${file} at the base commit is not an object of rule to count` });
   const head = text === null ? null : parse(text, here);
@@ -1249,7 +1259,7 @@ function baselineCheck(
       fail: `${file} was raised: ${list(rises, (k) => `${count(base, k)} -> ${head[k]}`)}`,
     });
   const now = tip ? baseFile(at[0], tip, at[1]) : null;
-  const latest = now?.text === undefined ? null : parse(now.text, filesAt(tip));
+  const latest = now?.text === undefined ? null : parse(now.text, inCommit((keyedByFile && tree(tip)) || new Set()));
   const lowered = latest ? above(latest) : [];
   return judged(
     lowered.length
@@ -1277,8 +1287,16 @@ function isLink(path) {
   }
 }
 
+function isFile(path) {
+  try {
+    return statSync(path).isFile();
+  } catch {
+    return false;
+  }
+}
+
 // ESLint records findings per file; the debt is per rule, so a file that is moved or split adds none.
-function suppressionCounts(byFile, files) {
+function suppressionCounts(byFile, has) {
   const record = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
   if (!record(byFile)) return null;
   const total = new Map();
@@ -1286,7 +1304,7 @@ function suppressionCounts(byFile, files) {
     if (!record(rules)) return null;
     for (const [rule, entry] of Object.entries(rules)) {
       if (!Number.isSafeInteger(entry?.count) || entry.count < 0) return null;
-      if (files.has(path)) total.set(rule, (total.get(rule) ?? 0) + entry.count);
+      if (has(path)) total.set(rule, (total.get(rule) ?? 0) + entry.count);
     }
   }
   return Object.fromEntries(total);
@@ -1302,7 +1320,10 @@ const TS_BASELINES = [
  * The verdicts of the TypeScript baselines that exist here or at the base, or null when there is none. Once the base
  * records either file, one it lacks counts as empty: adding it would otherwise set any bar.
  */
-function typescriptDebt(cwd, ref, from, tip) {
+function typescriptDebt(cwd, ref, moved, tip) {
+  // A project with no quality.json that was moved, leaving a link behind, is found by its baselines instead.
+  const marker = /^(?:(.*)\/)?(?:lint-ratchet|eslint-suppressions)\.json$/;
+  const from = moved ?? (ref ? movedFrom(cwd, ref, marker) : null);
   const recorded = TS_BASELINES.some(([file]) => {
     const was = ref
       ? baseFile(from === null ? cwd : repoTop(cwd), ref, from === null ? file : join(from, file))
