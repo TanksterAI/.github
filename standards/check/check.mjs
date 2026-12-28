@@ -1177,7 +1177,7 @@ function baselineCheck(
   command,
   from = null,
   tip = null,
-  { toCounts = (json) => json, ifAbsent = null } = {},
+  { toCounts = (json) => json, ifAbsent = null, checkFirst = false } = {},
 ) {
   const file = (/--baseline ([\w./-]+)/.exec(command || "") || [])[1] || "ratchet-baseline.json";
   const parse = (text) => {
@@ -1204,12 +1204,16 @@ function baselineCheck(
   const at = from === null ? [cwd, file] : [repoTop(cwd), join(from, file)];
   const was = ref ? baseFile(at[0], ref, at[1]) : { error: true };
   if (was.error) return judged({ unknown: `${file} could not be read at the base commit` });
-  if (was.absent && !(there && ifAbsent !== null))
+  if (was.absent && !(there && ifAbsent !== null)) {
+    // Where no command reads the file afterwards, a first baseline that cannot be read would be adopted as it is.
+    if (there && checkFirst && !(text !== null && parse(text)))
+      return judged({ fail: `${file} is not an object of rule to count` });
     return judged(
       there
         ? { note: `${file} is not at the base commit: this change sets its numbers, review them` }
         : {},
     );
+  }
   if (!there) return judged({ fail: `${file} was deleted (the base commit has it)` });
   const base = parse(was.absent ? ifAbsent : was.text);
   if (!base)
@@ -1242,8 +1246,11 @@ function baselineCheck(
 
 // ESLint records findings per file; the debt is per rule, so a file that is moved or split adds none.
 function suppressionCounts(byFile) {
+  const record = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
+  if (!record(byFile)) return null;
   const total = new Map();
   for (const rules of Object.values(byFile)) {
+    if (!record(rules)) return null;
     for (const [rule, entry] of Object.entries(rules)) {
       if (!Number.isInteger(entry?.count) || entry.count < 0) return null;
       total.set(rule, (total.get(rule) ?? 0) + entry.count);
@@ -1269,12 +1276,15 @@ function typescriptDebt(cwd, ref, from, tip) {
       : {};
     return was.text !== undefined;
   });
+  // A base that could not be read is kept too: the change may have deleted the file. With no base at all, there is
+  // nothing to say about a file that is not here.
   const verdicts = TS_BASELINES.map(([file, toCounts]) =>
     baselineCheck(cwd, ref, `--baseline ${file}`, from, tip, {
       toCounts,
       ifAbsent: recorded ? "{}" : null,
+      checkFirst: true,
     }),
-  ).filter((v) => v.text !== null || v.fail);
+  ).filter((v) => v.text !== null || v.fail || (ref && v.unknown));
   if (!verdicts.length) return null;
   return Object.fromEntries(
     ["fail", "unknown", "note", "behind"].map((key) => [

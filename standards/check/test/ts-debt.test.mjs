@@ -91,3 +91,37 @@ test('the first baselines are accepted and named for review', () => {
 test('a repository without a baseline has no row', () => {
   assert.equal(adding({}, {}).row, undefined);
 });
+
+test('a suppression file that is not rules per file fails, not counts as no debt', () => {
+  for (const contents of [0, [], null, { 'src/a.ts': 0 }, { 'src/a.ts': [] }, { 'src/a.ts': null }]) {
+    const r = judged((dir) => write(dir, 'eslint-suppressions.json', JSON.stringify(contents)));
+    assert.equal(r.code, 1, `${JSON.stringify(contents)}\n${r.all}`);
+    assert.match(r.row.detail, /eslint-suppressions\.json is not/);
+  }
+  const empty = judged((dir) => write(dir, 'eslint-suppressions.json', {}));
+  assert.equal(empty.code, 0, empty.all);
+});
+
+test('a malformed first baseline is not adopted', () => {
+  for (const added of [
+    { 'lint-ratchet.json': '{' },
+    { 'lint-ratchet.json': '[]' },
+    { 'lint-ratchet.json': { banner: -1 } },
+    { 'eslint-suppressions.json': '{"src/a.ts":0}' },
+    { 'lint-ratchet.json': counts, 'eslint-suppressions.json': '{' },
+  ]) {
+    const r = adding({}, added);
+    assert.equal(r.code, 1, `${JSON.stringify(added)}\n${r.all}`);
+    assert.match(r.row.detail, /is not an object of rule to count/);
+  }
+});
+
+test('a baseline that cannot be read at the base fails even when the change deletes it', () => {
+  const r = judged((dir) => {
+    const blob = git(dir, 'rev-parse', 'main:lint-ratchet.json').trim();
+    git(dir, 'rm', '-q', 'lint-ratchet.json');
+    rmSync(join(dir, '.git', 'objects', blob.slice(0, 2), blob.slice(2)));
+  });
+  assert.equal(r.code, 1, r.all);
+  assert.match(r.row.detail, /lint-ratchet\.json could not be read/);
+});
