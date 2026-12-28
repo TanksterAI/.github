@@ -59,7 +59,8 @@ and a failure where `strict_missing` is on.
 
 For TypeScript the step compares `lint-ratchet.json` and `eslint-suppressions.json` (summed per rule, so a moved file
 adds nothing) with the base in the same way; once the base has either file, one it lacks counts as empty. It runs no command: the repository's own lint scripts hold the code to
-those files. A repository with neither has no row.
+those files. A repository with neither has no row. A suppression counts only while its file exists, so an entry
+left behind by a deleted file is no allowance for another, and a baseline that is a link is refused.
 
 Two limits follow from comparing with the base. The change that first records
 either TypeScript file is accepted with whatever counts it holds, so review

@@ -1178,12 +1178,12 @@ function baselineCheck(
   command,
   from = null,
   tip = null,
-  { toCounts = (json) => json, ifAbsent = null, checkFirst = false } = {},
+  { toCounts = (json) => json, ifAbsent = null, checkFirst = false, keyedByFile = false } = {},
 ) {
   const file = (/--baseline ([\w./-]+)/.exec(command || "") || [])[1] || "ratchet-baseline.json";
-  const parse = (text) => {
+  const parse = (text, files) => {
     try {
-      const j = toCounts(JSON.parse(text));
+      const j = toCounts(JSON.parse(text), files);
       return j &&
         typeof j === "object" &&
         !Array.isArray(j) &&
@@ -1206,12 +1206,23 @@ function baselineCheck(
   const at = from === null ? [cwd, file] : [repoTop(cwd), join(from, file)];
   const was = ref ? baseFile(at[0], ref, at[1]) : { error: true };
   if (was.error) return judged({ unknown: `${file} could not be read at the base commit` });
+  // An entry for a file that is gone is spare allowance another file could take over, so only files that exist count.
+  const files = (dir, prefix, ...args) => {
+    const r = keyedByFile ? git(dir, ...args) : null;
+    if (r?.status !== 0) return new Set();
+    const paths = r.stdout.split("\0").filter((p) => p.startsWith(prefix));
+    return new Set(paths.map((p) => p.slice(prefix.length)));
+  };
+  const inside = from === null || from === "." ? "" : `${from}/`;
+  const filesAt = (commit) => files(at[0], inside, "ls-tree", "-r", "-z", "--name-only", commit);
+  const listedHere = files(cwd, "", "ls-files", "-z", "--cached", "--others", "--exclude-standard");
+  const here = new Set([...listedHere].filter((p) => listed(join(cwd, p))));
   // The base is read from git, where a link is only its target's path: adopted, it could never be compared.
   if (checkFirst && isLink(join(cwd, file)))
     return judged({ fail: `${file} must be a regular file, not a link` });
   if (was.absent && !(there && ifAbsent !== null)) {
     // Where no command reads the file afterwards, a first baseline that cannot be read would be adopted as it is.
-    if (there && checkFirst && !(text !== null && parse(text)))
+    if (there && checkFirst && !(text !== null && parse(text, here)))
       return judged({ fail: `${file} is not an object of rule to count` });
     return judged(
       there
@@ -1220,10 +1231,10 @@ function baselineCheck(
     );
   }
   if (!there) return judged({ fail: `${file} was deleted (the base commit has it)` });
-  const base = parse(was.absent ? ifAbsent : was.text);
+  const base = parse(was.absent ? ifAbsent : was.text, filesAt(ref));
   if (!base)
     return judged({ unknown: `${file} at the base commit is not an object of rule to count` });
-  const head = text === null ? null : parse(text);
+  const head = text === null ? null : parse(text, here);
   if (!head) return judged({ fail: `${file} is not an object of rule to count` });
   const count = (counts, k) => (Object.hasOwn(counts, k) ? counts[k] : 0);
   const above = (limit) => Object.keys(head).filter((k) => head[k] > count(limit, k));
@@ -1238,7 +1249,7 @@ function baselineCheck(
       fail: `${file} was raised: ${list(rises, (k) => `${count(base, k)} -> ${head[k]}`)}`,
     });
   const now = tip ? baseFile(at[0], tip, at[1]) : null;
-  const latest = now?.text === undefined ? null : parse(now.text);
+  const latest = now?.text === undefined ? null : parse(now.text, filesAt(tip));
   const lowered = latest ? above(latest) : [];
   return judged(
     lowered.length
@@ -1267,15 +1278,15 @@ function isLink(path) {
 }
 
 // ESLint records findings per file; the debt is per rule, so a file that is moved or split adds none.
-function suppressionCounts(byFile) {
+function suppressionCounts(byFile, files) {
   const record = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
   if (!record(byFile)) return null;
   const total = new Map();
-  for (const rules of Object.values(byFile)) {
+  for (const [path, rules] of Object.entries(byFile)) {
     if (!record(rules)) return null;
     for (const [rule, entry] of Object.entries(rules)) {
       if (!Number.isSafeInteger(entry?.count) || entry.count < 0) return null;
-      total.set(rule, (total.get(rule) ?? 0) + entry.count);
+      if (files.has(path)) total.set(rule, (total.get(rule) ?? 0) + entry.count);
     }
   }
   return Object.fromEntries(total);
@@ -1305,6 +1316,7 @@ function typescriptDebt(cwd, ref, from, tip) {
       toCounts,
       ifAbsent: recorded ? "{}" : null,
       checkFirst: true,
+      keyedByFile: file === "eslint-suppressions.json",
     }),
   ).filter((v) => v.text !== null || v.fail || (ref && v.unknown));
   if (!verdicts.length) return null;

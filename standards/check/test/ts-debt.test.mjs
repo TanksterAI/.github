@@ -8,10 +8,12 @@ import { makeRepo, makeTools, run, git, write, TS_FULL } from './helpers.mjs';
 const ALL = ['npm', 'python3', 'python'];
 const counts = { 'ast-grep/comment-banner': 2 };
 const suppressions = { 'src/a.ts': { 'no-let': { count: 2 } } };
+// A suppression counts only while its file exists.
+const SOURCES = { 'src/a.ts': 'export {};\n', 'src/b.ts': 'export {};\n' };
 
 /** A branch off a base that records both baselines, with `change` committed on it, then checked. */
 function judged(change, args = ['--enforce']) {
-  const dir = makeRepo({ 'package.json': TS_FULL, 'lint-ratchet.json': counts, 'eslint-suppressions.json': suppressions });
+  const dir = makeRepo({ 'package.json': TS_FULL, ...SOURCES, 'lint-ratchet.json': counts, 'eslint-suppressions.json': suppressions });
   git(dir, 'checkout', '-q', '-b', 'topic');
   change(dir);
   git(dir, 'add', '-A');
@@ -60,7 +62,7 @@ test('deleting a baseline fails', () => {
 
 /** A base recording `before`, a branch adding `added`, checked with --enforce. */
 function adding(before, added) {
-  const dir = makeRepo({ 'package.json': TS_FULL, ...before });
+  const dir = makeRepo({ 'package.json': TS_FULL, ...SOURCES, ...before });
   git(dir, 'checkout', '-q', '-b', 'topic');
   for (const [name, value] of Object.entries(added)) write(dir, name, value);
   git(dir, 'add', '-A');
@@ -90,6 +92,48 @@ test('the first baselines are accepted and named for review', () => {
 
 test('a repository without a baseline has no row', () => {
   assert.equal(adding({}, {}).row, undefined);
+});
+
+test("a deleted file's suppressions cannot be moved to another", () => {
+  // Deleted without pruning: the entry stays behind, on the base and on the branch alike.
+  const dir = makeRepo({ 'package.json': TS_FULL, ...SOURCES, 'eslint-suppressions.json': suppressions });
+  git(dir, 'rm', '-q', 'src/a.ts');
+  git(dir, 'commit', '-qm', 'delete, not pruned');
+  const check = () => run(dir, ['--base', 'main', '--only', 'ratchet', '--enforce'], { bin: makeTools(ALL).bin });
+  git(dir, 'checkout', '-q', '-b', 'untouched');
+  git(dir, 'commit', '-qm', 'other work', '--allow-empty');
+  const untouched = check();
+  assert.equal(untouched.code, 0, untouched.all);
+  write(dir, 'src/c.ts', 'export {};\n');
+  write(dir, 'eslint-suppressions.json', { 'src/c.ts': { 'no-let': { count: 2 } } });
+  git(dir, 'add', '-A');
+  git(dir, 'commit', '-qm', 'take over the allowance');
+  const taken = check();
+  assert.equal(taken.code, 1, taken.all);
+  assert.match(taken.all, /no-let 0 -> 2/);
+});
+
+test('suppressions are matched to their files when the project has moved', () => {
+  const dir = makeRepo({
+    'app/.github/quality.json': { version: 1 },
+    'app/package.json': TS_FULL,
+    'app/src/a.ts': 'export {};\n',
+    'app/eslint-suppressions.json': suppressions,
+  });
+  git(dir, 'checkout', '-q', '-b', 'topic');
+  git(dir, 'mv', 'app', 'moved');
+  symlinkSync('moved', join(dir, 'app'));
+  git(dir, 'add', '-A');
+  git(dir, 'commit', '-qm', 'move');
+  const check = () =>
+    run(join(dir, 'moved'), ['--base', 'main', '--only', 'ratchet', '--enforce'], { bin: makeTools(ALL).bin });
+  const same = check();
+  assert.equal(same.code, 0, same.all);
+  write(dir, 'moved/eslint-suppressions.json', { 'src/a.ts': { 'no-let': { count: 3 } } });
+  git(dir, 'commit', '-qam', 'raise');
+  const raised = check();
+  assert.equal(raised.code, 1, raised.all);
+  assert.match(raised.all, /no-let 2 -> 3/);
 });
 
 test('a suppression file that is not rules per file fails, not counts as no debt', () => {
