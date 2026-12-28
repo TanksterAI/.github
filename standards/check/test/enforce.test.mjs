@@ -439,6 +439,17 @@ test('moving the checked directory behind a link is not a first adoption: its fl
 
 // ---- the baseline is the merge base's, not the tip of a base that moved on
 
+test('in CI, the baseline is the one in the commit under review, whatever an earlier step left on disk', () => {
+  const dir = counted({ E501: 3 }, { E501: 9 });
+  const t = makeTools(ALL);
+  for (const name of ['python', 'python3']) shim(t.bin, name, 'exit 0');
+  const env = { CHECK_COMMIT: git(dir, 'rev-parse', 'HEAD') };
+  write(dir, COUNTS, { E501: 3 });
+  const r = run(dir, ['--only', 'ratchet', '--base', 'main', '--enforce'], { bin: t.bin, script: python(), env });
+  assert.equal(r.code, 1, r.all);
+  assert.match(r.out, /ratchet-baseline\.json was raised: E501 3 -> 9/);
+});
+
 test('a branch behind a base that has since lowered its baseline is compared with where it left', () => {
   const dir = counted({ E501: 3 }, { E501: 3 });
   git(dir, 'checkout', '-q', 'main');

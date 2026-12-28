@@ -227,6 +227,7 @@ function gitEnv() {
   for (const k of ["PATH", "HOME", "USERPROFILE", "TMPDIR", "LANG", "SystemRoot"])
     if (process.env[k] !== undefined) e[k] = process.env[k];
   e.GIT_OPTIONAL_LOCKS = "0";
+  e.GIT_NO_REPLACE_OBJECTS = "1"; // a commit is what its id says, whatever a command has put in refs/replace
   return e;
 }
 const git = (cwd, ...a) => sh("git", a, cwd);
@@ -1393,8 +1394,7 @@ function judgeShippedUi({ cwd, files, shipped, why, build }) {
 }
 
 /** Whether the base names shipped directories: removing them is the ratchet's to report, UI detected or not. */
-function baseNamesShippedUi(cwd, explicit, env) {
-  const base = resolveBase(cwd, explicit, env);
+function baseNamesShippedUi(cwd, base) {
   if (!base) return false;
   let file = baseFile(cwd, base, ".github/quality.json");
   const was = file.absent ? movedFrom(cwd, base) : null;
@@ -1585,7 +1585,7 @@ function absentCommand(text, cwd, env) {
  * { fail } the bar was loosened, { unknown } it cannot be compared, { note }, { behind } the tip of the base has since
  * lowered it, or {}; with each, { file, text }: its name and the contents that were judged (null when there is none).
  */
-function baselineCheck(cwd, ref, command, from = null, tip = null) {
+function baselineCheck(cwd, ref, command, from = null, tip = null, commit = null) {
   const file = (/--baseline ([\w./-]+)/.exec(command || "") || [])[1] || "ratchet-baseline.json";
   const parse = (text) => {
     try {
@@ -1600,10 +1600,12 @@ function baselineCheck(cwd, ref, command, from = null, tip = null) {
       return null;
     }
   };
-  const there = existsSync(join(cwd, file));
-  let text = null;
+  // From the commit under review where CI names one, else from the working tree.
+  const held = commit ? baseFile(cwd, commit, file) : null;
+  const there = held ? !held.absent : existsSync(join(cwd, file));
+  let text = held?.text ?? null;
   try {
-    text = readFileSync(join(cwd, file), "utf8");
+    if (!held) text = readFileSync(join(cwd, file), "utf8");
   } catch {
     /* absent, or reported below */
   }
@@ -2691,12 +2693,38 @@ export function sizeAlarm(cwd, baseArg, env = process.env) {
 
 // -------------------------------------------------------------------- config io
 
-function loadConfig(cwd) {
+/**
+ * The commit under review and, for a pull request or merge queue, the base it is compared with. CI names the commit from
+ * its own context (CHECK_COMMIT), so commands run earlier in the job cannot change which policy is judged by editing
+ * files or moving refs. Only under --enforce; null when unnamed, { error } when it cannot be read.
+ */
+function reviewedCommit(cwd, o, env) {
+  const commit = o.enforce ? env.CHECK_COMMIT : "";
+  if (!commit) return null;
+  const object = /^([0-9a-f]{40}|[0-9a-f]{64})$/.test(commit)
+    ? git(cwd, "cat-file", "commit", commit)
+    : null;
+  if (object?.status !== 0)
+    return { error: `the commit under review (${commit.slice(0, 64)}) is not in this checkout` };
+  // The parents as the commit itself records them. A pull request's merge commit has the base first.
+  const parents = [...object.stdout.split("\n\n")[0].matchAll(/^parent (\w+)$/gm)].map(
+    ([, id]) => id,
+  );
+  const least = { pull_request: 2, merge_group: 1 }[env.GITHUB_EVENT_NAME];
+  const base = !o.base && least && parents.length >= least ? parents[0] : null;
+  return { commit, base };
+}
+
+/** quality.json as `commit` holds it, else as it is on disk. */
+function loadConfig(cwd, commit = null) {
   const p = join(cwd, ".github/quality.json");
-  if (!existsSync(p)) return { present: false, raw: {}, errors: [] };
+  const held = commit ? baseFile(cwd, commit, ".github/quality.json") : null;
+  if (held ? held.absent : !existsSync(p)) return { present: false, raw: {}, errors: [] };
+  if (held?.error)
+    return { present: true, raw: {}, errors: ["cannot be read at the commit under review"] };
   let raw;
   try {
-    raw = JSON.parse(readFileSync(p, "utf8"));
+    raw = JSON.parse(held ? held.text : readFileSync(p, "utf8"));
   } catch (e) {
     return { present: true, raw: {}, errors: [`not valid JSON (${e.message.split("\n")[0]})`] };
   }
@@ -3176,12 +3204,18 @@ function mainRun(o, cwd, env, cleanups) {
 
   const mode = o.mode || "all";
   probeLimit = mode === "fast" ? HOOK_PROBE_TIMEOUT_MS : PROBE_TIMEOUT_MS;
-  const cfgFile = loadConfig(cwd);
+  const reviewed = reviewedCommit(cwd, o, env);
+  if (reviewed?.error) {
+    console.error(`check: ${reviewed.error}: nothing could be judged`);
+    return 2;
+  }
+  const cfgFile = loadConfig(cwd, reviewed?.commit);
   // Asked for alone, a repository with no UI is left alone entirely: no quality.json or base can fail it.
   const uiOnly = o.only?.length === 1 && o.only[0] === "obfuscation";
   if (uiOnly && !cfgFile.raw?.shipped_ui && isRepo(cwd)) {
     const all = names(git(cwd, "ls-files", "-z", "--cached", "--others", "--exclude-standard"));
-    if (all && !findUi(cwd, all) && !baseNamesShippedUi(cwd, o.base, env)) {
+    const at = reviewed?.base ?? resolveBase(cwd, o.base, env);
+    if (all && !findUi(cwd, all) && !baseNamesShippedUi(cwd, at)) {
       // --json promises a document whatever the answer.
       console.log(
         o.json
@@ -3197,8 +3231,9 @@ function mainRun(o, cwd, env, cleanups) {
   }
 
   const repo = isRepo(cwd);
-  const base = resolveBase(cwd, o.base, env);
-  const mb = base ? mergeBase(cwd, base) : null;
+  const base = reviewed?.base ?? resolveBase(cwd, o.base, env);
+  // A parent of the commit under review is where it left the base, wherever HEAD is by now.
+  const mb = reviewed?.base ?? (base ? mergeBase(cwd, base) : null);
   // The ratchet needs the base's quality.json (from cwd, like the head's). If the base cannot be resolved, or its file is
   // unusable, nothing is checked against it; that is said loudly, never passed over. A base without the file is judged by
   // the built-in defaults: the change that adds the file may not loosen them.
@@ -3400,7 +3435,14 @@ function mainRun(o, cwd, env, cleanups) {
       }
       let baseline = {};
       if (step === "ratchet") {
-        baseline = baselineCheck(cwd, mb || base, ctx.toml?.commands?.ratchet, was, base);
+        baseline = baselineCheck(
+          cwd,
+          mb || base,
+          ctx.toml?.commands?.ratchet,
+          was,
+          base,
+          reviewed?.commit,
+        );
         if (baseline.fail) {
           row.status = "fail";
           row.detail = baseline.fail;

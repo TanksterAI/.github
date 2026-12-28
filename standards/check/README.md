@@ -170,6 +170,15 @@ output, never passed over quietly. With `--enforce` (what the CI enforce lane
 passes) it exits 2; without it, or with `--advisory`, it is a warning and the
 exit code is unchanged.
 
+In CI the `quality` action names the commit under review (`CHECK_COMMIT`,
+`github.sha`). Under `--enforce`, `quality.json` and the count baseline are then
+read from that commit, not from disk, and a pull request or merge queue run with
+no `base-ref` is compared with the commit's first parent, not with a branch name.
+So a command run earlier in the job cannot change the policy by editing files,
+committing, moving refs or adding a `git replace`. It is no sandbox: code in the
+same job could still rewrite git's object store, the runner's tools or this
+script. A checkout that does not hold that commit fails with exit 2.
+
 `--enforce` also closes the other ways to pass without checking: `strict_missing`
 is on whatever either file says, a tool that gives no answer in
 time fails, and so does a run in which no step ran (except under `lint_scope`

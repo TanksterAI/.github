@@ -74,6 +74,8 @@ runs:
         INPUT_ONLY: ${{ inputs.only }}
         INPUT_BUILT: ${{ inputs.built }}
         INPUT_BASE_REF: ${{ inputs.base-ref }}
+        # The commit under review, from the workflow's context: a step's env is beyond the reach of earlier steps.
+        CHECK_COMMIT: ${{ github.sha }}
         ACTION_PATH: ${{ github.action_path }}
       run: |
         set -euo pipefail
