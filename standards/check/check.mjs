@@ -27,11 +27,13 @@ import { spawnSync } from "node:child_process";
 import {
   appendFileSync,
   existsSync,
+  lstatSync,
   mkdtempSync,
   readdirSync,
   readFileSync,
   realpathSync,
   rmSync,
+  statSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -99,7 +101,7 @@ const ONLY = {
   imports: ["python"],
   deadcode: ["python"],
   ast: ["python", "rust", "go"],
-  ratchet: ["python", "rust", "go"],
+  ratchet: ["typescript", "python", "rust", "go"],
 };
 // The quality.json step a runnable step answers to for skip and advisory.
 const stepKey = (step) => (step === "lint:typed" ? "lint" : step);
@@ -279,12 +281,12 @@ function baseFile(cwd, ref, path) {
  * The directory, from the repository root, that held this one's quality.json at the base, when the run's directory was
  * moved and the old path turned into a link to it; else null. git reports the new place as never having had a file.
  */
-function movedFrom(cwd, ref) {
+function movedFrom(cwd, ref, marker = /^(?:(.*)\/)?\.github\/quality\.json$/) {
   const ls = git(cwd, "ls-tree", "-r", "-z", "--full-tree", "--name-only", ref);
   if (ls.status !== 0) return null;
   const top = repoTop(cwd);
   for (const f of ls.stdout.split("\0")) {
-    const m = /^(?:(.*)\/)?\.github\/quality\.json$/.exec(f);
+    const m = marker.exec(f);
     if (!m) continue;
     try {
       if (realpathSync(join(top, m[1] || ".")) === realpathSync(cwd)) return m[1] || ".";
@@ -1171,22 +1173,34 @@ function absentCommand(text, cwd, env) {
  * { fail } the bar was loosened, { unknown } it cannot be compared, { note }, { behind } the tip of the base has since
  * lowered it, or {}; with each, { file, text }: its name and the contents that were judged (null when there is none).
  */
-function baselineCheck(cwd, ref, command, from = null, tip = null) {
+function baselineCheck(
+  cwd,
+  ref,
+  command,
+  from = null,
+  tip = null,
+  { toCounts = (json) => json, ifAbsent = null, checkFirst = false, keyedByFile = false } = {},
+) {
   const file = (/--baseline ([\w./-]+)/.exec(command || "") || [])[1] || "ratchet-baseline.json";
-  const parse = (text) => {
+  const parse = (text, has) => {
     try {
-      const j = JSON.parse(text);
+      const j = toCounts(JSON.parse(text), has);
       return j &&
         typeof j === "object" &&
         !Array.isArray(j) &&
-        Object.values(j).every((v) => Number.isInteger(v) && v >= 0)
+        Object.values(j).every((v) => Number.isSafeInteger(v) && v >= 0)
         ? j
         : null;
     } catch {
       return null;
     }
   };
-  const there = existsSync(join(cwd, file));
+  // The base is read from git, where a link is only its target's path: adopted, it could never be compared. It is
+  // refused before anything opens it, since the target may never end.
+  if (checkFirst && isLink(join(cwd, file)))
+    return { fail: `${file} must be a regular file, not a link`, file, text: null };
+  // A link that points nowhere is still a committed file, so it must be read, not skipped.
+  const there = listed(join(cwd, file));
   let text = null;
   try {
     text = readFileSync(join(cwd, file), "utf8");
@@ -1197,17 +1211,41 @@ function baselineCheck(cwd, ref, command, from = null, tip = null) {
   const at = from === null ? [cwd, file] : [repoTop(cwd), join(from, file)];
   const was = ref ? baseFile(at[0], ref, at[1]) : { error: true };
   if (was.error) return judged({ unknown: `${file} could not be read at the base commit` });
-  if (was.absent)
+  // An entry for a file that is gone is spare allowance another file could take over, so only files that exist count.
+  const names = (dir, ...args) => {
+    const r = git(dir, ...args);
+    return r.status === 0 ? r.stdout.split("\0").filter(Boolean) : null;
+  };
+  const inside = from === null || from === "." ? "" : `${from}/`;
+  const tree = (commit) => {
+    const all = names(at[0], "ls-tree", "-r", "-z", "--name-only", commit);
+    const own = all?.filter((p) => p.startsWith(inside));
+    return own ? new Set(own.map((p) => p.slice(inside.length))) : null;
+  };
+  const index = keyedByFile ? names(cwd, "ls-files", "-z") : [];
+  const baseTree = keyedByFile ? tree(ref) : new Set();
+  if (!index || !baseTree)
+    return judged({ unknown: `the files ${file} names could not be listed` });
+  const tracked = new Set(index);
+  const here = (p) => isFile(join(cwd, p));
+  // A generated file git does not track is in no commit: where it exists, it counts on both sides.
+  const inCommit = (files) => (p) =>
+    files.has(p) || (!tracked.has(p) && here(p) && unlinked(cwd, p));
+  if (was.absent && !(there && ifAbsent !== null)) {
+    // Where no command reads the file afterwards, a first baseline that cannot be read would be adopted as it is.
+    if (there && checkFirst && !(text !== null && parse(text, here)))
+      return judged({ fail: `${file} is not an object of rule to count` });
     return judged(
       there
         ? { note: `${file} is not at the base commit: this change sets its numbers, review them` }
         : {},
     );
+  }
   if (!there) return judged({ fail: `${file} was deleted (the base commit has it)` });
-  const base = parse(was.text);
+  const base = parse(was.absent ? ifAbsent : was.text, inCommit(baseTree));
   if (!base)
     return judged({ unknown: `${file} at the base commit is not an object of rule to count` });
-  const head = text === null ? null : parse(text);
+  const head = text === null ? null : parse(text, here);
   if (!head) return judged({ fail: `${file} is not an object of rule to count` });
   const count = (counts, k) => (Object.hasOwn(counts, k) ? counts[k] : 0);
   const above = (limit) => Object.keys(head).filter((k) => head[k] > count(limit, k));
@@ -1222,7 +1260,9 @@ function baselineCheck(cwd, ref, command, from = null, tip = null) {
       fail: `${file} was raised: ${list(rises, (k) => `${count(base, k)} -> ${head[k]}`)}`,
     });
   const now = tip ? baseFile(at[0], tip, at[1]) : null;
-  const latest = now?.text === undefined ? null : parse(now.text);
+  const tipTree = keyedByFile ? now?.text !== undefined && tree(tip) : new Set();
+  // Without the tip's file list its counts would read low, so no comparison is made.
+  const latest = now?.text === undefined || !tipTree ? null : parse(now.text, inCommit(tipTree));
   const lowered = latest ? above(latest) : [];
   return judged(
     lowered.length
@@ -1230,6 +1270,96 @@ function baselineCheck(cwd, ref, command, from = null, tip = null) {
           behind: `${tip} has since lowered ${file} (${list(lowered, (k) => `${head[k]} -> ${count(latest, k)}`)}): this run compared with where the branch left it, so merge ${tip} in`,
         }
       : {},
+  );
+}
+
+function listed(path) {
+  try {
+    lstatSync(path);
+    return true;
+  } catch (err) {
+    return !["ENOENT", "ENOTDIR"].includes(err?.code);
+  }
+}
+
+function isLink(path) {
+  try {
+    return lstatSync(path).isSymbolicLink();
+  } catch {
+    return false;
+  }
+}
+
+function isFile(path) {
+  try {
+    return statSync(path).isFile();
+  } catch {
+    return false;
+  }
+}
+
+/** Whether the path is reached without a link: through one, a long-gone path could be made to exist again. */
+function unlinked(cwd, path) {
+  try {
+    return realpathSync(join(cwd, path)) === join(realpathSync(cwd), path);
+  } catch {
+    return false;
+  }
+}
+
+// ESLint records findings per file; the debt is per rule, so a file that is moved or split adds none.
+function suppressionCounts(byFile, has) {
+  const record = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
+  if (!record(byFile)) return null;
+  const total = new Map();
+  for (const [path, rules] of Object.entries(byFile)) {
+    if (!record(rules)) return null;
+    for (const [rule, entry] of Object.entries(rules)) {
+      if (!Number.isSafeInteger(entry?.count) || entry.count < 0) return null;
+      if (has(path)) total.set(rule, (total.get(rule) ?? 0) + entry.count);
+    }
+  }
+  return Object.fromEntries(total);
+}
+
+// TypeScript's two baselines, which its own lint scripts read: no command here needs to run to hold them to the base.
+const TS_BASELINES = [
+  ["lint-ratchet.json", undefined],
+  ["eslint-suppressions.json", suppressionCounts],
+];
+
+/**
+ * The verdicts of the TypeScript baselines that exist here or at the base, or null when there is none. Once the base
+ * records either file, one it lacks counts as empty: adding it would otherwise set any bar.
+ */
+function typescriptDebt(cwd, ref, moved, tip) {
+  // A project with no quality.json that was moved, leaving a link behind, is found by its baselines instead.
+  const marker = /^(?:(.*)\/)?(?:lint-ratchet|eslint-suppressions)\.json$/;
+  // A base that records a baseline here did not move: another directory's counts, linked to this one, are not its bar.
+  const stayed = ref && TS_BASELINES.some(([file]) => baseFile(cwd, ref, file).text !== undefined);
+  const from = stayed ? null : (moved ?? (ref ? movedFrom(cwd, ref, marker) : null));
+  const recorded = TS_BASELINES.some(([file]) => {
+    const was = ref
+      ? baseFile(from === null ? cwd : repoTop(cwd), ref, from === null ? file : join(from, file))
+      : {};
+    return was.text !== undefined;
+  });
+  // A base that could not be read is kept too: the change may have deleted the file. With no base at all, there is
+  // nothing to say about a file that is not here.
+  const verdicts = TS_BASELINES.map(([file, toCounts]) =>
+    baselineCheck(cwd, ref, `--baseline ${file}`, from, tip, {
+      toCounts,
+      ifAbsent: recorded ? "{}" : null,
+      checkFirst: true,
+      keyedByFile: file === "eslint-suppressions.json",
+    }),
+  ).filter((v) => v.text !== null || v.fail || (ref && v.unknown));
+  if (!verdicts.length) return null;
+  return Object.fromEntries(
+    ["fail", "unknown", "note", "behind"].map((key) => [
+      key,
+      verdicts.flatMap((v) => v[key] ?? []).join("; "),
+    ]),
   );
 }
 
@@ -2963,6 +3093,26 @@ function mainRun(o, cwd, env, cleanups) {
         row.delegated_to = "coverage";
         row.detail = `run by the coverage step (${lang === "typescript" ? "test:coverage" : "pytest --cov"}); the suite runs once`;
         delegated.set(lang, row);
+        continue;
+      }
+      if (step === "ratchet" && lang === "typescript") {
+        const debt = typescriptDebt(cwd, mb || base, was, base);
+        if (!debt) {
+          rows.pop();
+          continue;
+        }
+        row.status = debt.fail
+          ? "fail"
+          : debt.unknown
+            ? cfg.strict_missing
+              ? "missing"
+              : "warn"
+            : debt.behind
+              ? "warn"
+              : "pass";
+        row.detail = [debt.fail, debt.unknown, debt.note, debt.behind].filter(Boolean).join("; ");
+        if (row.status !== "missing") executed++;
+        soften(row, step);
         continue;
       }
       let baseline = {};

@@ -84,11 +84,12 @@ const bareCheck = () => (bare ??= installCheck({ commands: null, versions: null 
  * @param {string[]} [args]
  * @param {{ bin?: string, env?: Record<string, string>, script?: string }} [options]
  */
-export function run(cwd, args = [], { bin, env = {}, script = bareCheck() } = {}) {
+export function run(cwd, args = [], { bin, env = {}, script = bareCheck(), timeout } = {}) {
   const r = spawnSync(process.execPath, [script, ...args], {
     cwd,
     encoding: 'utf8',
     env: { PATH: `${bin || '/nonexistent'}:/usr/bin:/bin`, HOME: cwd, ...env },
+    timeout,
   });
   return { code: r.status, out: r.stdout, err: r.stderr, all: r.stdout + r.stderr };
 }
