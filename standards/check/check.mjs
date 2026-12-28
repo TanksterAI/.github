@@ -28,12 +28,12 @@ import {
   appendFileSync,
   existsSync,
   lstatSync,
-  statSync,
   mkdtempSync,
   readdirSync,
   readFileSync,
   realpathSync,
   rmSync,
+  statSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -1259,7 +1259,10 @@ function baselineCheck(
       fail: `${file} was raised: ${list(rises, (k) => `${count(base, k)} -> ${head[k]}`)}`,
     });
   const now = tip ? baseFile(at[0], tip, at[1]) : null;
-  const latest = now?.text === undefined ? null : parse(now.text, inCommit((keyedByFile && tree(tip)) || new Set()));
+  const latest =
+    now?.text === undefined
+      ? null
+      : parse(now.text, inCommit((keyedByFile && tree(tip)) || new Set()));
   const lowered = latest ? above(latest) : [];
   return judged(
     lowered.length
