@@ -51,6 +51,15 @@ jobs:
           node-version-file: ${{ hashFiles('.nvmrc') != '' && '.nvmrc' || '' }}
           package-manager-cache: false
 
+      # The runner's own Yarn is Classic, which refuses a project that declares a later one. Only Yarn's shims are
+      # enabled, so pnpm stays as installed above. Node 25 and later no longer bundle Corepack.
+      - name: Enable Corepack for Yarn
+        if: hashFiles('yarn.lock') != ''
+        run: |
+          set -euo pipefail
+          command -v corepack >/dev/null || npm install --global --force corepack@0.34.7
+          corepack enable yarn
+
       - name: Install dependencies
         if: hashFiles('package.json') != ''
         env:

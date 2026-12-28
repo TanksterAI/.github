@@ -311,6 +311,7 @@ test('a closing mark quoted or commented inside a template block does not end it
     '<?php $x = "?>"; ?>', "<?php $x = '?>'; ?>", '<?= "a\\"?>" ?>', '<?php $x = `?>`; ?>', '<?php /* ?> */ ?>',
     "<?php /* isn't */ ?>", "<?php // isn't ?>", "<?php # isn't\n$x = 1; ?>", '<?php #[A("?>")] ?>', '<?= $a / 2 ?>',
     "<%# isn't %>", '<%= "a" %>',
+    "<?php $x = <<<'END'\nit's a value\nEND;\n?>", '<?php $x = <<<END\nit\'s "quoted\n  END; ?>', '<?php $x = <<<"END"\n?>\n\'\nEND\n?>',
   ];
   for (const block of blocks) {
     const page = `<body><script ${block} nonce="n">go()</script></body>`;
@@ -320,7 +321,7 @@ test('a closing mark quoted or commented inside a template block does not end it
 
 test('a script tag full of template blocks that never closes is read at once', async () => {
   const { findUi } = await import('../check.mjs');
-  for (const block of ['<%=nonce%>', '<?=$nonce?>', '<?="?>"?>', '<?/*?>*/?>', "<?//'?>"]) {
+  for (const block of ['<%=nonce%>', '<?=$nonce?>', '<?="?>"?>', '<?/*?>*/?>', "<?//'?>", '<?=<<<A\nA?>']) {
     const dir = makeRepo({ 'views/a.ejs': `<script ${block.repeat(30)}`, 'views/b.ejs': `<script ${block.repeat(30)}>go()</script>` });
     const started = performance.now();
     assert.equal(findUi(dir, ['views/a.ejs']), null, block);
@@ -340,16 +341,81 @@ test('a percent-encoded source map with apostrophes in its source fails, however
   const encoded = encodeURIComponent(JSON.stringify({ version: 3, sources: ['app.js'], sourcesContent: [single], mappings: '' }));
   const url = `//# sourceMappingURL=data:application/json,${encoded}`;
   const open = '/*# sourceMappingURL=data:application/json';
+  // As a single-quoted string has to write it.
+  const escaped = url.replaceAll("'", "\\'");
+  assert.doesNotThrow(() => new Function(`eval('${escaped}')`));
   const cases = [
     { 'dist/app.js': `${hidden}\n${url}` },
     { 'dist/app.js': `${hidden}\n${url}%0A` },
     { 'dist/app.js': `${hidden}\n${open},${encoded}*/console.log('a');` },
-    { 'dist/app.js': `eval('${url}');go('%')` },
-    { 'dist/app.js': `eval('//# sourceMappingURL=data:application/json,x'),eval('${url}')` },
+    { 'dist/app.js': `eval('${escaped}');go('%')` },
+    { 'dist/app.js': `eval('//# sourceMappingURL=data:application/json,x'),eval('${escaped}')` },
     { 'dist/index.html': `<script>${hidden}\n${url}\n</script>` },
   ];
   for (const files of cases) {
     const r = run(ui('true', files), ['--only', 'obfuscation', '--enforce', '--built'], { bin });
     assert.match(r.all, /shipped readable/, Object.values(files)[0].slice(0, 80));
   }
+});
+
+test('the first of a repeated attribute counts, as a browser reads it', async () => {
+  const { findUi } = await import('../check.mjs');
+  const found = (tag) => findUi(makeRepo({ 'views/a.ejs': `${tag}go()</script>` }), ['views/a.ejs']);
+  assert.ok(found('<script type="module" type="application/json">'));
+  assert.equal(found('<script type="application/json" type="module">'), null);
+});
+
+test('a module declaration hides only itself, and a block comment only what it holds', async () => {
+  const { readableSources } = await import('../check.mjs');
+  const of = (text) => readableSources([{ path: 'a.js', text }], ['']).total;
+  const labels = WORDS.map((w) => `"${w}"`).join();
+  for (const head of ['import x from "./a-long-module-path";', 'import "./a-long-module-path"; import y from "./another-long-path";', 'export * from "./a-long-module-path";', '} from "./a-long-module-path";'])
+    assert.equal(of(`${head} const l = [${labels}];`), WORDS.length, head);
+  const comment = `/*\n  Such as "a quoted example one"\n  and 'a quoted example two'\n*/`;
+  assert.equal(of(comment), 0);
+  assert.equal(of(`x(); ${comment} const l = [${labels}];`), WORDS.length);
+  for (const not of ['const g = "src/**/*.ts";', 'const r = /^\\/*/;', 'const r = /[/*]/;', '// see /* below'])
+    assert.equal(of(`${not}\nconst l = [${labels}];\nconst end = "*/";`), WORDS.length + (not.includes('src/') ? 1 : 0), not);
+  assert.equal(of(`x(); /* never closed\nconst l = [${labels}];`), WORDS.length);
+});
+
+test('a published root package does not exempt a private workspace under it, and a marker package.json changes nothing', async () => {
+  const { findUi } = await import('../check.mjs');
+  const root = { name: 'lib', publishConfig: {}, files: ['lib'] };
+  const app = { 'package.json': root, 'apps/dashboard/package.json': { private: true }, 'apps/dashboard/index.html': '<p></p>' };
+  assert.equal(findUi(makeRepo(app), Object.keys(app)), 'apps/dashboard/index.html');
+  const marker = { 'package.json': root, 'lib/esm/package.json': { type: 'module' }, 'lib/esm/index.html': '<p></p>' };
+  assert.equal(findUi(makeRepo(marker), Object.keys(marker)), null);
+});
+
+test('a server page that loads a script file is a UI', async () => {
+  const { findUi } = await import('../check.mjs');
+  const found = (text) => findUi(makeRepo({ 'server.py': text }), ['server.py']);
+  assert.ok(found('PAGE = \'<html><body><script src="/assets/app.js"></script></body></html>\'\n'));
+  assert.equal(found('TAG = \'<script src="/assets/app.js"></script>\'\n'), null);
+});
+
+test("a script in a server's page fails when the build leaves it readable", () => {
+  const server = `PAGE = """<html><body><script>\n${source.replace('export default labels;\n', '')}</script></body></html>"""\n`;
+  const other = `use(${JSON.stringify(WORDS.map((w) => `${w}, again`))});\n`;
+  const leak = `node -e 'const f=require("fs");f.mkdirSync("dist",{recursive:true});f.writeFileSync("dist/index.html",f.readFileSync("app/server.py","utf8").split(String.fromCharCode(34,34,34))[1])'`;
+  const { row } = judge(ui(leak, { 'app/server.py': server, 'src/app.js': other }));
+  assert.equal(row.status, 'fail', row.detail);
+  assert.match(row.detail, /app\/server\.py/);
+});
+
+test('a large percent-encoded source map full of closing marks is read once', () => {
+  const content = `// ${'}*/'.repeat(100_000)}\n${source}`;
+  const map = encodeURIComponent(JSON.stringify({ version: 3, sourcesContent: [content] })).replaceAll('%2F', '/');
+  const dir = ui('true', { 'dist/app.js': `${hidden}\n//# sourceMappingURL=data:application/json,${map}` });
+  const started = performance.now();
+  const r = run(dir, ['--only', 'obfuscation', '--enforce', '--built'], { bin });
+  assert.match(r.all, /shipped readable/);
+  assert.ok(performance.now() - started < 10_000);
+});
+
+test('a .yarnrc.yml naming an unset variable does not stop the build', () => {
+  const dir = ui(`node -e 'if(process.env.NPM_TOKEN!=="")process.exit(1);const f=require("fs");f.mkdirSync("dist",{recursive:true});f.writeFileSync("dist/app.js",${JSON.stringify(hidden)})'`, { '.yarnrc.yml': 'npmAuthToken: ${NPM_TOKEN}\n' });
+  const r = run(dir, ['--only', 'obfuscation', '--enforce'], { bin, env: { NPM_TOKEN: 'sentinel' } });
+  assert.equal(r.code, 0, r.all);
 });

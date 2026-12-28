@@ -171,6 +171,11 @@ test('shipped-ui forwards a pnpm version, and maps the registry token before it 
   inOrder(yml, '//npm.pkg.github.com/:_authToken', 'pnpm install');
 });
 
+test("shipped-ui provides the project's own Yarn before it installs, and leaves pnpm alone", () => {
+  const yml = readFileSync(join(ROOT, '.github/workflows/shipped-ui.yml'), 'utf8');
+  assert.match(yml, /if: hashFiles\('yarn\.lock'\) != ''\n[\s\S]*?corepack@\d+\.\d+\.\d+\n\s*corepack enable yarn\n[\s\S]*name: Install dependencies/);
+});
+
 test('shipped-ui leaves no token mapping behind after the install, and the token is never written', () => {
   const yml = readFileSync(join(ROOT, '.github/workflows/shipped-ui.yml'), 'utf8');
   const block = /name: Install dependencies[\s\S]*?run: \|\n([\s\S]*?)\n\n {6}- uses:/.exec(yml)[1].replace(/^ {10}/gm, '');

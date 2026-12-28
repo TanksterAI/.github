@@ -1085,7 +1085,10 @@ const PHP_BLOCK = [
   /\/\*(?:(?!\*\/)[\s\S])*\*\//,
   // A line comment ends with its line or its block.
   /(?:\/\/|#(?!\[))(?:(?!\?>)[^\n])*(?=\n|\?>)/,
-  /(?!\?>|\/[/*]|#(?!\[))[^"'`]/,
+  // A heredoc or nowdoc, up to the first line that starts with its label: its body's quotes pair with nothing.
+  /<<<[ \t]*(?<mark>["']?)(?<label>[A-Za-z_]\w*)\k<mark>\r?\n(?:(?![ \t]*\k<label>(?!\w))[^\n]*\n)*[ \t]*\k<label>(?!\w)/,
+  // Any other character. `<<<` is left to the line above, so that a block is read only one way.
+  /(?!\?>|\/[/*]|#(?!\[)|<<<)[^"'`]/,
 ]
   .map((part) => part.source)
   .join("|");
@@ -1094,34 +1097,48 @@ const SCRIPT_TAG = new RegExp(
   "gi",
 );
 const ATTRIBUTE = /([^\s"'=/<>]+)(?:\s*=\s*("[^"]*"|'[^']*'|[^\s>]+))?/g;
+// HTML ignores a repeated attribute: the first one counts, so the entries go in last first.
 const attributes = (tag) =>
   new Map(
-    [...tag.replace(/\\(["'])/g, "$1").matchAll(ATTRIBUTE)].map(([, name, value = ""]) => [
-      name.toLowerCase(),
-      value,
-    ]),
+    [...tag.replace(/\\(["'])/g, "$1").matchAll(ATTRIBUTE)]
+      .map(([, name, value = ""]) => [name.toLowerCase(), value])
+      .reverse(),
   );
 const isData = (attrs) => /json|speculationrules/i.test(attrs.get("type") ?? "");
 const hasPageScript = (html) =>
   [...html.matchAll(SCRIPT_TAG)].some(([, tag]) => !isData(attributes(tag)));
 // Nothing between the tags, or a tag name a source only quotes.
 const NO_CODE = /^(\s*<\/script|["'`]\s*[),\]}])/i;
-const writesInlineScript = (code) =>
+const writesScript = (code) =>
   [...code.matchAll(SCRIPT_TAG)].some((m) => {
     const attrs = attributes(m[1]);
-    return !attrs.has("src") && !isData(attrs) && !NO_CODE.test(code.slice(m.index + m[0].length));
+    return !isData(attrs) && (attrs.has("src") || !NO_CODE.test(code.slice(m.index + m[0].length)));
   });
 // What makes such a source a page's and not a sanitiser's or a parser's, which name the tag too.
 const PAGE_SHELL = /<!doctype html|<html[\s>]|<\/head>|<body[\s>]|<\/body>/i;
 // A block comment that closes before the code on its line hides none of it.
 const LEADING_COMMENT = /^[ \t]*(?:(?:\/\*.*?)?\*\/[ \t]*)+/gm;
 const COMMENT_LINE = /^\s*(\/\/|\/?\*|#).*$/gm;
+const uncommented = (code) => code.replace(LEADING_COMMENT, "").replace(COMMENT_LINE, "");
 const BUILT_SCRIPT = /\.[cm]?js$/;
 // Every quoted string, whatever its length, so that quotes stay paired and the code between two is never taken for one.
 const LITERAL = /"((?:[^"\\]|\\.)*)"|'((?:[^'\\]|\\.)*)'|`((?:[^`\\]|\\.)*)`/g;
-// Comments, and the module paths of imports and re-exports, which a bundler removes.
-const NOT_LITERAL_LINE =
-  /^\s*(\/\/|\/?\*|import\b(?!\s*[(.])|export\s+(type\s+)?(\*(\s+as\s+\w+)?|\{[^}]*\})\s*from\b|\}\s*from\s*["'])/;
+// Comment lines, and the module paths of imports and re-exports, which a bundler removes: only the declaration goes,
+// not what follows it on its line.
+const COMMENT_ONLY = /^\s*(\/\/|\/?\*)/;
+const MODULE_DECLARATION =
+  /^\s*(?:(?:import\b(?!\s*[(.])[^"';]*|export\s+(?:type\s+)?(?:\*(?:\s+as\s+\w+)?|\{[^}]*\})\s*from\b\s*|\}\s*from\s*)(?:"[^"]*"|'[^']*')|import\b(?!\s*[(.])[^"';]*$)[ \t]*\)?;?/;
+// Strings and line comments are matched so that a `/*` inside one opens nothing, and so is a block comment only where
+// one is written: at a line's start or after a space or punctuation, never inside a regex such as /\/*/ or [/*].
+const STRING_OR_COMMENT =
+  /"(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*'|`(?:[^`\\]|\\.)*`|\/\/[^\n]*|(?<![^\s;,(){}=])\/\*[\s\S]*?(?:\*\/|$)/g;
+// A comment that never closes is left as it is.
+const withoutBlockComments = (code) =>
+  code.replace(STRING_OR_COMMENT, (part) =>
+    part.startsWith("/*") && part.length >= 4 && part.endsWith("*/")
+      ? ` ${part.replace(/[^\n]/g, "")}`
+      : part,
+  );
 // An obfuscator may leave a few literals as they were, so one file is
 // readable only when nearly all of a handful are there. Files too small to judge alone are judged together.
 const READABLE_SHARE = 0.8;
@@ -1146,15 +1163,22 @@ const readJson = (file) => {
 
 /** The repository's own shipped-code candidates: a package it publishes (a library, a design system) is exempt. */
 function firstParty(cwd, files) {
-  const published = files
+  // Each package's directory, and whether it is published. A bare marker such as {"type":"module"} is not a package.
+  const packages = files
     .filter((f) => basename(f) === "package.json")
-    .filter((f) => {
+    .flatMap((f) => {
       const pkg = readJson(join(cwd, f));
       const peers = UI_PACKAGES.some((p) => pkg.peerDependencies?.[p]);
-      return pkg.private !== true && (pkg.publishConfig || peers);
+      const published = pkg.private !== true && Boolean(pkg.publishConfig || peers);
+      const own =
+        published ||
+        ["name", "private", "scripts", "dependencies", "devDependencies"].some((k) => k in pkg);
+      return own ? [{ dir: f.slice(0, -"package.json".length), published }] : [];
     })
-    .map((f) => f.slice(0, -"package.json".length));
-  return files.filter((f) => !NOT_SHIPPED.test(f) && !published.some((d) => f.startsWith(d)));
+    .sort((a, b) => b.dir.length - a.dir.length);
+  // A file belongs to the nearest package: a published root does not exempt a private workspace under it.
+  const exempt = (f) => packages.find((p) => f.startsWith(p.dir))?.published;
+  return files.filter((f) => !NOT_SHIPPED.test(f) && !exempt(f));
 }
 
 /** Why this repository ships a browser UI, or null. */
@@ -1166,9 +1190,8 @@ export function findUi(cwd, files) {
     if (PAGE.test(name) && hasPageScript(text())) return `${f} is a page with a script`;
     if (name === "manifest.json" && /"manifest_version"/.test(text())) return f;
     if (SERVER_SOURCE.test(name)) {
-      const code = text().replace(LEADING_COMMENT, "").replace(COMMENT_LINE, "");
-      if (writesInlineScript(code) && PAGE_SHELL.test(code))
-        return `${f} writes a page with a script`;
+      const code = uncommented(text());
+      if (writesScript(code) && PAGE_SHELL.test(code)) return `${f} writes a page with a script`;
     }
     if (name !== "package.json") continue;
     const pkg = readJson(join(cwd, f));
@@ -1178,11 +1201,11 @@ export function findUi(cwd, files) {
   return null;
 }
 
-const SCRIPT_ELEMENT = new RegExp(`${SCRIPT_TAG.source}([\\s\\S]*?)</script\\s*>`, "gi");
+const SCRIPT_ELEMENT = new RegExp(`${SCRIPT_TAG.source}(?<body>[\\s\\S]*?)</script\\s*>`, "gi");
 const inlineScripts = (html) =>
   [...html.matchAll(SCRIPT_ELEMENT)]
-    .filter(([, tag, body]) => body.trim() && !isData(attributes(tag)))
-    .map(([, , body]) => body);
+    .filter((m) => m.groups.body.trim() && !isData(attributes(m[1])))
+    .map((m) => m.groups.body);
 
 /** The scripts a browser would be sent from a built directory, inline ones included. */
 function shippedScripts(dir) {
@@ -1213,27 +1236,45 @@ function shippedScripts(dir) {
 
 // A map written into the script itself, as base64 or percent-encoded. The payload is only looked ahead at, so one
 // that runs on into minified code does not hide the next.
-const INLINE_MAP = /sourceMappingURL=data:application\/json((?:;[^;,\s"'`]*)*),(?=([^\s"`<\\]+))/g;
+const INLINE_MAP =
+  /sourceMappingURL=data:application\/json((?:;[^;,\s"'`]*)*),(?=((?:[^\s"`<\\]|\\')+))/g;
 const BASE64 = /^[A-Za-z0-9+/]*={0,2}/;
-// Where percent-encoded JSON may end: its closing brace, then the payload's end, a quote or a comment's closing mark.
-// encodeURIComponent leaves ' and * as they are, so either may also stand inside the payload.
-const JSON_END = /(?:%7D|\})(?:%20|%09|%0A|%0D)*(?=$|'|\*\/)/gi;
-// In a block comment or a quoted string, code may follow the payload with no space between: base64 ends at its own
-// alphabet, and percent-encoded text at the first of its possible ends that parses.
-const inlineMapped = (text) =>
-  [...text.matchAll(INLINE_MAP)].flatMap(([, params, data]) => {
-    if (params.includes(";base64"))
-      return mappedSources(Buffer.from(data.match(BASE64)[0], "base64").toString());
-    for (const end of data.matchAll(JSON_END)) {
-      try {
-        const found = mappedSources(decodeURIComponent(data.slice(0, end.index + end[0].length)));
-        if (found.length) return found;
-      } catch {
-        return [];
-      }
+// One percent-encoded character: its bytes are decoded together, and whatever is no character is left as it is.
+const ENCODED = /%[0-7][\da-f]|%[c-f][\da-f](?:%[89ab][\da-f]){1,3}/gi;
+const decoded = (text) =>
+  text.replace(ENCODED, (bytes) => {
+    try {
+      return decodeURIComponent(bytes);
+    } catch {
+      return bytes;
     }
-    return [];
   });
+/** The JSON object the text starts with, up to its closing brace, or "". Read once, whatever follows it. */
+function leadingObject(text) {
+  if (!text.trimStart().startsWith("{")) return "";
+  let depth = 0;
+  let quoted = false;
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i];
+    if (quoted) {
+      if (c === "\\") i++;
+      else if (c === '"') quoted = false;
+    } else if (c === '"') quoted = true;
+    else if (c === "{") depth++;
+    else if (c === "}" && --depth === 0) return text.slice(0, i + 1);
+  }
+  return "";
+}
+// In a block comment or a quoted string, code may follow the payload with no space between: base64 ends at its own
+// alphabet, and percent-encoded JSON at the brace that closes it. In a single-quoted string an apostrophe is \'.
+const inlineMapped = (text) =>
+  [...text.matchAll(INLINE_MAP)].flatMap(([, params, data]) =>
+    mappedSources(
+      params.includes(";base64")
+        ? Buffer.from(data.match(BASE64)[0], "base64").toString()
+        : leadingObject(decoded(data.replaceAll("\\'", "'"))),
+    ),
+  );
 
 /** The sources a source map carries: shipped beside a script, they are what the obfuscator was to hide. */
 function mappedSources(text) {
@@ -1250,13 +1291,15 @@ function mappedSources(text) {
 
 function literalsOf(text) {
   const found = new Set();
-  for (const line of text.replace(LEADING_COMMENT, "").split("\n"))
-    if (!NOT_LITERAL_LINE.test(line))
-      for (const [, double, single, template] of line.matchAll(LITERAL)) {
-        const s = double ?? single ?? template;
-        // Short, escaped and interpolated strings are not evidence: a build may write them differently.
-        if (s.length >= 10 && !s.includes("\\") && !s.includes("${")) found.add(s);
-      }
+  for (let line of withoutBlockComments(text).split("\n")) {
+    if (COMMENT_ONLY.test(line)) continue;
+    while (MODULE_DECLARATION.test(line)) line = line.replace(MODULE_DECLARATION, "");
+    for (const [, double, single, template] of line.matchAll(LITERAL)) {
+      const s = double ?? single ?? template;
+      // Short, escaped and interpolated strings are not evidence: a build may write them differently.
+      if (s.length >= 10 && !s.includes("\\") && !s.includes("${")) found.add(s);
+    }
+  }
   return [...found];
 }
 
@@ -1302,7 +1345,13 @@ function judgeShippedUi({ cwd, files, shipped, why, build }) {
   const dirs = shipped.map((d) => d.replace(/\/+$/, ""));
   const below = (f) => dirs.some((d) => f.startsWith(`${d}/`));
   const own = firstParty(cwd, files.all);
-  const inline = (path) => (PAGE.test(path) ? inlineScripts(readText(join(cwd, path))) : []);
+  // The scripts a file sends inside a page: a template's, or those of a server's source that writes one.
+  const inline = (path) => {
+    if (PAGE.test(path)) return inlineScripts(readText(join(cwd, path)));
+    if (!SERVER_SOURCE.test(path) || UI_SOURCE.test(path)) return [];
+    const code = uncommented(readText(join(cwd, path)));
+    return PAGE_SHELL.test(code) ? inlineScripts(code) : [];
+  };
   const tracked = new Set(files.tracked);
   const committed = own.find(
     (f) => below(f) && tracked.has(f) && (UI_SOURCE.test(f) || inline(f).length),
@@ -1365,11 +1414,14 @@ function buildCommand(cwd) {
 }
 
 /**
- * An .npmrc naming a variable nobody set stops Yarn Classic before the build. The check passes no token on, so each
- * such name is given an empty value.
+ * A package manager's config naming a variable nobody set stops Yarn before the build (.npmrc for Classic, .yarnrc.yml
+ * for later releases). The check passes no token on, so each such name is given an empty value.
  */
 function blankPlaceholders(cwd, env) {
-  const files = [join(cwd, ".npmrc"), join(env.HOME ?? "", ".npmrc")];
+  const files = [cwd, env.HOME ?? ""].flatMap((dir) => [
+    join(dir, ".npmrc"),
+    join(dir, ".yarnrc.yml"),
+  ]);
   const names = files.flatMap((f) => [...readText(f).matchAll(/\$\{(\w+)\}/g)].map((m) => m[1]));
   return { ...Object.fromEntries(names.map((n) => [n, ""])), ...env };
 }

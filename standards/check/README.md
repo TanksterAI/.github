@@ -55,7 +55,8 @@ repository once. One with no browser UI gets no row. A UI is an `index.html`, a 
 template with a `<script>`, an extension `manifest.json`, a `package.json` that
 depends on a UI framework (the list is `UI_PACKAGES` in `check.mjs`), or source
 that writes a page with a script in it. Exempt: a package the repository
-publishes (not `private`, with `publishConfig` or a UI framework as a peer: a library or design system), vendored
+publishes (not `private`, with `publishConfig` or a UI framework as a peer: a library or design system; another
+package nested under it is judged by itself), vendored
 code (`vendor/`, `third_party/`, `*.min.js`), tests, test harnesses, examples, docs and the root
 `scripts/`. A UI must name what browsers are sent in `shipped_ui`, or the step is
 MISSING, which `--enforce` fails. The step runs `npm run build`, reads the
