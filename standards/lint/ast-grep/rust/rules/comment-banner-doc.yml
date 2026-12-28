@@ -1,0 +1,13 @@
+id: comment-banner-doc
+language: rust
+severity: error
+message: A decorative banner comment. Use a plain sentence, or split the file.
+note: >-
+  The inner doc comments and starred block lines that comment-banner does not read. That rule's
+  pattern is shared by every language, so the Rust forms live here.
+rule:
+  any:
+    - kind: line_comment
+    - kind: block_comment
+  # A run of four or more banner characters, except `#### Title`, which is a Markdown heading.
+  regex: '(?m)^\s*(?://+!|/\*+!|\*)\s*(?:[-=*~_+/\x{2500}-\x{257F}][-=*#~_+/\x{2500}-\x{257F}]{3,}|#[-=*~_+/\x{2500}-\x{257F}][-=*#~_+/\x{2500}-\x{257F}]{2,}|##[-=*~_+/\x{2500}-\x{257F}][-=*#~_+/\x{2500}-\x{257F}]+|###[-=*~_+/\x{2500}-\x{257F}]|#{4,}(?:[^ \t\r\n#]|[ \t]*\r?$|[ \t]+[-=*#~_+/\x{2500}-\x{257F}]{4,})|#{7,})'
