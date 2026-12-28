@@ -1,6 +1,7 @@
 // TypeScript's recorded debt is held to the base commit: a pull request cannot raise its own bar.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import { rmSync, symlinkSync } from 'node:fs';
 import { join } from 'node:path';
 import { makeRepo, makeTools, run, git, write, TS_FULL } from './helpers.mjs';
@@ -204,14 +205,16 @@ test('a malformed first baseline is not adopted', () => {
 
 test('a baseline that is a link is refused, whether or not it leads anywhere', () => {
   for (const file of ['lint-ratchet.json', 'eslint-suppressions.json']) {
-    // An endless target shows the link is refused before anything reads it.
-    for (const target of ['nowhere.json', 'real.json', '/dev/zero']) {
+    // Opening a pipe nothing writes to never returns, so it shows the link is refused before anything reads it.
+    const pipe = join(makeRepo({}), 'pipe');
+    execFileSync('mkfifo', [pipe]);
+    for (const target of ['nowhere.json', 'real.json', pipe]) {
       const dir = makeRepo({ 'package.json': TS_FULL, 'real.json': {} });
       git(dir, 'checkout', '-q', '-b', 'topic');
       symlinkSync(target, join(dir, file));
       git(dir, 'add', '-A');
       git(dir, 'commit', '-qm', 'link');
-      const r = run(dir, ['--base', 'main', '--only', 'ratchet', '--enforce'], { bin: makeTools(ALL).bin });
+      const r = run(dir, ['--base', 'main', '--only', 'ratchet', '--enforce'], { bin: makeTools(ALL).bin, timeout: 60_000 });
       assert.equal(r.code, 1, r.all);
       assert.match(r.all, /must be a regular file, not a link/);
     }
