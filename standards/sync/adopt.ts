@@ -13,7 +13,7 @@
 import { spawnSync } from "node:child_process";
 import { cpSync, existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { basename, dirname, join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 
@@ -242,6 +242,18 @@ const writeJson = (path: string, value: unknown) => {
   writeFileSync(path, `${JSON.stringify(value, null, 2)}\n`);
 };
 
+/** The files a Node coverage table lists, as paths. It prints them whole, or as a tree indented a space a level. */
+function measuredFiles(report: string): Set<string> {
+  const names: string[] = [];
+  const files = new Set<string>();
+  for (const [, depth = "", name = "", lines = ""] of report.matchAll(/^(?:#|ℹ) ( *)([^|\n]*?) *\|([^|\n]*)\|/gm)) {
+    names.splice(depth.length, Infinity, name);
+    // A folder's own row has no figures.
+    if (lines.trim()) files.add(names.join("/"));
+  }
+  return files;
+}
+
 /** The commit on main the standards checkout grew from: CI must run the check that is copied into the repository. */
 function pinnedCommit(standards: string): string {
   const inStandards = (...args: string[]) => spawnSync("git", args, { cwd: standards, encoding: "utf8" });
@@ -271,7 +283,9 @@ export function adopt(options: Options): void {
     return output;
   };
   const git = (...args: string[]) => run("git", args, { quiet: true });
-  if (spawnSync("git", ["status", "--porcelain"], { cwd: target, encoding: "utf8" }).stdout.trim()) throw new Error("the checkout is not clean");
+  const status = spawnSync("git", ["status", "--porcelain"], { cwd: target, encoding: "utf8" });
+  if (status.status !== 0) throw new Error("git status failed: the target must be a Git checkout");
+  if (status.stdout.trim()) throw new Error("the checkout is not clean");
   const commitAll = (message: string) => {
     if (!commit) return;
     git("add", "-A");
@@ -279,13 +293,16 @@ export function adopt(options: Options): void {
   };
   const first = !existsSync(at(BASELINES.counts));
   // A floor the repository set itself stays; only the one the kit's own quality.json brings is replaced.
-  const ownFloors = existsSync(at(".github/quality.json")) ? readJson(at(".github/quality.json")).floors : undefined;
+  const hadQuality = existsSync(at(".github/quality.json"));
+  const ownFloors = hadQuality ? readJson(at(".github/quality.json")).floors : undefined;
 
   // Refuse a workflow that cannot be edited before anything is changed.
   const folder = at(".github/workflows");
-  const workflow = existsSync(folder) ? readdirSync(folder).find((n) => /^ {2}ci-gate:$/m.test(readFileSync(join(folder, n), "utf8"))) : undefined;
+  const workflow = existsSync(folder) ? readdirSync(folder).find((n) => jobSpan(readFileSync(join(folder, n), "utf8"), "ci-gate")) : undefined;
   if (!workflow) throw new Error("no workflow has a ci-gate job: add one first");
-  addQualityJob(readFileSync(join(folder, workflow), "utf8"), options.ref ?? "0".repeat(40));
+  // The pin too: a standards checkout that cannot give one is found before anything is written.
+  const ref = options.ref ?? pinnedCommit(standards);
+  addQualityJob(readFileSync(join(folder, workflow), "utf8"), ref);
 
   // 1. The kit's files, without the agent configuration.
   const copy = mkdtempSync(join(tmpdir(), "adopt-"));
@@ -298,6 +315,11 @@ export function adopt(options: Options): void {
     run(process.execPath, [join(copy, "sync", "sync.mjs"), "--target", target, "--standards", copy, "--write"], { allow: [0, 3] });
   } finally {
     rmSync(copy, { recursive: true, force: true });
+  }
+  // The kit's seed floor goes at once, so that a run after a failed one cannot take it for the repository's own.
+  if (!hadQuality) {
+    const { floors: _seed, ...quality } = readJson(at(".github/quality.json"));
+    writeJson(at(".github/quality.json"), quality);
   }
 
   // 2. The kit's Git hooks beside the repository's own.
@@ -360,11 +382,8 @@ export function adopt(options: Options): void {
   // knip has no baseline. An export nothing imports loses its \`export\`; anything else it finds is fixed by hand.
   if (first) run(at("node_modules/.bin/knip"), ["--fix", "--fix-type", "exports,types"], { allow: [0, 1] });
 
-  // 8. The debt baseline: written once, afterwards only lowered.
-  run("npm", ["run", "--silent", existsSync(at(BASELINES.eslint)) || !first ? "lint:prune" : "lint:baseline"]);
-  run("npm", ["run", "--silent", "lint:ratchet:update", ...(first ? ["--", "--init"] : [])]);
-
-  // 9. The coverage floor is what the tests reach today, rounded down.
+  // 8. The coverage floor is what the tests reach today, rounded down. Before the baseline, whose file says
+  //    first adoption is done: a run that fails here is then still a first one when run again.
   if (first && ownFloors === undefined) {
     const quality = readJson(at(".github/quality.json"));
     delete quality.floors;
@@ -373,9 +392,10 @@ export function adopt(options: Options): void {
       const lines = /all files\s*\|\s*([\d.]+)/.exec(out)?.[1];
       // Node measures only what the test process itself loads. A floor on a handful of files would say
       // nothing about the rest (code run in workerd or a child process), so none is set then.
+      const measured = measuredFiles(out);
       const unseen = readdirSync(at("src"), { recursive: true })
         .map(String).filter((f) => /\.[cm]?tsx?$/.test(f) && !/\.d\.ts$/.test(f))
-        .filter((f) => !new RegExp(`\\b${basename(f).replaceAll(".", "\\.")}\\s*\\|`).test(out));
+        .filter((f) => !measured.has(`src/${f}`));
       if (lines !== undefined && unseen.length === 0) quality.floors = { coverage_lines: Math.floor(Number(lines)) };
       else log(`no coverage floor: ${unseen.length} source files are not measured (total ${lines ?? "unread"}%)\n`);
     } else {
@@ -384,8 +404,11 @@ export function adopt(options: Options): void {
     writeJson(at(".github/quality.json"), quality);
   }
 
+  // 9. The debt baseline: written once, afterwards only lowered.
+  run("npm", ["run", "--silent", existsSync(at(BASELINES.eslint)) || !first ? "lint:prune" : "lint:baseline"]);
+  run("npm", ["run", "--silent", "lint:ratchet:update", ...(first ? ["--", "--init"] : [])]);
+
   // 10. The shared check inside ci-gate.
-  const ref = options.ref ?? pinnedCommit(standards);
   writeFileSync(join(folder, workflow), addQualityJob(readFileSync(join(folder, workflow), "utf8"), ref));
   // The files written since the first formatting pass (and by this run again) follow the formatter too.
   run("npm", ["run", "--silent", "format"], { allow: [0, 1] });

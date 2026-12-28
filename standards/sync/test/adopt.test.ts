@@ -1,10 +1,11 @@
 // The adoption script's own decisions: what it merges, what it leaves alone, and the debt guard it installs.
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { delimiter, dirname, join } from "node:path";
+import { delimiter, dirname, join, resolve } from "node:path";
 import { test, type TestContext } from "node:test";
+import { pathToFileURL } from "node:url";
 import { DEBT_GUARD, addQualityJob, adopt, mergePackage } from "../adopt.ts";
 
 const fragment = {
@@ -90,7 +91,7 @@ test("a workflow it cannot edit safely is refused", () => {
 });
 
 /** A repository to adopt, with stand-ins for npm and the two tools adopt() calls directly. */
-function repository(t: TestContext, files: Record<string, unknown> = {}) {
+function repository(t: TestContext, files: Record<string, unknown> = {}, npm = "exit 0") {
   const root = mkdtempSync(join(tmpdir(), "adoptee-"));
   const dir = join(root, "repo");
   const bin = join(root, "bin");
@@ -108,7 +109,7 @@ function repository(t: TestContext, files: Record<string, unknown> = {}) {
     writeFileSync(file, `#!/bin/sh\n${body}\n`);
     chmodSync(file, 0o755);
   };
-  program(join(bin, "npm"), "exit 0");
+  program(join(bin, "npm"), npm);
   const report = JSON.stringify({ diagnostics: [{ severity: "error", category: "lint/style/noVar" }, { severity: "error", category: "lint/style/useConst" }] });
   program(join(dir, "node_modules/.bin/biome"), `echo '${report}'`);
   program(join(dir, "node_modules/.bin/knip"), "exit 0");
@@ -125,8 +126,12 @@ function repository(t: TestContext, files: Record<string, unknown> = {}) {
   git("add", "-A");
   git("commit", "-qm", "base");
   process.env["PATH"] = `${bin}${delimiter}${path}`;
+  const options = { target: dir, verbatim: ["src/a.ts"], commit: false, install: false, check: false, log: () => {} };
   return {
-    run: () => adopt({ target: dir, verbatim: ["src/a.ts"], commit: false, install: false, check: false, ref: "a".repeat(40), log: () => {} }),
+    dir,
+    options,
+    commit: () => (git("add", "-A"), git("commit", "-qm", "stopped")),
+    run: () => adopt({ ...options, ref: "a".repeat(40) }),
     text: (name: string) => readFileSync(join(dir, name), "utf8"),
     json: (name: string) => JSON.parse(readFileSync(join(dir, name), "utf8")),
     status: () => git("status", "--porcelain"),
@@ -162,6 +167,58 @@ test("adopt() refuses a workflow it cannot gate before it changes anything", (t)
   const advisory = workflow.replace("  # The required", "  quality:\n    steps:\n      - uses: TanksterAI/.github/.github/actions/quality@v1\n        with:\n          lane: advisory\n  # The required");
   const repo = repository(t, { ".github/workflows/ci.yml": advisory });
   assert.throws(() => repo.run(), /did not write/);
+  assert.equal(repo.status(), "");
+});
+
+/** An npm whose test:coverage prints the table Node prints as a tree, and fails while ../fail exists. */
+function coverage(rows: string[]) {
+  const table = ["file | line % |", ...rows, "all files | 91.50 |"].map((row) => `# ${row}`).join("\n");
+  return `case "$*" in
+  *test:coverage*) [ ! -e ../fail ] || exit 1
+    echo '${table}' ;;
+  *lint:ratchet:update*) echo '{}' > lint-ratchet.json ;;
+esac`;
+}
+
+test("adopt() pins no floor while a file that shares a measured one's name is unmeasured", (t) => {
+  const files = { "src/b/same.ts": "export const b = 1;\n", "src/other.ts": "export const o = 1;\n" };
+  const rows = ["src | |", " a.ts | 100.00 |", " a | |", "  a-other.ts | 100.00 |", "  same.ts | 100.00 |"];
+  const repo = repository(t, { ...files, "src/a/same.ts": "export const s = 1;\n", "src/a/a-other.ts": "export const x = 1;\n" }, coverage(rows));
+  repo.run();
+  assert.equal(repo.json(".github/quality.json").floors, undefined);
+});
+
+test("adopt() run again after its coverage run failed still sets the measured floor", (t) => {
+  const repo = repository(t, {}, coverage(["src | |", " a.ts | 91.50 |"]));
+  const fail = join(repo.dir, "..", "fail");
+  writeFileSync(fail, "");
+  assert.throws(() => repo.run(), /exited 1/);
+  rmSync(fail);
+  repo.commit();
+  repo.run();
+  assert.deepEqual(repo.json(".github/quality.json").floors, { coverage_lines: 91 });
+});
+
+test("adopt() refuses a target whose Git status it cannot read, before it writes", (t) => {
+  const repo = repository(t);
+  rmSync(join(repo.dir, ".git"), { recursive: true });
+  assert.throws(() => repo.run(), /git status failed/);
+  assert.equal(existsSync(join(repo.dir, ".github/quality.json")), false);
+});
+
+test("adopt() finds ci-gate under a header with a comment", (t) => {
+  const repo = repository(t, { ".github/workflows/ci.yml": workflow.replace("  ci-gate:", "  ci-gate: # required") });
+  repo.run();
+  assert.match(repo.text(".github/workflows/ci.yml"), /needs: \[ci, quality\]/);
+});
+
+test("adopt() leaves the target untouched when the standards cannot give a commit to pin", async (t) => {
+  const copy = mkdtempSync(join(tmpdir(), "standards-"));
+  t.after(() => rmSync(copy, { recursive: true, force: true }));
+  cpSync(resolve(import.meta.dirname, "../.."), copy, { recursive: true });
+  const unpinned: typeof import("../adopt.ts") = await import(pathToFileURL(join(copy, "sync", "adopt.ts")).href);
+  const repo = repository(t);
+  assert.throws(() => unpinned.adopt(repo.options), /no commit of main to pin/);
   assert.equal(repo.status(), "");
 });
 
