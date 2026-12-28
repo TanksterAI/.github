@@ -57,6 +57,16 @@ created once, with `--init`, in a reviewed commit, and the row says so. When
 nothing could be compared (no baseline, unusable input) the row is a warning,
 and a failure where `strict_missing` is on.
 
+For TypeScript the step compares `lint-ratchet.json` and `eslint-suppressions.json` (summed per rule, so a moved file
+adds nothing) with the base in the same way; once the base has either file, one it lacks counts as empty. It runs no command: the repository's own lint scripts hold the code to
+those files. A repository with neither has no row. A suppression counts only while its file exists, so an entry
+left behind by a deleted file is no allowance for another, and a baseline that is a link is refused.
+
+Two limits follow from comparing with the base. The change that first records
+either TypeScript file is accepted with whatever counts it holds, so review
+them. And a file that is already unreadable on the base branch cannot be
+repaired by a pull request: the row is `MISSING`, which `--enforce` fails.
+
 The command is handed a copy of the file as it was checked, so a change made to
 it while the tools run does not move the bar. The copy compared with is the one
 where the branch left the base. A branch behind a base that has since lowered a
