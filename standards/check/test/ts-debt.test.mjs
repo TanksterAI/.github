@@ -283,3 +283,28 @@ test('a directory link cannot bring a gone path back into the bar', () => {
   assert.equal(r.code, 1, r.all);
   assert.match(r.all, /no-let 0 -> 5/);
 });
+
+test('an entry reached through a directory link is refused by name, not reported as a rise', () => {
+  const dir = makeRepo({ 'package.json': TS_FULL, ...SOURCES, 'eslint-suppressions.json': { 'old/a.ts': { 'no-let': { count: 2 } } } });
+  symlinkSync('src', join(dir, 'old'));
+  git(dir, 'add', '-A');
+  git(dir, 'commit', '-qm', 'link');
+  git(dir, 'checkout', '-q', '-b', 'topic');
+  const r = run(dir, ['--base', 'main', '--only', 'ratchet', '--enforce'], { bin: makeTools(ALL).bin });
+  assert.equal(r.code, 1, r.all);
+  assert.match(r.all, /names old\/a\.ts through a directory link/);
+  assert.doesNotMatch(r.all, /was raised/);
+});
+
+test('files that cannot be listed do not hide a deleted baseline, or invent a row for none', () => {
+  const dir = makeRepo({ 'package.json': TS_FULL, ...SOURCES, 'eslint-suppressions.json': suppressions });
+  rmSync(join(dir, 'eslint-suppressions.json'));
+  write(dir, '.git/index', 'broken');
+  const gone = run(dir, ['--base', 'main', '--only', 'ratchet', '--enforce'], { bin: makeTools(ALL).bin });
+  assert.equal(gone.code, 1, gone.all);
+  assert.match(gone.all, /eslint-suppressions\.json was deleted/);
+  const none = makeRepo({ 'package.json': TS_FULL, ...SOURCES });
+  write(none, '.git/index', 'broken');
+  const bare = run(none, ['--base', 'main', '--only', 'ratchet', '--enforce'], { bin: makeTools(ALL).bin });
+  assert.doesNotMatch(bare.all, /could not be listed/);
+});
