@@ -27,6 +27,7 @@ import { spawnSync } from "node:child_process";
 import {
   appendFileSync,
   existsSync,
+  lstatSync,
   mkdtempSync,
   readdirSync,
   readFileSync,
@@ -1186,14 +1187,15 @@ function baselineCheck(
       return j &&
         typeof j === "object" &&
         !Array.isArray(j) &&
-        Object.values(j).every((v) => Number.isInteger(v) && v >= 0)
+        Object.values(j).every((v) => Number.isSafeInteger(v) && v >= 0)
         ? j
         : null;
     } catch {
       return null;
     }
   };
-  const there = existsSync(join(cwd, file));
+  // A link that points nowhere is still a committed file, so it must be read, not skipped.
+  const there = listed(join(cwd, file));
   let text = null;
   try {
     text = readFileSync(join(cwd, file), "utf8");
@@ -1244,6 +1246,15 @@ function baselineCheck(
   );
 }
 
+function listed(path) {
+  try {
+    lstatSync(path);
+    return true;
+  } catch (err) {
+    return !["ENOENT", "ENOTDIR"].includes(err?.code);
+  }
+}
+
 // ESLint records findings per file; the debt is per rule, so a file that is moved or split adds none.
 function suppressionCounts(byFile) {
   const record = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
@@ -1252,7 +1263,7 @@ function suppressionCounts(byFile) {
   for (const rules of Object.values(byFile)) {
     if (!record(rules)) return null;
     for (const [rule, entry] of Object.entries(rules)) {
-      if (!Number.isInteger(entry?.count) || entry.count < 0) return null;
+      if (!Number.isSafeInteger(entry?.count) || entry.count < 0) return null;
       total.set(rule, (total.get(rule) ?? 0) + entry.count);
     }
   }

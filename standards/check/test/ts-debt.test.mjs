@@ -1,7 +1,7 @@
 // TypeScript's recorded debt is held to the base commit: a pull request cannot raise its own bar.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { rmSync } from 'node:fs';
+import { rmSync, symlinkSync } from 'node:fs';
 import { join } from 'node:path';
 import { makeRepo, makeTools, run, git, write, TS_FULL } from './helpers.mjs';
 
@@ -114,6 +114,25 @@ test('a malformed first baseline is not adopted', () => {
     assert.equal(r.code, 1, `${JSON.stringify(added)}\n${r.all}`);
     assert.match(r.row.detail, /is not an object of rule to count/);
   }
+});
+
+test('a first baseline that is a link to nowhere is not skipped', () => {
+  for (const file of ['lint-ratchet.json', 'eslint-suppressions.json']) {
+    const dir = makeRepo({ 'package.json': TS_FULL });
+    git(dir, 'checkout', '-q', '-b', 'topic');
+    symlinkSync('nowhere.json', join(dir, file));
+    git(dir, 'add', '-A');
+    git(dir, 'commit', '-qm', 'link');
+    const r = run(dir, ['--base', 'main', '--only', 'ratchet', '--enforce'], { bin: makeTools(ALL).bin });
+    assert.equal(r.code, 1, r.all);
+    assert.match(r.all, /is not an object of rule to count/);
+  }
+});
+
+test('a count too large to compare exactly is refused', () => {
+  const r = adding({}, { 'lint-ratchet.json': '{"banner":9007199254740993}' });
+  assert.equal(r.code, 1, r.all);
+  assert.match(r.row.detail, /is not an object of rule to count/);
 });
 
 test('a baseline that cannot be read at the base fails even when the change deletes it', () => {
