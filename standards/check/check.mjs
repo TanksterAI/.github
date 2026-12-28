@@ -1222,11 +1222,6 @@ function baselineCheck(
     const own = all?.filter((p) => p.startsWith(inside));
     return own ? new Set(own.map((p) => p.slice(inside.length))) : null;
   };
-  const index = keyedByFile ? names(cwd, "ls-files", "-z") : [];
-  const baseTree = keyedByFile ? tree(ref) : new Set();
-  if (!index || !baseTree)
-    return judged({ unknown: `the files ${file} names could not be listed` });
-  const tracked = new Set(index);
   const here = (p) => isFile(join(cwd, p));
   // A generated file git does not track is in no commit: where it exists, it counts on both sides.
   const inCommit = (files) => (p) =>
@@ -1242,11 +1237,24 @@ function baselineCheck(
     );
   }
   if (!there) return judged({ fail: `${file} was deleted (the base commit has it)` });
+  const index = keyedByFile ? names(cwd, "ls-files", "-z") : [];
+  const baseTree = keyedByFile ? tree(ref) : new Set();
+  if (!index || !baseTree)
+    return judged({ unknown: `the files ${file} names could not be listed` });
+  const tracked = new Set(index);
   const base = parse(was.absent ? ifAbsent : was.text, inCommit(baseTree));
   if (!base)
     return judged({ unknown: `${file} at the base commit is not an object of rule to count` });
   const head = text === null ? null : parse(text, here);
   if (!head) return judged({ fail: `${file} is not an object of rule to count` });
+  // Through a directory link an entry counts here but not at the base, which would read as a rise nobody made.
+  const linked =
+    keyedByFile &&
+    Object.keys(JSON.parse(text)).find((p) => !tracked.has(p) && here(p) && !unlinked(cwd, p));
+  if (linked)
+    return judged({
+      fail: `${file} names ${linked.slice(0, 120)} through a directory link: remove that entry`,
+    });
   const count = (counts, k) => (Object.hasOwn(counts, k) ? counts[k] : 0);
   const above = (limit) => Object.keys(head).filter((k) => head[k] > count(limit, k));
   const list = (rules, pair) =>
