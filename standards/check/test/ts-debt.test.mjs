@@ -164,6 +164,21 @@ test('files that cannot be listed leave the debt unknown, not zero', () => {
   assert.match(broken.all, /could not be listed/);
 });
 
+test("a base tip whose files cannot be listed is not read as having lowered the counts", () => {
+  const dir = makeRepo({ 'package.json': TS_FULL, ...SOURCES, 'eslint-suppressions.json': suppressions });
+  git(dir, 'checkout', '-q', '-b', 'topic');
+  git(dir, 'checkout', '-q', 'main');
+  write(dir, 'other/x.ts', 'export {};\n');
+  git(dir, 'add', '-A');
+  git(dir, 'commit', '-qm', 'advance');
+  const tree = git(dir, 'rev-parse', 'main:other');
+  git(dir, 'checkout', '-q', 'topic');
+  rmSync(join(dir, '.git', 'objects', tree.slice(0, 2), tree.slice(2)));
+  const r = run(dir, ['--base', 'main', '--only', 'ratchet', '--enforce'], { bin: makeTools(ALL).bin });
+  assert.equal(r.code, 0, r.all);
+  assert.doesNotMatch(r.all, /since lowered/);
+});
+
 test("an ignored file's suppressions count, and a generated file does not wedge the check", () => {
   const generated = { 'generated/a.ts': { 'no-let': { count: 3 } } };
   const raised = judged((dir) => {

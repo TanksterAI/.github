@@ -1260,10 +1260,9 @@ function baselineCheck(
       fail: `${file} was raised: ${list(rises, (k) => `${count(base, k)} -> ${head[k]}`)}`,
     });
   const now = tip ? baseFile(at[0], tip, at[1]) : null;
-  const latest =
-    now?.text === undefined
-      ? null
-      : parse(now.text, inCommit((keyedByFile && tree(tip)) || new Set()));
+  const tipTree = keyedByFile ? now?.text !== undefined && tree(tip) : new Set();
+  // Without the tip's file list its counts would read low, so no comparison is made.
+  const latest = now?.text === undefined || !tipTree ? null : parse(now.text, inCommit(tipTree));
   const lowered = latest ? above(latest) : [];
   return judged(
     lowered.length
