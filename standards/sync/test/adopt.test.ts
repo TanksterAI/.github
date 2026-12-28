@@ -1,4 +1,4 @@
-// The adoption script's own decisions: what it merges, what it leaves alone, and the debt guard it installs.
+// The adoption script's own decisions: what it merges, what it leaves alone, and the job it installs.
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
 import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { delimiter, dirname, join, resolve } from "node:path";
 import { test, type TestContext } from "node:test";
 import { pathToFileURL } from "node:url";
-import { DEBT_GUARD, addQualityJob, adopt, mergePackage } from "../adopt.ts";
+import { addQualityJob, adopt, mergePackage } from "../adopt.ts";
 
 const fragment = {
   scripts: { lint: "biome lint .", test: "vitest run", "test:coverage": "vitest run --coverage", types: "wrangler types", typecheck: "tsc" },
@@ -66,8 +66,6 @@ test("the quality job goes above ci-gate's comment, once, and into its needs", (
   assert.match(once, /\n  # The required check\.\n  ci-gate:/);
   assert.ok(once.startsWith(workflow.slice(0, workflow.indexOf("  # The required"))));
   assert.equal(addQualityJob(once, "b".repeat(40)), once.replace("a".repeat(40), "b".repeat(40)));
-  // An earlier version of the debt step is brought up to date.
-  assert.equal(addQualityJob(once.replace('git("rev-parse"', "old("), "a".repeat(40)), once);
   // A dropped need is put back.
   assert.equal(addQualityJob(once.replace("[ci, quality]", "[ci]"), "a".repeat(40)), once);
 });
@@ -220,47 +218,4 @@ test("adopt() leaves the target untouched when the standards cannot give a commi
   const repo = repository(t);
   assert.throws(() => unpinned.adopt(repo.options), /no commit of main to pin/);
   assert.equal(repo.status(), "");
-});
-
-test("the debt guard passes a shrinking or renamed baseline and fails a raised one", (t) => {
-  const dir = mkdtempSync(join(tmpdir(), "guard-"));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
-  const git = (...args: string[]) => execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", ...args], { cwd: dir, encoding: "utf8" });
-  const write = (name: string, value: unknown) => writeFileSync(join(dir, name), JSON.stringify(value));
-  const run = () => spawnSync(process.execPath, ["-e", DEBT_GUARD], { cwd: dir, env: { ...process.env, BASE: "HEAD" }, encoding: "utf8" });
-  git("init", "-q");
-  write("lint-ratchet.json", { banner: 2 });
-  write("eslint-suppressions.json", { "a.ts": { "no-let": { count: 2 } } });
-  git("add", "-A");
-  git("commit", "-qm", "base");
-  write("lint-ratchet.json", { banner: 1 });
-  write("eslint-suppressions.json", { "b.ts": { "no-let": { count: 2 } } });
-  assert.equal(run().status, 0);
-  write("lint-ratchet.json", { banner: 3 });
-  write("eslint-suppressions.json", { "b.ts": { "no-let": { count: 2 }, "no-var": { count: 1 } } });
-  const raised = run();
-  assert.equal(raised.status, 1);
-  assert.match(raised.stdout, /banner 2 -> 3\n.*no-var 0 -> 1/s);
-});
-
-test("the debt guard holds a missing or deleted baseline, and fails on what it cannot read", (t) => {
-  const dir = mkdtempSync(join(tmpdir(), "guard-"));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
-  const git = (...args: string[]) => execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", ...args], { cwd: dir, encoding: "utf8" });
-  const write = (name: string, value: unknown) => writeFileSync(join(dir, name), JSON.stringify(value));
-  const run = (base = "HEAD") => spawnSync(process.execPath, ["-e", DEBT_GUARD], { cwd: dir, env: { ...process.env, BASE: base }, encoding: "utf8" });
-  git("init", "-q");
-  git("commit", "-qm", "empty", "--allow-empty");
-  write("lint-ratchet.json", { banner: 2 });
-  assert.equal(run().status, 0);
-  git("add", "-A");
-  git("commit", "-qm", "base");
-  write("eslint-suppressions.json", { "a.ts": { "no-let": { count: 1 } } });
-  assert.match(run().stdout, /no-let 0 -> 1/);
-  rmSync(join(dir, "eslint-suppressions.json"));
-  rmSync(join(dir, "lint-ratchet.json"));
-  assert.match(run().stdout, /lint-ratchet\.json was deleted/);
-  write("lint-ratchet.json", { banner: "many" });
-  assert.equal(run().status, 1);
-  assert.notEqual(run("no-such-commit").status, 0);
 });

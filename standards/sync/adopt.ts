@@ -90,48 +90,6 @@ export function mergePackage(pkg: Package, fragment: Fragment): { nodeTest: bool
   };
 }
 
-// check.mjs holds the count baseline to the base commit only for Python, Rust and Go, so for TypeScript this
-// does it: no recorded count may rise, and a recorded file stays. Suppressions are summed per rule, so a renamed
-// file is not new debt. Once the base records either file, one it lacks counts as empty.
-export const DEBT_GUARD = `const { execFileSync } = require("node:child_process");
-const { readFileSync, existsSync } = require("node:fs");
-const git = (...args) => execFileSync("git", args, { encoding: "utf8", stdio: "pipe" });
-git("rev-parse", "--verify", process.env.BASE + "^{commit}");
-const before = (file) =>
-  git("ls-tree", "--name-only", process.env.BASE, "--", file).trim() ? git("show", process.env.BASE + ":" + file) : null;
-const whole = (count) => {
-  if (!Number.isInteger(count) || count < 0) throw new Error("not a count: " + JSON.stringify(count));
-  return count;
-};
-const flat = (counts) => Object.fromEntries(Object.entries(counts).map(([rule, count]) => [rule, whole(count)]));
-const perRule = (byFile) => {
-  const total = {};
-  for (const rules of Object.values(byFile)) {
-    for (const [rule, { count }] of Object.entries(rules)) total[rule] = (total[rule] ?? 0) + whole(count);
-  }
-  return total;
-};
-const files = [["lint-ratchet.json", flat], ["eslint-suppressions.json", perRule]].map(([file, totals]) => ({ file, totals, base: before(file) }));
-const risen = [];
-if (files.some(({ base }) => base !== null)) {
-  for (const { file, totals, base } of files) {
-    if (!existsSync(file)) {
-      if (base !== null) risen.push(file + " was deleted");
-      continue;
-    }
-    const was = totals(JSON.parse(base ?? "{}"));
-    for (const [rule, now] of Object.entries(totals(JSON.parse(readFileSync(file, "utf8"))))) {
-      if (now > (was[rule] ?? 0)) risen.push(file + ": " + rule + " " + (was[rule] ?? 0) + " -> " + now);
-    }
-  }
-}
-if (risen.length) {
-  console.log("Recorded debt may only shrink:\\n" + risen.join("\\n"));
-  process.exit(1);
-}`;
-
-const indent = (text: string, spaces: number) => text.replaceAll(/^(?=.)/gm, " ".repeat(spaces));
-
 const qualityJob = (ref: string) => `  # The organisation's shared check, run from a pinned commit so a pull request cannot edit the script
   # that judges it. Debt recorded in ${BASELINES.counts} and ${BASELINES.eslint} may only shrink.
   quality:
@@ -149,14 +107,6 @@ const qualityJob = (ref: string) => `  # The organisation's shared check, run fr
       - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
         with:
           node-version-file: .nvmrc
-      - name: Recorded debt only shrinks
-        if: github.event_name == 'pull_request'
-        env:
-          BASE: \${{ github.event.pull_request.base.sha }}
-        run: |
-          node <<'GUARD'
-${indent(DEBT_GUARD, 10)}
-          GUARD
       - run: npm ci
       - uses: TanksterAI/.github/.github/actions/quality@${ref}
         with:
@@ -177,7 +127,7 @@ function jobSpan(yaml: string, name: string): { start: number; end: number; text
 }
 
 // What may differ between a job this script wrote earlier and the one it writes now.
-const shape = (job: string) => job.replace(/actions\/quality@\S+/, "actions/quality@REF").replace(/<<'GUARD'\n[\s\S]*?\n +GUARD\n/, "<<GUARD\n").trimEnd();
+const shape = (job: string) => job.replace(/actions\/quality@\S+/, "actions/quality@REF").trimEnd();
 
 /**
  * The workflow with a `quality` job that ci-gate needs. Run again, the job this script wrote is brought up to

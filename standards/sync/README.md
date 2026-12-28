@@ -40,8 +40,8 @@ node standards/sync/adopt.ts --target ../some-repo --commit --verbatim path/to/a
 ```
 
 It runs this sync without the agent configuration, merges `package.json`, records the debt baseline once, and adds a
-`quality` job (pinned to this checkout's commit) that `ci-gate` needs. The job also fails a pull request that raises a
-recorded count. The header of `adopt.ts` lists its options and exit codes. Node repositories with a `package.json` at
+`quality` job (pinned to this checkout's commit) that `ci-gate` needs. The shared check it runs holds the recorded
+debt: a pull request that raises a count fails. The header of `adopt.ts` lists its options and exit codes. Node repositories with a `package.json` at
 the root and a `ci-gate` job only.
 
 The script also adds npm `overrides` for versions the kit's tools pull in that the security scan rejects (the list and
