@@ -1229,7 +1229,8 @@ function baselineCheck(
   const tracked = new Set(index);
   const here = (p) => isFile(join(cwd, p));
   // A generated file git does not track is in no commit: where it exists, it counts on both sides.
-  const inCommit = (files) => (p) => files.has(p) || (!tracked.has(p) && here(p));
+  const inCommit = (files) => (p) =>
+    files.has(p) || (!tracked.has(p) && here(p) && unlinked(cwd, p));
   if (was.absent && !(there && ifAbsent !== null)) {
     // Where no command reads the file afterwards, a first baseline that cannot be read would be adopted as it is.
     if (there && checkFirst && !(text !== null && parse(text, here)))
@@ -1298,6 +1299,15 @@ function isFile(path) {
   }
 }
 
+/** Whether the path is reached without a link: through one, a long-gone path could be made to exist again. */
+function unlinked(cwd, path) {
+  try {
+    return realpathSync(join(cwd, path)) === join(realpathSync(cwd), path);
+  } catch {
+    return false;
+  }
+}
+
 // ESLint records findings per file; the debt is per rule, so a file that is moved or split adds none.
 function suppressionCounts(byFile, has) {
   const record = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
@@ -1326,7 +1336,9 @@ const TS_BASELINES = [
 function typescriptDebt(cwd, ref, moved, tip) {
   // A project with no quality.json that was moved, leaving a link behind, is found by its baselines instead.
   const marker = /^(?:(.*)\/)?(?:lint-ratchet|eslint-suppressions)\.json$/;
-  const from = moved ?? (ref ? movedFrom(cwd, ref, marker) : null);
+  // A base that records a baseline here did not move: another directory's counts, linked to this one, are not its bar.
+  const stayed = ref && TS_BASELINES.some(([file]) => baseFile(cwd, ref, file).text !== undefined);
+  const from = stayed ? null : (moved ?? (ref ? movedFrom(cwd, ref, marker) : null));
   const recorded = TS_BASELINES.some(([file]) => {
     const was = ref
       ? baseFile(from === null ? cwd : repoTop(cwd), ref, from === null ? file : join(from, file))

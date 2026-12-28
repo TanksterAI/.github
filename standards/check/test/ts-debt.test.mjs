@@ -240,3 +240,28 @@ test('a baseline that cannot be read at the base fails even when the change dele
   assert.equal(r.code, 1, r.all);
   assert.match(r.row.detail, /lint-ratchet\.json could not be read/);
 });
+
+test("another directory's higher counts cannot be borrowed by linking it to this one", () => {
+  const dir = makeRepo({ 'package.json': TS_FULL, ...SOURCES, 'lint-ratchet.json': { r: 1 }, 'examples/lint-ratchet.json': { r: 100 } });
+  git(dir, 'checkout', '-q', '-b', 'topic');
+  rmSync(join(dir, 'examples'), { recursive: true });
+  symlinkSync('.', join(dir, 'examples'));
+  write(dir, 'lint-ratchet.json', { r: 50 });
+  git(dir, 'add', '-A');
+  git(dir, 'commit', '-qm', 'borrow');
+  const r = run(dir, ['--base', 'main', '--only', 'ratchet', '--enforce'], { bin: makeTools(ALL).bin });
+  assert.equal(r.code, 1, r.all);
+  assert.match(r.all, /r 1 -> 50/);
+});
+
+test('a directory link cannot bring a gone path back into the bar', () => {
+  const dir = makeRepo({ 'package.json': TS_FULL, ...SOURCES, 'eslint-suppressions.json': { 'old/a.ts': { 'no-let': { count: 5 } } } });
+  git(dir, 'checkout', '-q', '-b', 'topic');
+  symlinkSync('src', join(dir, 'old'));
+  write(dir, 'eslint-suppressions.json', { 'src/b.ts': { 'no-let': { count: 5 } } });
+  git(dir, 'add', '-A');
+  git(dir, 'commit', '-qm', 'revive');
+  const r = run(dir, ['--base', 'main', '--only', 'ratchet', '--enforce'], { bin: makeTools(ALL).bin });
+  assert.equal(r.code, 1, r.all);
+  assert.match(r.all, /no-let 0 -> 5/);
+});
