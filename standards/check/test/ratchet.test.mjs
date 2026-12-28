@@ -241,3 +241,29 @@ test('in CI, a commit under review that is not in the clone fails closed', () =>
   const r = inCi({ dir, sha: 'a'.repeat(40) });
   assert.equal(r.code, 2, r.all);
 });
+
+// A rebase merge queue replays a pull request commit by commit: the last one's parent is its own, not the base.
+function queued(base) {
+  const dir = repoWithBase(floor(80));
+  const main = git(dir, 'rev-parse', 'main');
+  write(dir, '.github/quality.json', JSON.stringify(floor(50))); commit(dir);
+  write(dir, 'note.txt', 'x'); commit(dir);
+  return run(dir, ['--enforce'], { bin: makeTools(ALL).bin, env: { CHECK_COMMIT: git(dir, 'rev-parse', 'HEAD'), CHECK_BASE: base ?? main, GITHUB_EVENT_NAME: 'merge_group' } });
+}
+
+test('in a merge queue, every commit since the base the queue names is judged', () => {
+  const r = queued();
+  assert.equal(r.code, 1, r.all);
+  assert.match(r.all, LOWERED);
+});
+
+test('in a merge queue, a named base that is not in the clone fails closed', () => {
+  const r = queued('a'.repeat(40));
+  assert.equal(r.code, 2, r.all);
+});
+
+test('in a merge queue with no base named, the first parent is not taken for it', () => {
+  const r = queued('');
+  assert.equal(r.code, 1, r.all);
+  assert.match(r.all, LOWERED);
+});

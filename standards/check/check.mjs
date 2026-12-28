@@ -2694,25 +2694,34 @@ export function sizeAlarm(cwd, baseArg, env = process.env) {
 // -------------------------------------------------------------------- config io
 
 /**
- * The commit under review and, for a pull request or merge queue, the base it is compared with. CI names the commit from
- * its own context (CHECK_COMMIT), so commands run earlier in the job cannot change which policy is judged by editing
- * files or moving refs. Only under --enforce; null when unnamed, { error } when it cannot be read.
+ * The commit under review and, for a pull request or merge queue, the base it is compared with. CI names both from its
+ * own context (CHECK_COMMIT, CHECK_BASE), so commands run earlier in the job cannot change which policy is judged by
+ * editing files or moving refs. Only under --enforce; null when unnamed, { error } when either cannot be read.
  */
 function reviewedCommit(cwd, o, env) {
   const commit = o.enforce ? env.CHECK_COMMIT : "";
   if (!commit) return null;
-  const object = /^([0-9a-f]{40}|[0-9a-f]{64})$/.test(commit)
-    ? git(cwd, "cat-file", "commit", commit)
-    : null;
-  if (object?.status !== 0)
-    return { error: `the commit under review (${commit.slice(0, 64)}) is not in this checkout` };
-  // The parents as the commit itself records them. A pull request's merge commit has the base first.
-  const parents = [...object.stdout.split("\n\n")[0].matchAll(/^parent (\w+)$/gm)].map(
-    ([, id]) => id,
-  );
-  const least = { pull_request: 2, merge_group: 1 }[env.GITHUB_EVENT_NAME];
-  const base = !o.base && least && parents.length >= least ? parents[0] : null;
-  return { commit, base };
+  const read = (id) => {
+    const object = /^([0-9a-f]{40}|[0-9a-f]{64})$/.test(id)
+      ? git(cwd, "cat-file", "commit", id)
+      : null;
+    return object?.status === 0 ? object.stdout : null;
+  };
+  const gone = (what, id) => ({
+    error: `the ${what} (${id.slice(0, 64)}) is not in this checkout`,
+  });
+  const text = read(commit);
+  if (text === null) return gone("commit under review", commit);
+  if (o.base) return { commit, base: null };
+  // A merge queue names its base: with the rebase method the commit's parent is the pull request's own earlier commit.
+  if (env.GITHUB_EVENT_NAME === "merge_group" && env.CHECK_BASE)
+    return read(env.CHECK_BASE) === null
+      ? gone("merge queue's base", env.CHECK_BASE)
+      : { commit, base: env.CHECK_BASE };
+  // A pull request's merge commit records the base as its first parent of two.
+  const parents = [...text.split("\n\n")[0].matchAll(/^parent (\w+)$/gm)].map(([, id]) => id);
+  const merge = env.GITHUB_EVENT_NAME === "pull_request" && parents.length >= 2;
+  return { commit, base: merge ? parents[0] : null };
 }
 
 /** quality.json as `commit` holds it, else as it is on disk. */
@@ -3232,7 +3241,7 @@ function mainRun(o, cwd, env, cleanups) {
 
   const repo = isRepo(cwd);
   const base = reviewed?.base ?? resolveBase(cwd, o.base, env);
-  // A parent of the commit under review is where it left the base, wherever HEAD is by now.
+  // The base CI names is where the commit under review left it, wherever HEAD is by now.
   const mb = reviewed?.base ?? (base ? mergeBase(cwd, base) : null);
   // The ratchet needs the base's quality.json (from cwd, like the head's). If the base cannot be resolved, or its file is
   // unusable, nothing is checked against it; that is said loudly, never passed over. A base without the file is judged by

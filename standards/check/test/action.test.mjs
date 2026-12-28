@@ -196,4 +196,5 @@ test('shipped-ui leaves no token mapping behind after the install, and the token
 test('the action names the commit under review from the CI context, which no earlier step can set', () => {
   const yml = readFileSync(join(ROOT, '.github/actions/quality/action.yml'), 'utf8');
   assert.match(yml, /CHECK_COMMIT: \$\{\{ github\.sha \}\}/);
+  assert.match(yml, /CHECK_BASE: \$\{\{ github\.event\.merge_group\.base_sha \}\}/);
 });

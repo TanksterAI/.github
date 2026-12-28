@@ -172,8 +172,9 @@ exit code is unchanged.
 
 In CI the `quality` action names the commit under review (`CHECK_COMMIT`,
 `github.sha`). Under `--enforce`, `quality.json` and the count baseline are then
-read from that commit, not from disk, and a pull request or merge queue run with
-no `base-ref` is compared with the commit's first parent, not with a branch name.
+read from that commit, not from disk. With no `base-ref`, a pull request run is
+compared with the merge commit's first parent and a merge queue run with the
+base the queue names (`CHECK_BASE`), not with a branch name.
 So a command run earlier in the job cannot change the policy by editing files,
 committing, moving refs or adding a `git replace`. It is no sandbox: code in the
 same job could still rewrite git's object store, the runner's tools or this
