@@ -48,6 +48,41 @@ it (`kill -9`, or a runner that escalates to it) can leave the running step
 orphaned, with no time limit left on it. Stop a run with one of the other
 signals. If it was killed, find the step's processes and end them by their ids.
 
+## Shipped UI is obfuscated
+
+The `obfuscation` step (default mode and the CI enforce lane) judges a
+repository once. One with no browser UI gets no row. A UI is an `index.html`, a page or
+template with a `<script>`, an extension `manifest.json`, a `package.json` that
+depends on a UI framework (the list is `UI_PACKAGES` in `check.mjs`), or source
+that writes a page with a script in it. Exempt: a package the repository
+publishes (not `private`, with `publishConfig` or a UI framework as a peer: a library or design system; another
+package nested under it is judged by itself), vendored
+code (`vendor/`, `third_party/`, `*.min.js`), tests, test harnesses, examples, docs and the root
+`scripts/`. A UI must name what browsers are sent in `shipped_ui`, or the step is
+MISSING, which `--enforce` fails. The step runs `npm run build`, reads the
+scripts in those directories (inline ones too) and fails when a source script or
+its string literals are still there as written, or when source is committed
+inside them. `skip` builds nothing, and `--built` judges an earlier build. Source
+counts as writing a page only where the same file holds the page's own markup.
+
+To adopt:
+
+1. Add your bundler's obfuscator plugin to the build, for the browser bundle
+   only. With `javascript-obfuscator`, set `stringArrayEncoding: ["base64"]`
+   and `stringArrayThreshold: 1`: its default `stringArray` only moves strings,
+   which stay readable. Leave `selfDefending`, `debugProtection` and `renameGlobals` off so a strict
+   Content-Security-Policy still works. Minifying alone does not pass.
+2. Set `"shipped_ui": ["dist/client"]` (your output directories) in
+   `.github/quality.json`.
+   Once set, the ratchet keeps every entry: dropping or replacing one fails.
+3. Run `node standards/check/check.mjs --only obfuscation --enforce`.
+
+A server that writes its page's script itself has to move that script into a
+file its build obfuscates into a `shipped_ui` directory: the server's own bundle
+is not one. The check does not see a second UI left out of `shipped_ui`, or
+native apps. It is a check for forgetting, not proof of
+strength.
+
 ## The per-rule count baseline
 
 The `ratchet` step compares today's counts with `ratchet-baseline.json`. That
@@ -134,6 +169,16 @@ base file is unusable, the comparison is not complete. That is printed as `ratch
 output, never passed over quietly. With `--enforce` (what the CI enforce lane
 passes) it exits 2; without it, or with `--advisory`, it is a warning and the
 exit code is unchanged.
+
+In CI the `quality` action names the commit under review (`CHECK_COMMIT`,
+`github.sha`). Under `--enforce`, `quality.json` and the count baseline are then
+read from that commit, not from disk. With no `base-ref`, a pull request run is
+compared with the merge commit's first parent and a merge queue run with the
+base the queue names (`CHECK_BASE`), not with a branch name.
+So a command run earlier in the job cannot change the policy by editing files,
+committing, moving refs or adding a `git replace`. It is no sandbox: code in the
+same job could still rewrite git's object store, the runner's tools or this
+script. A checkout that does not hold that commit fails with exit 2.
 
 `--enforce` also closes the other ways to pass without checking: `strict_missing`
 is on whatever either file says, a tool that gives no answer in

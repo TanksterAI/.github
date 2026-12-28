@@ -138,3 +138,63 @@ test('action reads the script from github.action_path, and that file exists', ()
   assert.match(yml, /github\.action_path/);
   assert.ok(existsSync(join(ROOT, 'standards/check/check.mjs')));
 });
+
+test('action: `only` runs just that step, and a repository with no UI passes the enforce lane', (t) => {
+  const dir = makeRepo({ 'package.json': TS_PKG });
+  const tools = makeTools(['npm']);
+  const r = runAction('enforce', dir, tools, { INPUT_ONLY: 'obfuscation' });
+  assert.equal(r.second.status, 0, r.second.stdout + r.second.stderr);
+  assert.deepEqual(npmRuns(tools), []);
+});
+
+// indexOf answers -1 for a missing marker, which sorts before everything.
+const inOrder = (text, first, second) => {
+  const [a, b] = [text.indexOf(first), text.indexOf(second)];
+  assert.ok(a >= 0 && b >= 0 && a < b, `expected "${first}" and then "${second}"`);
+};
+
+test('node-ci and the shipped-ui workflow run the step enforced, with the history it compares with', () => {
+  for (const file of ['node-ci.yml', 'shipped-ui.yml']) {
+    const text = readFileSync(join(ROOT, '.github/workflows', file), 'utf8');
+    assert.match(text, /fetch-depth: 0/, file);
+    assert.match(text, /actions\/quality@v1\n\s+with:\n\s+lane: enforce\n\s+only: obfuscation/, file);
+  }
+  const ci = readFileSync(join(ROOT, '.github/workflows/node-ci.yml'), 'utf8');
+  assert.match(ci, /built: \$\{\{ inputs\.build != '' \}\}/);
+  inOrder(ci, 'Upload build artifact', 'Shipped UI is obfuscated');
+});
+
+test('shipped-ui forwards a pnpm version, and maps the registry token before it installs', () => {
+  const yml = readFileSync(join(ROOT, '.github/workflows/shipped-ui.yml'), 'utf8');
+  assert.match(yml, /pnpm-version:[\s\S]*version: \$\{\{ inputs\.pnpm-version \}\}/);
+  assert.match(yml, /NPM_TOKEN: \$\{\{ secrets\.npm-token \}\}/);
+  inOrder(yml, '//npm.pkg.github.com/:_authToken', 'pnpm install');
+});
+
+test("shipped-ui provides the project's own Yarn before it installs, and leaves pnpm alone", () => {
+  const yml = readFileSync(join(ROOT, '.github/workflows/shipped-ui.yml'), 'utf8');
+  assert.match(yml, /if: hashFiles\('yarn\.lock'\) != ''\n[\s\S]*?corepack@\d+\.\d+\.\d+\n\s*corepack enable yarn\n[\s\S]*name: Install dependencies/);
+});
+
+test('shipped-ui leaves no token mapping behind after the install, and the token is never written', () => {
+  const yml = readFileSync(join(ROOT, '.github/workflows/shipped-ui.yml'), 'utf8');
+  const block = /name: Install dependencies[\s\S]*?run: \|\n([\s\S]*?)\n\n {6}- uses:/.exec(yml)[1].replace(/^ {10}/gm, '');
+  for (const before of [null, 'fund=false']) {
+    const home = tempDir('home-');
+    const seen = join(home, 'seen');
+    if (before !== null) writeFileSync(join(home, '.npmrc'), before);
+    const bin = tempDir('bin-');
+    writeFileSync(join(bin, 'npm'), `#!/bin/sh\ncat "$HOME/.npmrc" > "${seen}"\n`, { mode: 0o755 });
+    const r = spawnSync('bash', ['-c', block], { cwd: tempDir('repo-'), env: { PATH: `${bin}:${process.env.PATH}`, HOME: home, NODE_AUTH_TOKEN: 'sentinel' }, encoding: 'utf8' });
+    assert.equal(r.status, 0, r.stderr);
+    assert.match(readFileSync(seen, 'utf8'), /^\/\/npm\.pkg\.github\.com\/:_authToken=\$\{NODE_AUTH_TOKEN\}$/m);
+    const left = existsSync(join(home, '.npmrc')) ? readFileSync(join(home, '.npmrc'), 'utf8') : null;
+    assert.equal(left, before);
+  }
+});
+
+test('the action names the commit under review from the CI context, which no earlier step can set', () => {
+  const yml = readFileSync(join(ROOT, '.github/actions/quality/action.yml'), 'utf8');
+  assert.match(yml, /CHECK_COMMIT: \$\{\{ github\.sha \}\}/);
+  assert.match(yml, /CHECK_BASE: \$\{\{ github\.event\.merge_group\.base_sha \}\}/);
+});

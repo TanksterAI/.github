@@ -52,7 +52,8 @@
           "test",
           "coverage",
           "deps",
-          "mutation"
+          "mutation",
+          "obfuscation"
         ]
       },
       "default": ["mutation"]
@@ -77,7 +78,8 @@
           "test",
           "coverage",
           "deps",
-          "mutation"
+          "mutation",
+          "obfuscation"
         ]
       },
       "default": []
@@ -101,6 +103,14 @@
       "description": "Run lint and type-check after each file an agent edits (check.mjs --edit-hook) and stop it with exit 2 on failure. Turn it on once the repository passes both; it cannot be turned off again.",
       "type": "boolean",
       "default": false
+    },
+    "shipped_ui": {
+      "description": "Directories, below this one, that hold what browsers are sent, as `npm run build` leaves them. A repository that ships a UI must name them; the obfuscation step fails when the source can be read there. Once set it cannot be removed.",
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "string"
+      }
     },
     "trunk": {
       "type": "boolean",

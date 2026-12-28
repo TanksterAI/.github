@@ -32,6 +32,7 @@ import {
   readFileSync,
   realpathSync,
   rmSync,
+  statSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -54,6 +55,7 @@ export const STEPS = [
   "coverage",
   "deps",
   "mutation",
+  "obfuscation",
 ];
 export const QUALITY_KEYS = [
   "$schema",
@@ -66,6 +68,7 @@ export const QUALITY_KEYS = [
   "lint_profile",
   "trunk",
   "edit_hook",
+  "shipped_ui",
 ];
 export const FLOOR_KEYS = ["coverage_lines", "mutation_score_min"];
 // fast = staged format and lint (pre-commit); full = the TypeScript `check` script's list plus the language-specific static
@@ -86,6 +89,7 @@ const MODES = {
     "test",
     "coverage",
     "deps",
+    "obfuscation",
   ],
 };
 // Which languages a step exists for; a step not listed exists for all of them.
@@ -141,11 +145,21 @@ export function validateQuality(q) {
     errs.push('"lint_scope" must be "diff" or "all"');
   if ("lint_profile" in q && (typeof q.lint_profile !== "string" || !q.lint_profile))
     errs.push('"lint_profile" must be a non-empty string');
+  if (
+    "shipped_ui" in q &&
+    (!Array.isArray(q.shipped_ui) || !q.shipped_ui.length || !q.shipped_ui.every(isSubdirectory))
+  )
+    errs.push('"shipped_ui" must be a non-empty list of directories below this one');
   if ("trunk" in q && typeof q.trunk !== "boolean") errs.push('"trunk" must be true or false');
   if ("edit_hook" in q && typeof q.edit_hook !== "boolean")
     errs.push('"edit_hook" must be true or false');
   return errs;
 }
+
+const isSubdirectory = (d) =>
+  typeof d === "string" &&
+  /^[^/-]/.test(d) &&
+  !d.split("/").some((part) => part === ".." || part === ".");
 
 /** `strict` is the default of strict_missing: false, and true under --enforce, where a check nobody could run must not pass. */
 export function withDefaults(q = {}, strict = false) {
@@ -188,6 +202,13 @@ export function ratchet(base, head, strict = false) {
     violations.push("ratchet: strict_missing was turned off");
   if (b.lint_scope === "all" && h.lint_scope !== "all")
     violations.push('ratchet: lint_scope went from "all" back to "diff"');
+  if (base.shipped_ui && !head.shipped_ui) violations.push("ratchet: shipped_ui was removed");
+  else if (base.shipped_ui) {
+    const trim = (d) => d.replace(/\/+$/, "");
+    const kept = new Set(head.shipped_ui.map(trim));
+    for (const d of base.shipped_ui.map(trim))
+      if (!kept.has(d)) violations.push(`ratchet: shipped_ui lost "${d}"`);
+  }
   if (base.edit_hook && !head.edit_hook) violations.push("ratchet: edit_hook was turned off");
   return { violations, effective: eff };
 }
@@ -206,6 +227,7 @@ function gitEnv() {
   for (const k of ["PATH", "HOME", "USERPROFILE", "TMPDIR", "LANG", "SystemRoot"])
     if (process.env[k] !== undefined) e[k] = process.env[k];
   e.GIT_OPTIONAL_LOCKS = "0";
+  e.GIT_NO_REPLACE_OBJECTS = "1"; // a commit is what its id says, whatever a command has put in refs/replace
   return e;
 }
 const git = (cwd, ...a) => sh("git", a, cwd);
@@ -1031,6 +1053,398 @@ function planStep(lang, step, ctx) {
   return { status: "na", detail: "not defined" };
 }
 
+// ------------------------------------------------------------------ shipped UI
+
+// Shipped UI is obfuscated by default. It is judged by what was built, whichever tool built it: an obfuscator hides the
+// source's string literals, while a copy, a bundle or a minifier keeps them as they were written.
+const UI_PACKAGES = [
+  "react-dom",
+  "next",
+  "astro",
+  "vue",
+  "svelte",
+  "solid-js",
+  "preact",
+  "@angular/core",
+];
+// Never first-party shipped code: dependencies and vendored copies, the repository's own tooling (its root scripts/ and
+// standards/), tests, test harnesses, examples and docs.
+const NOT_SHIPPED =
+  /^(standards|scripts)\/|(^|\/)(node_modules|vendor|vendored|third[_-]party|tests?|__tests__|e2e|fixtures|examples?|docs|stories|benchmarks?|([\w.]+-)?harness)\/|(^|\/)(test_[^/]*\.py|[^/]*_test\.(py|go)|conftest\.py)$|\.(test|spec|stories|pw|config|d|min)\.[^/]+$/;
+const UI_SOURCE = /\.([cm]?[jt]sx?|vue|svelte|astro)$/;
+const SERVER_SOURCE = /\.([cm]?[jt]sx?|py|rb|go|rs|php)$/;
+const PAGE = /\.(html?|hbs|handlebars|ejs|njk|j2|jinja2?|liquid|mustache)$/;
+// A script tag in a page, and in the source of a server that writes one: there, one with its code in it.
+// Tags are read attribute by attribute: data is told by the script's type alone, and neither a data-type nor a quoted
+// value is one. A template's own tags may sit among the attributes. `<%` ends at its first `%>`, as ERB and EJS end it;
+// `<?` ends at its first `?>` outside a string or comment. Each block can be read only one way: one that could run on
+// into the next would take exponential time over a tag that never closes.
+const PHP_BLOCK = [
+  /"(?:\\[\s\S]|[^"\\])*"/,
+  /'(?:\\[\s\S]|[^'\\])*'/,
+  /`(?:\\[\s\S]|[^`\\])*`/,
+  /\/\*(?:(?!\*\/)[\s\S])*\*\//,
+  // A line comment ends with its line or its block.
+  /(?:\/\/|#(?!\[))(?:(?!\?>)[^\n])*(?=\n|\?>)/,
+  // A heredoc or nowdoc, up to the first line that starts with its label: its body's quotes pair with nothing.
+  /<<<[ \t]*(?<mark>["']?)(?<label>[A-Za-z_]\w*)\k<mark>\r?\n(?:(?![ \t]*\k<label>(?!\w))[^\n]*\n)*[ \t]*\k<label>(?!\w)/,
+  // Any other character. `<<<` is left to the line above, so that a block is read only one way.
+  /(?!\?>|\/[/*]|#(?!\[)|<<<)[^"'`]/,
+]
+  .map((part) => part.source)
+  .join("|");
+const SCRIPT_TAG = new RegExp(
+  String.raw`<script(?=[\s/>])((?:"[^"]*"|'[^']*'|<%(?:(?!%>)[\s\S])*%>|<\?(?:${PHP_BLOCK})*\?>|[^"'<>])*)>`,
+  "gi",
+);
+const ATTRIBUTE = /([^\s"'=/<>]+)(?:\s*=\s*("[^"]*"|'[^']*'|[^\s>]+))?/g;
+// HTML ignores a repeated attribute: the first one counts, so the entries go in last first.
+const attributes = (tag) =>
+  new Map(
+    [...tag.replace(/\\(["'])/g, "$1").matchAll(ATTRIBUTE)]
+      .map(([, name, value = ""]) => [name.toLowerCase(), value])
+      .reverse(),
+  );
+const isData = (attrs) => /json|speculationrules/i.test(attrs.get("type") ?? "");
+const hasPageScript = (html) =>
+  [...html.matchAll(SCRIPT_TAG)].some(([, tag]) => !isData(attributes(tag)));
+// Nothing between the tags, or a tag name a source only quotes.
+const NO_CODE = /^(\s*<\/script|["'`]\s*[),\]}])/i;
+const writesScript = (code) =>
+  [...code.matchAll(SCRIPT_TAG)].some((m) => {
+    const attrs = attributes(m[1]);
+    return !isData(attrs) && (attrs.has("src") || !NO_CODE.test(code.slice(m.index + m[0].length)));
+  });
+// What makes such a source a page's and not a sanitiser's or a parser's, which name the tag too.
+const PAGE_SHELL = /<!doctype html|<html[\s>]|<\/head>|<body[\s>]|<\/body>/i;
+// A block comment that closes before the code on its line hides none of it.
+const LEADING_COMMENT = /^[ \t]*(?:(?:\/\*.*?)?\*\/[ \t]*)+/gm;
+const COMMENT_LINE = /^\s*(\/\/|\/?\*|#).*$/gm;
+const uncommented = (code) => code.replace(LEADING_COMMENT, "").replace(COMMENT_LINE, "");
+const BUILT_SCRIPT = /\.[cm]?js$/;
+// Every quoted string, whatever its length, so that quotes stay paired and the code between two is never taken for one.
+const LITERAL = /"((?:[^"\\]|\\.)*)"|'((?:[^'\\]|\\.)*)'|`((?:[^`\\]|\\.)*)`/g;
+// Comment lines, and the module paths of imports and re-exports, which a bundler removes: only the declaration goes,
+// not what follows it on its line.
+const COMMENT_ONLY = /^\s*(\/\/|\/?\*)/;
+const MODULE_DECLARATION =
+  /^\s*(?:(?:import\b(?!\s*[(.])[^"';]*|export\s+(?:type\s+)?(?:\*(?:\s+as\s+\w+)?|\{[^}]*\})\s*from\b\s*|\}\s*from\s*)(?:"[^"]*"|'[^']*')|import\b(?!\s*[(.])[^"';]*$)[ \t]*\)?;?/;
+// Strings and line comments are matched so that a `/*` inside one opens nothing, and so is a block comment only where
+// one is written: at a line's start or after a space or punctuation, never inside a regex such as /\/*/ or [/*].
+const STRING_OR_COMMENT =
+  /"(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*'|`(?:[^`\\]|\\.)*`|\/\/[^\n]*|(?<![^\s;,(){}=])\/\*[\s\S]*?(?:\*\/|$)/g;
+// A comment that never closes is left as it is.
+const withoutBlockComments = (code) =>
+  code.replace(STRING_OR_COMMENT, (part) =>
+    part.startsWith("/*") && part.length >= 4 && part.endsWith("*/")
+      ? ` ${part.replace(/[^\n]/g, "")}`
+      : part,
+  );
+// An obfuscator may leave a few literals as they were, so one file is
+// readable only when nearly all of a handful are there. Files too small to judge alone are judged together.
+const READABLE_SHARE = 0.8;
+const FILE_SAMPLE = 5;
+const POOLED_SAMPLE = 8;
+const WHOLE_SAMPLE = 40;
+
+const readText = (file) => {
+  try {
+    return readFileSync(file, "utf8");
+  } catch {
+    return "";
+  }
+};
+const readJson = (file) => {
+  try {
+    return JSON.parse(readText(file)) ?? {};
+  } catch {
+    return {};
+  }
+};
+
+/** The repository's own shipped-code candidates: a package it publishes (a library, a design system) is exempt. */
+function firstParty(cwd, files) {
+  // Each package's directory, and whether it is published. A bare marker such as {"type":"module"} is not a package.
+  const packages = files
+    .filter((f) => basename(f) === "package.json")
+    .flatMap((f) => {
+      const pkg = readJson(join(cwd, f));
+      const peers = UI_PACKAGES.some((p) => pkg.peerDependencies?.[p]);
+      const published = pkg.private !== true && Boolean(pkg.publishConfig || peers);
+      const own =
+        published ||
+        ["name", "private", "scripts", "dependencies", "devDependencies"].some((k) => k in pkg);
+      return own ? [{ dir: f.slice(0, -"package.json".length), published }] : [];
+    })
+    .sort((a, b) => b.dir.length - a.dir.length);
+  // A file belongs to the nearest package: a published root does not exempt a private workspace under it.
+  const exempt = (f) => packages.find((p) => f.startsWith(p.dir))?.published;
+  return files.filter((f) => !NOT_SHIPPED.test(f) && !exempt(f));
+}
+
+/** Why this repository ships a browser UI, or null. */
+export function findUi(cwd, files) {
+  for (const f of firstParty(cwd, files)) {
+    const name = basename(f);
+    const text = () => readText(join(cwd, f));
+    if (name === "index.html") return f;
+    if (PAGE.test(name) && hasPageScript(text())) return `${f} is a page with a script`;
+    if (name === "manifest.json" && /"manifest_version"/.test(text())) return f;
+    if (SERVER_SOURCE.test(name)) {
+      const code = uncommented(text());
+      if (writesScript(code) && PAGE_SHELL.test(code)) return `${f} writes a page with a script`;
+    }
+    if (name !== "package.json") continue;
+    const pkg = readJson(join(cwd, f));
+    const found = UI_PACKAGES.find((p) => pkg.dependencies?.[p] || pkg.devDependencies?.[p]);
+    if (found) return `${f} depends on ${found}`;
+  }
+  return null;
+}
+
+const SCRIPT_ELEMENT = new RegExp(`${SCRIPT_TAG.source}(?<body>[\\s\\S]*?)</script\\s*>`, "gi");
+const inlineScripts = (html) =>
+  [...html.matchAll(SCRIPT_ELEMENT)]
+    .filter((m) => m.groups.body.trim() && !isData(attributes(m[1])))
+    .map((m) => m.groups.body);
+
+/** The scripts a browser would be sent from a built directory, inline ones included. */
+function shippedScripts(dir) {
+  let entries;
+  try {
+    // Paths, not Dirents: Dirent.parentPath is missing before Node 20.12, and a repository may pin an older one.
+    entries = readdirSync(dir, { recursive: true });
+  } catch {
+    return null;
+  }
+  const out = { pages: 0, scripts: [], mapped: [] };
+  for (const name of entries) {
+    const file = join(dir, name);
+    if (!statSync(file, { throwIfNoEntry: false })?.isFile()) continue;
+    if (BUILT_SCRIPT.test(name)) {
+      const script = readText(file);
+      out.scripts.push(script);
+      out.mapped.push(...inlineMapped(script));
+    } else if (/\.html?$/i.test(name)) {
+      const page = readText(file);
+      out.pages++;
+      out.scripts.push(...inlineScripts(page));
+      out.mapped.push(...inlineMapped(page));
+    } else if (name.endsWith(".map")) out.mapped.push(...mappedSources(readText(file)));
+  }
+  return out;
+}
+
+// A map written into the script itself, as base64 or percent-encoded. The payload is only looked ahead at, so one
+// that runs on into minified code does not hide the next.
+const INLINE_MAP =
+  /sourceMappingURL=data:application\/json((?:;[^;,\s"'`]*)*),(?=((?:[^\s"`<\\]|\\')+))/g;
+const BASE64 = /^[A-Za-z0-9+/]*={0,2}/;
+// One percent-encoded character: its bytes are decoded together, and whatever is no character is left as it is.
+const ENCODED = /%[0-7][\da-f]|%[c-f][\da-f](?:%[89ab][\da-f]){1,3}/gi;
+const decoded = (text) =>
+  text.replace(ENCODED, (bytes) => {
+    try {
+      return decodeURIComponent(bytes);
+    } catch {
+      return bytes;
+    }
+  });
+/** The JSON object the text starts with, up to its closing brace, or "". Read once, whatever follows it. */
+function leadingObject(text) {
+  if (!text.trimStart().startsWith("{")) return "";
+  let depth = 0;
+  let quoted = false;
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i];
+    if (quoted) {
+      if (c === "\\") i++;
+      else if (c === '"') quoted = false;
+    } else if (c === '"') quoted = true;
+    else if (c === "{") depth++;
+    else if (c === "}" && --depth === 0) return text.slice(0, i + 1);
+  }
+  return "";
+}
+// In a block comment or a quoted string, code may follow the payload with no space between: base64 ends at its own
+// alphabet, and percent-encoded JSON at the brace that closes it. In a single-quoted string an apostrophe is \'.
+const inlineMapped = (text) =>
+  [...text.matchAll(INLINE_MAP)].flatMap(([, params, data]) =>
+    mappedSources(
+      params.includes(";base64")
+        ? Buffer.from(data.match(BASE64)[0], "base64").toString()
+        : leadingObject(decoded(data.replaceAll("\\'", "'"))),
+    ),
+  );
+
+/** The sources a source map carries: shipped beside a script, they are what the obfuscator was to hide. */
+function mappedSources(text) {
+  const contents = (map) => [
+    ...(map?.sourcesContent ?? []),
+    ...(map?.sections ?? []).flatMap((section) => contents(section.map)),
+  ];
+  try {
+    return contents(JSON.parse(text)).filter((c) => typeof c === "string");
+  } catch {
+    return [];
+  }
+}
+
+function literalsOf(text) {
+  const found = new Set();
+  for (let line of withoutBlockComments(text).split("\n")) {
+    if (COMMENT_ONLY.test(line)) continue;
+    while (MODULE_DECLARATION.test(line)) line = line.replace(MODULE_DECLARATION, "");
+    for (const [, double, single, template] of line.matchAll(LITERAL)) {
+      const s = double ?? single ?? template;
+      // Short, escaped and interpolated strings are not evidence: a build may write them differently.
+      if (s.length >= 10 && !s.includes("\\") && !s.includes("${")) found.add(s);
+    }
+  }
+  return [...found];
+}
+
+/** The source files whose literals are still readable in the shipped scripts, and how many literals there were. */
+export function readableSources(sources, shipped) {
+  const readable = [];
+  const small = { files: [], total: 0, seen: 0 };
+  let total = 0;
+  for (const { path, text } of sources) {
+    const literals = literalsOf(text);
+    const whole = text.trim();
+    // Copied as it is, however few literals it has.
+    if (whole.length >= WHOLE_SAMPLE && shipped.some((s) => s.includes(whole))) {
+      readable.push(path);
+      continue;
+    }
+    const seen = literals.filter((l) => shipped.some((s) => s.includes(l))).length;
+    total += literals.length;
+    if (literals.length >= FILE_SAMPLE) {
+      if (seen >= literals.length * READABLE_SHARE) readable.push(path);
+    } else {
+      // Every small file counts, or the few literals an obfuscator left would be the whole pool.
+      if (seen) small.files.push(path);
+      small.total += literals.length;
+      small.seen += seen;
+    }
+  }
+  if (small.seen >= POOLED_SAMPLE && small.seen >= small.total * READABLE_SHARE)
+    readable.push(...small.files);
+  return { readable: [...new Set(readable)], total };
+}
+
+/** The verdict on a UI repository: it builds it, then reads what the build left in quality.json's shipped_ui. */
+function judgeShippedUi({ cwd, files, shipped, why, build }) {
+  if (!shipped)
+    return {
+      status: "missing",
+      detail: `this repository ships a UI (${why}) but quality.json names no "shipped_ui" directory`,
+    };
+  const built = build();
+  if (built && built.status !== "pass")
+    return { status: "fail", detail: `the build script: ${built.detail}` };
+  const dirs = shipped.map((d) => d.replace(/\/+$/, ""));
+  const below = (f) => dirs.some((d) => f.startsWith(`${d}/`));
+  const own = firstParty(cwd, files.all);
+  // The scripts a file sends inside a page: a template's, or those of a server's source that writes one.
+  const inline = (path) => {
+    if (PAGE.test(path)) return inlineScripts(readText(join(cwd, path)));
+    if (!SERVER_SOURCE.test(path) || UI_SOURCE.test(path)) return [];
+    const code = uncommented(readText(join(cwd, path)));
+    return PAGE_SHELL.test(code) ? inlineScripts(code) : [];
+  };
+  const tracked = new Set(files.tracked);
+  const committed = own.find(
+    (f) => below(f) && tracked.has(f) && (UI_SOURCE.test(f) || inline(f).length),
+  );
+  if (committed)
+    return {
+      status: "fail",
+      detail: `${committed} is shipped as it was written: build into another directory`,
+    };
+  const scripts = [];
+  const mapped = [];
+  for (const d of dirs) {
+    const found = shippedScripts(join(cwd, d));
+    if (!found || (!found.pages && !found.scripts.length))
+      return { status: "missing", detail: `"${d}" holds no built script or page` };
+    scripts.push(...found.scripts);
+    mapped.push(...found.mapped);
+  }
+  if (!scripts.length && !mapped.length) return { status: "pass", detail: "no script is shipped" };
+  const sources = own
+    .filter((f) => !below(f))
+    .flatMap((path) =>
+      UI_SOURCE.test(path)
+        ? [{ path, text: readText(join(cwd, path)) }]
+        : inline(path).map((text) => ({ path, text })),
+    );
+  const { readable, total } = readableSources(sources, [...scripts, ...mapped]);
+  if (readable.length)
+    return {
+      status: "fail",
+      detail: `shipped readable: ${readable.slice(0, 5).join(", ")}${readable.length > 5 ? ` and ${readable.length - 5} more` : ""}`,
+    };
+  if (total < FILE_SAMPLE)
+    return {
+      status: "missing",
+      detail: "too few string literals in the source to judge the build",
+    };
+  return { status: "pass", detail: `${scripts.length} shipped script(s) do not show the source` };
+}
+
+/** Whether the base names shipped directories: removing them is the ratchet's to report, UI detected or not. */
+function baseNamesShippedUi(cwd, base) {
+  if (!base) return false;
+  let file = baseFile(cwd, base, ".github/quality.json");
+  const was = file.absent ? movedFrom(cwd, base) : null;
+  if (was !== null) file = baseFile(repoTop(cwd), base, join(was, ".github/quality.json"));
+  try {
+    return Boolean(JSON.parse(file.text)?.shipped_ui);
+  } catch {
+    return false;
+  }
+}
+
+/** The build, run by what installed the dependencies: Yarn's Plug'n'Play has no node_modules for npm to find. */
+function buildCommand(cwd) {
+  if (existsSync(join(cwd, "pnpm-lock.yaml"))) return ["pnpm", "run", "build"];
+  if (existsSync(join(cwd, "yarn.lock"))) return ["yarn", "run", "build"];
+  return ["npm", "run", "--silent", "build"];
+}
+
+/**
+ * A package manager's config naming a variable nobody set stops Yarn before the build (.npmrc for Classic, .yarnrc.yml
+ * for later releases). The check passes no token on, so each such name is given an empty value.
+ */
+function blankPlaceholders(cwd, env) {
+  const files = [cwd, env.HOME ?? ""].flatMap((dir) => [
+    join(dir, ".npmrc"),
+    join(dir, ".yarnrc.yml"),
+  ]);
+  const names = files.flatMap((f) => [...readText(f).matchAll(/\$\{(\w+)\}/g)].map((m) => m[1]));
+  return { ...Object.fromEntries(names.map((n) => [n, ""])), ...env };
+}
+
+/** The obfuscation row, or null for a repository with no UI. A skipped one builds nothing. */
+function shippedUiRow({ cwd, shipped, skip, built, env, toStderr }) {
+  const list = (...args) => names(git(cwd, "ls-files", "-z", ...args));
+  const tracked = list("--cached");
+  const all = list("--cached", "--others", "--exclude-standard");
+  const row = { language: "repo", step: "obfuscation" };
+  if (!tracked || !all)
+    return { ...row, status: "missing", detail: "git could not list the files" };
+  const why = shipped ? "shipped_ui" : findUi(cwd, all);
+  if (!why) return null;
+  if (skip) return { ...row, status: "skip", detail: "skipped in quality.json" };
+  // --built judges what an earlier step left, so that a second build cannot replace what is about to be shipped.
+  const build = () =>
+    !built && readJson(join(cwd, "package.json")).scripts?.build
+      ? runCmd(buildCommand(cwd), cwd, blankPlaceholders(cwd, env), toStderr)
+      : null;
+  return { ...row, ...judgeShippedUi({ cwd, files: { tracked, all }, shipped, why, build }) };
+}
+
 // ---------------------------------------------------------------------- running
 
 /**
@@ -1171,7 +1585,7 @@ function absentCommand(text, cwd, env) {
  * { fail } the bar was loosened, { unknown } it cannot be compared, { note }, { behind } the tip of the base has since
  * lowered it, or {}; with each, { file, text }: its name and the contents that were judged (null when there is none).
  */
-function baselineCheck(cwd, ref, command, from = null, tip = null) {
+function baselineCheck(cwd, ref, command, from = null, tip = null, commit = null) {
   const file = (/--baseline ([\w./-]+)/.exec(command || "") || [])[1] || "ratchet-baseline.json";
   const parse = (text) => {
     try {
@@ -1186,10 +1600,12 @@ function baselineCheck(cwd, ref, command, from = null, tip = null) {
       return null;
     }
   };
-  const there = existsSync(join(cwd, file));
-  let text = null;
+  // From the commit under review where CI names one, else from the working tree.
+  const held = commit ? baseFile(cwd, commit, file) : null;
+  const there = held ? !held.absent : existsSync(join(cwd, file));
+  let text = held?.text ?? null;
   try {
-    text = readFileSync(join(cwd, file), "utf8");
+    if (!held) text = readFileSync(join(cwd, file), "utf8");
   } catch {
     /* absent, or reported below */
   }
@@ -2277,12 +2693,47 @@ export function sizeAlarm(cwd, baseArg, env = process.env) {
 
 // -------------------------------------------------------------------- config io
 
-function loadConfig(cwd) {
+/**
+ * The commit under review and, for a pull request or merge queue, the base it is compared with. CI names both from its
+ * own context (CHECK_COMMIT, CHECK_BASE), so commands run earlier in the job cannot change which policy is judged by
+ * editing files or moving refs. Only under --enforce; null when unnamed, { error } when either cannot be read.
+ */
+function reviewedCommit(cwd, o, env) {
+  const commit = o.enforce ? env.CHECK_COMMIT : "";
+  if (!commit) return null;
+  const read = (id) => {
+    const object = /^([0-9a-f]{40}|[0-9a-f]{64})$/.test(id)
+      ? git(cwd, "cat-file", "commit", id)
+      : null;
+    return object?.status === 0 ? object.stdout : null;
+  };
+  const gone = (what, id) => ({
+    error: `the ${what} (${id.slice(0, 64)}) is not in this checkout`,
+  });
+  const text = read(commit);
+  if (text === null) return gone("commit under review", commit);
+  if (o.base) return { commit, base: null };
+  // A merge queue names its base: with the rebase method the commit's parent is the pull request's own earlier commit.
+  if (env.GITHUB_EVENT_NAME === "merge_group" && env.CHECK_BASE)
+    return read(env.CHECK_BASE) === null
+      ? gone("merge queue's base", env.CHECK_BASE)
+      : { commit, base: env.CHECK_BASE };
+  // A pull request's merge commit records the base as its first parent of two.
+  const parents = [...text.split("\n\n")[0].matchAll(/^parent (\w+)$/gm)].map(([, id]) => id);
+  const merge = env.GITHUB_EVENT_NAME === "pull_request" && parents.length >= 2;
+  return { commit, base: merge ? parents[0] : null };
+}
+
+/** quality.json as `commit` holds it, else as it is on disk. */
+function loadConfig(cwd, commit = null) {
   const p = join(cwd, ".github/quality.json");
-  if (!existsSync(p)) return { present: false, raw: {}, errors: [] };
+  const held = commit ? baseFile(cwd, commit, ".github/quality.json") : null;
+  if (held ? held.absent : !existsSync(p)) return { present: false, raw: {}, errors: [] };
+  if (held?.error)
+    return { present: true, raw: {}, errors: ["cannot be read at the commit under review"] };
   let raw;
   try {
-    raw = JSON.parse(readFileSync(p, "utf8"));
+    raw = JSON.parse(held ? held.text : readFileSync(p, "utf8"));
   } catch (e) {
     return { present: true, raw: {}, errors: [`not valid JSON (${e.message.split("\n")[0]})`] };
   }
@@ -2638,7 +3089,7 @@ const HELP = `usage: node check.mjs [mode] [options]
 modes (default: everything except mutation)
   --fast        format + lint on staged files; untyped lint tier only   (pre-commit)
   --full        format, lint (typed rules too), typecheck, test          (pre-push)
-  (default)     --full plus knip (TypeScript) and deps (Rust); coverage runs the suite once instead of test   (CI)
+  (default)     --full plus knip (TypeScript), deps (Rust) and the shipped-UI build (obfuscation); coverage runs the suite once instead of test   (CI)
   --only STEPS  run just these steps (comma-separated; STEPS or lint:typed), whatever the mode
   --mutation    also run the diff-scoped mutation step (opt-in, advisory unless quality.json says otherwise)
   --preflight   branch fresh? tools present? quality.json and limits; always exits 0
@@ -2649,6 +3100,7 @@ modes (default: everything except mutation)
 
 options
   --base REF       branch to judge against (default: GITHUB_BASE_REF, else origin/HEAD, main, master)
+  --built          obfuscation: judge what is already built instead of running "npm run build"
   --advisory       report failures but exit 0
   --enforce        nothing passes unchecked (the CI enforce lane): a base that cannot be compared with exits 2, strict_missing
                    is on whatever quality.json says, a tool that does not answer fails, and so does a run of no step
@@ -2664,6 +3116,7 @@ function parseArgs(argv) {
     mutation: false,
     json: false,
     advisory: false,
+    built: false,
     enforce: false,
     base: "",
     summaryFile: "",
@@ -2683,6 +3136,7 @@ function parseArgs(argv) {
     } else if (a === "--mutation") o.mutation = true;
     else if (a === "--json") o.json = true;
     else if (a === "--advisory") o.advisory = true;
+    else if (a === "--built") o.built = true;
     else if (a === "--enforce") o.enforce = true;
     else if (a === "--preflight") o.preflight = true;
     else if (a === "--size-alarm") o.sizeAlarm = true;
@@ -2759,15 +3213,36 @@ function mainRun(o, cwd, env, cleanups) {
 
   const mode = o.mode || "all";
   probeLimit = mode === "fast" ? HOOK_PROBE_TIMEOUT_MS : PROBE_TIMEOUT_MS;
-  const cfgFile = loadConfig(cwd);
+  const reviewed = reviewedCommit(cwd, o, env);
+  if (reviewed?.error) {
+    console.error(`check: ${reviewed.error}: nothing could be judged`);
+    return 2;
+  }
+  const cfgFile = loadConfig(cwd, reviewed?.commit);
+  // Asked for alone, a repository with no UI is left alone entirely: no quality.json or base can fail it.
+  const uiOnly = o.only?.length === 1 && o.only[0] === "obfuscation";
+  if (uiOnly && !cfgFile.raw?.shipped_ui && isRepo(cwd)) {
+    const all = names(git(cwd, "ls-files", "-z", "--cached", "--others", "--exclude-standard"));
+    const at = reviewed?.base ?? resolveBase(cwd, o.base, env);
+    if (all && !findUi(cwd, all) && !baseNamesShippedUi(cwd, at)) {
+      // --json promises a document whatever the answer.
+      console.log(
+        o.json
+          ? JSON.stringify({ result: "pass", mode, steps: [], violations: [] })
+          : "check: no browser UI here",
+      );
+      return 0;
+    }
+  }
   if (cfgFile.errors.length) {
     console.error(`check: .github/quality.json is invalid: ${cfgFile.errors.join("; ")}`);
     return 2;
   }
 
   const repo = isRepo(cwd);
-  const base = resolveBase(cwd, o.base, env);
-  const mb = base ? mergeBase(cwd, base) : null;
+  const base = reviewed?.base ?? resolveBase(cwd, o.base, env);
+  // The base CI names is where the commit under review left it, wherever HEAD is by now.
+  const mb = reviewed?.base ?? (base ? mergeBase(cwd, base) : null);
   // The ratchet needs the base's quality.json (from cwd, like the head's). If the base cannot be resolved, or its file is
   // unusable, nothing is checked against it; that is said loudly, never passed over. A base without the file is judged by
   // the built-in defaults: the change that adds the file may not loosen them.
@@ -2928,6 +3403,8 @@ function mainRun(o, cwd, env, cleanups) {
       toml: LANG_DIR[lang] ? loadLang(scriptDir, lang) : null,
     };
     for (const step of stepsWanted) {
+      // Judged once for the repository, after the languages.
+      if (step === "obfuscation") continue;
       if (ONLY[step] && !ONLY[step].includes(lang)) continue;
       const row = { language: lang, step, status: "skip", detail: "" };
       rows.push(row);
@@ -2967,7 +3444,14 @@ function mainRun(o, cwd, env, cleanups) {
       }
       let baseline = {};
       if (step === "ratchet") {
-        baseline = baselineCheck(cwd, mb || base, ctx.toml?.commands?.ratchet, was, base);
+        baseline = baselineCheck(
+          cwd,
+          mb || base,
+          ctx.toml?.commands?.ratchet,
+          was,
+          base,
+          reviewed?.commit,
+        );
         if (baseline.fail) {
           row.status = "fail";
           row.detail = baseline.fail;
@@ -3039,6 +3523,22 @@ function mainRun(o, cwd, env, cleanups) {
     }
   }
 
+  if (stepsWanted.includes("obfuscation") && repo) {
+    const skip = cfg.skip.includes("obfuscation");
+    const row = shippedUiRow({
+      cwd,
+      shipped: cfgFile.raw.shipped_ui,
+      skip,
+      built: o.built,
+      env: env2,
+      toStderr,
+    });
+    if (row) {
+      soften(row, row.step);
+      if (row.status !== "missing" && !skip) executed++;
+      rows.push(row);
+    }
+  }
   o.hook?.unchecked.push(
     ...rows.filter((r) => r.status === "missing").map((r) => `${r.language} ${r.step}`),
     ...uncovered(cwd, o.hook.scope, langs),
@@ -3072,7 +3572,7 @@ function mainRun(o, cwd, env, cleanups) {
     say(
       "check: no supported language found (looked in this directory for package.json, pyproject.toml/setup.py/setup.cfg/requirements.txt, Cargo.toml, go.mod)",
     );
-    if (cfg.strict_missing) problems.push("strict_missing: no language found");
+    if (cfg.strict_missing && !uiOnly) problems.push("strict_missing: no language found");
   }
   // A change with no file for any step asked for (documents only, under lint_scope "diff") has nothing to run. The
   // change itself must be there: an empty one can be a base that is wrong.
@@ -3082,7 +3582,7 @@ function mainRun(o, cwd, env, cleanups) {
     rows.length > 0 &&
     rows.every((r) => nothingToDo.has(r)) &&
     Boolean(git(cwd, "diff", "--name-only", mb, "--").stdout.trim());
-  if (o.enforce && !executed && !outOfScope)
+  if (o.enforce && !executed && !outOfScope && !uiOnly)
     problems.push(
       `--enforce: no step ran, so nothing was checked${mode === "fast" && !o.only ? " (--fast looks at staged files, and a CI checkout has none: use the full or the default mode)" : ""}`,
     );

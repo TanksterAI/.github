@@ -204,3 +204,66 @@ test('the unit: ratchet() does not report advisory gained when the head omits it
   assert.deepEqual(check.ratchet({ version: 1, advisory: [] }, { version: 1 }).violations, []);
   assert.ok(check.ratchet({ version: 1, advisory: [] }, { version: 1, advisory: ['mutation'] }).violations.length, 'an explicit gain is still caught');
 });
+
+// ---- the commit under review: its id comes from the CI context, so an earlier step cannot change what is judged
+
+const floor = (n) => q({ floors: { coverage_lines: n } });
+/** A pull request's merge commit that lowers the floor from 80 to 50, checked out as CI has it. */
+function reviewed() {
+  const dir = repoWithBase(floor(80));
+  write(dir, '.github/quality.json', JSON.stringify(floor(50))); commit(dir);
+  git(dir, 'checkout', '-q', '-b', 'merge', 'main');
+  git(dir, 'merge', '-q', '--no-ff', '-m', 'merge', 'topic');
+  return { dir, sha: git(dir, 'rev-parse', 'HEAD') };
+}
+const inCi = ({ dir, sha }) =>
+  run(dir, ['--enforce'], { bin: makeTools(ALL).bin, env: { CHECK_COMMIT: sha, GITHUB_EVENT_NAME: 'pull_request', GITHUB_BASE_REF: 'main' } });
+const LOWERED = /ratchet.*floors\.coverage_lines fell from 80 to 50/;
+
+for (const [name, tamper] of [
+  ['rewrites quality.json', (dir) => write(dir, '.github/quality.json', JSON.stringify(floor(80)))],
+  ['deletes quality.json', (dir) => git(dir, 'rm', '-q', '.github/quality.json')],
+  ['commits over the checkout', (dir) => { write(dir, '.github/quality.json', JSON.stringify(floor(80))); commit(dir); }],
+  ['moves the base branch onto the change', (dir) => git(dir, 'update-ref', 'refs/heads/main', 'HEAD')],
+  ['replaces the commit under review', (dir) => git(dir, 'replace', 'HEAD', 'main')],
+]) {
+  test(`in CI, a step that ${name} does not move the bar`, () => {
+    const pr = reviewed();
+    tamper(pr.dir);
+    const r = inCi(pr);
+    assert.equal(r.code, 1, r.all);
+    assert.match(r.all, LOWERED);
+  });
+}
+
+test('in CI, a commit under review that is not in the clone fails closed', () => {
+  const { dir } = reviewed();
+  const r = inCi({ dir, sha: 'a'.repeat(40) });
+  assert.equal(r.code, 2, r.all);
+});
+
+// A rebase merge queue replays a pull request commit by commit: the last one's parent is its own, not the base.
+function queued(base) {
+  const dir = repoWithBase(floor(80));
+  const main = git(dir, 'rev-parse', 'main');
+  write(dir, '.github/quality.json', JSON.stringify(floor(50))); commit(dir);
+  write(dir, 'note.txt', 'x'); commit(dir);
+  return run(dir, ['--enforce'], { bin: makeTools(ALL).bin, env: { CHECK_COMMIT: git(dir, 'rev-parse', 'HEAD'), CHECK_BASE: base ?? main, GITHUB_EVENT_NAME: 'merge_group' } });
+}
+
+test('in a merge queue, every commit since the base the queue names is judged', () => {
+  const r = queued();
+  assert.equal(r.code, 1, r.all);
+  assert.match(r.all, LOWERED);
+});
+
+test('in a merge queue, a named base that is not in the clone fails closed', () => {
+  const r = queued('a'.repeat(40));
+  assert.equal(r.code, 2, r.all);
+});
+
+test('in a merge queue with no base named, the first parent is not taken for it', () => {
+  const r = queued('');
+  assert.equal(r.code, 1, r.all);
+  assert.match(r.all, LOWERED);
+});

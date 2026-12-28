@@ -116,6 +116,9 @@ jobs:
       contents: read
     steps:
       - uses: actions/checkout@v7.0.1
+        with:
+          # The shipped-UI step compares with the base branch.
+          fetch-depth: 0
 
       - name: Install pnpm
         if: inputs.package-manager == 'pnpm'
@@ -281,3 +284,12 @@ jobs:
           path: ${{ inputs.artifact-path }}
           retention-days: ${{ inputs.artifact-retention-days }}
           if-no-files-found: error
+
+      # A no-op for a repository with no browser UI. Last, and judging the output this job built, so that it can
+      # never replace what was uploaded.
+      - name: Shipped UI is obfuscated
+        uses: TanksterAI/.github/.github/actions/quality@v1
+        with:
+          lane: enforce
+          only: obfuscation
+          built: ${{ inputs.build != '' }}

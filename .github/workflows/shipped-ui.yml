@@ -1,0 +1,97 @@
+# The shipped-UI obfuscation check on its own, for a repository that does not call node-ci.
+# It blocks a merge only where the caller lists its job in the ci-gate job's needs.
+#
+#   shipped-ui:
+#     uses: TanksterAI/.github/.github/workflows/shipped-ui.yml@v1
+name: shipped-ui
+
+on:
+  workflow_call:
+    inputs:
+      runs-on:
+        description: Runner label. Empty uses the CI_RUNNER variable, then ubuntu-latest.
+        type: string
+        default: ""
+      pnpm-version:
+        description: >-
+          pnpm version. Leave empty to let pnpm/action-setup read
+          packageManager from package.json.
+        type: string
+        default: ""
+    secrets:
+      npm-token:
+        description: >-
+          Read token for private packages on GitHub Packages, given to the install as NPM_TOKEN and NODE_AUTH_TOKEN.
+          The repository's .npmrc names the scope's registry.
+        required: false
+
+permissions:
+  contents: read
+
+jobs:
+  shipped-ui:
+    name: Shipped UI is obfuscated
+    runs-on: ${{ inputs.runs-on || vars.CI_RUNNER || 'ubuntu-latest' }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Install pnpm
+        if: hashFiles('pnpm-lock.yaml') != ''
+        uses: pnpm/action-setup@v6.0.10
+        with:
+          version: ${{ inputs.pnpm-version }}
+
+      - uses: actions/setup-node@v7.0.0
+        with:
+          node-version: ${{ hashFiles('.nvmrc') == '' && 'lts/*' || '' }}
+          node-version-file: ${{ hashFiles('.nvmrc') != '' && '.nvmrc' || '' }}
+          package-manager-cache: false
+
+      # The runner's own Yarn is Classic, which refuses a project that declares a later one. Only Yarn's shims are
+      # enabled, so pnpm stays as installed above. Node 25 and later no longer bundle Corepack.
+      - name: Enable Corepack for Yarn
+        if: hashFiles('yarn.lock') != ''
+        run: |
+          set -euo pipefail
+          command -v corepack >/dev/null || npm install --global --force corepack@0.34.7
+          corepack enable yarn
+
+      - name: Install dependencies
+        if: hashFiles('package.json') != ''
+        env:
+          NPM_TOKEN: ${{ secrets.npm-token }}
+          NODE_AUTH_TOKEN: ${{ secrets.npm-token }}
+        run: |
+          set -euo pipefail
+          # A user-level mapping for the install only, read from the environment: a repository's own .npmrc overrides it.
+          # It is taken out again, because the build step has no token and Yarn Classic stops at an unset name.
+          if [ -n "${NODE_AUTH_TOKEN}" ]; then
+            npmrc="${HOME}/.npmrc"
+            before="$(mktemp)"
+            if [ -f "${npmrc}" ]; then
+              cp -p "${npmrc}" "${before}"
+              trap 'cp -p "${before}" "${npmrc}"' EXIT
+            else
+              trap 'rm -f "${npmrc}"' EXIT
+            fi
+            # shellcheck disable=SC2016 # npm expands it when it reads the file, so the token is never written down
+            printf '\n%s\n' '//npm.pkg.github.com/:_authToken=${NODE_AUTH_TOKEN}' >> "${npmrc}"
+          fi
+          if [ -f pnpm-lock.yaml ]; then
+            pnpm install --frozen-lockfile
+          elif [ -f yarn.lock ]; then
+            yarn install --frozen-lockfile
+          elif [ -f package-lock.json ] || [ -f npm-shrinkwrap.json ]; then
+            npm ci
+          else
+            npm install
+          fi
+
+      - uses: TanksterAI/.github/.github/actions/quality@v1
+        with:
+          lane: enforce
+          only: obfuscation
