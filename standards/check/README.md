@@ -75,6 +75,16 @@ repaired by a pull request: the row is `MISSING`, which `--enforce` fails.
 committed at `HEAD` too: a loosened, linked or invalid committed copy fails however the working tree reads, and so does
 a deleted one when its absence loosens what the base set.
 
+What Ruff, mypy and coverage look at is held to where the branch left the base, in the same two copies
+(`pyproject.toml`, `ruff.toml`, `.ruff.toml`, `ruff-ratchet.toml`, `mypy.ini`, `.mypy.ini`, `.coveragerc`). These fail:
+a Ruff rule no longer selected, preview turned off, a new ignore, per-file ignore or exclude, a changed `extend` or
+`include`, a raised `max-*` limit, mypy `files` or coverage `source` that covers less, a new mypy `exclude` or coverage
+`omit`, and a `mypy.ini` that replaces `[tool.mypy]`. Tightening passes, and so does a tool's first settings. There is
+no switch: a loosening that is wanted, including one from a newer standard, needs someone to merge past the red check.
+Comparing needs a `python3` or `python` of 3.11 or later, only when one of those files changed; without it the ratchet
+is not verified. Not compared: mypy's strictness and `overrides`, `# noqa` and `# pragma: no cover` comments, and Ruff
+configuration files below the run's directory.
+
 Every baseline is taken before the first command runs, in two copies: the working tree's and the one committed at
 `HEAD`. A repository's scripts (an install script included) can rewrite the file in the working tree, so neither copy
 may be above the base: an uncommitted raise fails, and so does a committed one until its fix is committed. A baseline
