@@ -1,6 +1,9 @@
 {
   "schema_version": 1,
+  "record_type": "dar",
   "record_id": "example-approved-no-signer",
+  "parent_record_ids": [],
+  "tenant_id": "tenant:example-1",
   "recorded_at": "2030-01-01T10:20:00Z",
   "goal": {
     "goal": {
@@ -17,6 +20,7 @@
   "authority": {
     "agent_id": "agent:builder-1",
     "requested_by": "principal:owner-1",
+    "accountable_principal": "principal:owner-1",
     "grant": {
       "ref": "example:grant/release",
       "sha256": "sha256:ce27cbd5e242aae132f3728da4bcd862d7d734b4a5475465c2856ac5d1659520"
@@ -66,6 +70,7 @@
     }
   ],
   "permission_tier": "bitl",
+  "control_mode": "bitl",
   "memory": {
     "version": "41",
     "ref": "example:memory/snapshot",

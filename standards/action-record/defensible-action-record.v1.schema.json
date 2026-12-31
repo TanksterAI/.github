@@ -5,10 +5,23 @@
   "description": "The audit record of an agent's run. It holds references and SHA-256 digests, never raw content or personal data: identifiers must be opaque.",
   "type": "object",
   "additionalProperties": false,
-  "required": ["schema_version", "record_id", "recorded_at", "goal", "authority", "action", "evidence", "friction", "reversibility", "context", "tools", "permission_tier", "memory", "policy", "outputs", "approval"],
+  "required": ["schema_version", "record_type", "record_id", "parent_record_ids", "tenant_id", "control_mode", "recorded_at", "goal", "authority", "action", "evidence", "friction", "reversibility", "context", "tools", "permission_tier", "memory", "policy", "outputs", "approval"],
   "properties": {
     "schema_version": { "const": 1 },
+    "record_type": { "description": "The kind of record. This version defines one: the Defensible Action Record.", "const": "dar" },
     "record_id": { "$ref": "#/$defs/id" },
+    "parent_record_ids": {
+      "description": "The records this one follows from. Empty for a record with no parent.",
+      "type": "array",
+      "uniqueItems": true,
+      "items": { "$ref": "#/$defs/id" }
+    },
+    "tenant_id": { "description": "The tenant the record belongs to. The server chooses it, never the agent.", "$ref": "#/$defs/id" },
+    "control_mode": {
+      "description": "How a human stood over the action. hitl and bitl as in permission_tier. hotl: could watch and stop it. hootl: no human in or on the loop.",
+      "enum": ["hootl", "hotl", "hitl", "bitl"]
+    },
+    "traffic_class": { "description": "The kind of traffic the action served.", "enum": ["production_human", "canary_human", "synthetic_agent"] },
     "recorded_at": { "$ref": "#/$defs/time" },
     "goal": {
       "description": "The human intent the run is tied to.",
@@ -26,14 +39,29 @@
       "description": "Which agent ran, for whom, and under which grant.",
       "type": "object",
       "additionalProperties": false,
-      "required": ["agent_id", "requested_by", "grant"],
+      "required": ["agent_id", "requested_by", "accountable_principal", "grant"],
       "properties": {
         "agent_id": { "$ref": "#/$defs/id" },
         "requested_by": { "$ref": "#/$defs/id" },
+        "accountable_principal": { "description": "The person accountable for the run, as an opaque identifier.", "$ref": "#/$defs/id" },
         "grant": { "$ref": "#/$defs/artifact" }
       }
     },
     "action": { "description": "The specific diff or action that approval is about.", "$ref": "#/$defs/artifact" },
+    "code_change": {
+      "description": "Present when the action is a change to code.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["repo", "commit_sha", "diff_sha256", "gates_passed", "tool_calls_sha256"],
+      "properties": {
+        "repo": { "$ref": "#/$defs/ref" },
+        "commit_sha": { "type": "string", "pattern": "^[0-9a-f]{40}$" },
+        "diff_sha256": { "$ref": "#/$defs/sha256" },
+        "gates_passed": { "description": "The gates that passed on this commit. Empty: none did.", "type": "array", "uniqueItems": true, "items": { "$ref": "#/$defs/id" } },
+        "tool_calls_sha256": { "description": "Digest of the tool calls that produced the change.", "$ref": "#/$defs/sha256" },
+        "compute_cost_usd": { "description": "Model and runner cost of producing the change, where known.", "type": "number", "minimum": 0 }
+      }
+    },
     "evidence": { "description": "What supports the action: test runs, scans, dry runs.", "$ref": "#/$defs/artifacts" },
     "friction": {
       "description": "The cognitive friction check: what the approver verified before signing.",
@@ -132,6 +160,18 @@
     }
   },
   "allOf": [
+    {
+      "if": { "properties": { "permission_tier": { "const": "autonomous" } }, "required": ["permission_tier"] },
+      "then": { "properties": { "control_mode": { "enum": ["hootl", "hotl"] } } }
+    },
+    {
+      "if": { "properties": { "permission_tier": { "const": "hitl" } }, "required": ["permission_tier"] },
+      "then": { "properties": { "control_mode": { "const": "hitl" } } }
+    },
+    {
+      "if": { "properties": { "permission_tier": { "const": "bitl" } }, "required": ["permission_tier"] },
+      "then": { "properties": { "control_mode": { "const": "bitl" } } }
+    },
     {
       "if": { "properties": { "permission_tier": { "enum": ["hitl", "bitl"] } }, "required": ["permission_tier"] },
       "then": {

@@ -31,13 +31,53 @@ test("every invalid example states why it is invalid", () => {
 for (const [name, want] of Object.entries(expected)) {
   test(`rejects ${name}`, () => {
     assert.equal(validate(load(`test/fixtures/invalid/${name}.json`)), false);
-    const found = (validate.errors ?? []).some(
-      (error) =>
-        error.instancePath === want.path &&
-        error.keyword === want.keyword &&
-        (want.property === undefined || Object.values(error.params).includes(want.property)),
-    );
-    assert.ok(found, JSON.stringify(validate.errors, null, 2));
+    assert.ok(matches(want), JSON.stringify(validate.errors, null, 2));
+  });
+}
+
+const matches = (want: Expected): boolean =>
+  (validate.errors ?? []).some(
+    (error) =>
+      error.instancePath === want.path &&
+      error.keyword === want.keyword &&
+      (want.property === undefined || Object.values(error.params).includes(want.property)),
+  );
+
+// One field rule each: a valid example with some fields set or removed.
+type Change = { name: string; base: string; set?: Record<string, unknown>; remove?: string[] };
+
+const changed = ({ base, set = {}, remove = [] }: Change): unknown => {
+  const record = load(`test/fixtures/valid/${base}.json`) as Record<string, unknown>;
+  const locate = (pointer: string): [Record<string, unknown>, string] => {
+    const path = pointer.slice(1).split("/");
+    const last = path.pop() as string;
+    return [path.reduce((node, key) => node[key] as Record<string, unknown>, record), last];
+  };
+  for (const [pointer, value] of Object.entries(set)) {
+    const [node, key] = locate(pointer);
+    node[key] = value;
+  }
+  for (const pointer of remove) {
+    const [node, key] = locate(pointer);
+    assert.ok(key in node, `${pointer} is not in ${base}`);
+    delete node[key];
+  }
+  return record;
+};
+
+const rules = load("test/fixtures/field-rules.json") as { valid: Change[]; invalid: (Change & { error: Expected })[] };
+
+for (const rule of rules.valid) {
+  test(`accepts ${rule.name}`, () => {
+    validate(changed(rule));
+    assert.deepEqual(validate.errors, null);
+  });
+}
+
+for (const rule of rules.invalid) {
+  test(`rejects ${rule.name}`, () => {
+    assert.equal(validate(changed(rule)), false);
+    assert.ok(matches(rule.error), JSON.stringify(validate.errors, null, 2));
   });
 }
 
