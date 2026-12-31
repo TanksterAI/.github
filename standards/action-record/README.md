@@ -28,9 +28,14 @@ JSON Schema cannot compare one value with another. A consumer that relies on a r
 
 - each signature verifies, with a key that belongs to `approval.signer`, and `signer` is a human;
 - what `signed_sha256` covers includes at least `record_id`, `tenant_id`, `permission_tier`, `action`,
-  `decision`, `decided_at` and `deadline`, so that an approval cannot be reused on another record or
-  changed afterwards. The canonical form that is signed is not yet decided;
-- `decided_at` is not after `deadline`: a late decision approves nothing;
+  `decision`, `decided_at`, `deadline`, `friction`, `evidence`, `reversibility` and, where present,
+  `code_change`, or digests of them, so that an approval cannot be reused on another record and none
+  of these can be changed afterwards. The canonical form that is signed is not yet decided;
+- the signatures of a hybrid signature all have the same `signed_sha256`;
+- `deadline` is after `requested_at`;
+- `decided_at` is neither before `requested_at` nor after `deadline`: a late decision approves nothing;
+- a `timed_out` record's `recorded_at` is after its `deadline`;
+- an undo handle has not expired: `expires_at` is after `recorded_at`, and after the time it is used;
 - an action runs only within `permission_tier`: for `hitl` and `bitl` only when `decision` is
   `approved`, and for `autonomous` with `approval.status` `not_required`;
 - `tenant_id` is the one the server chose, and each of `parent_record_ids` is an existing record of
@@ -39,7 +44,8 @@ JSON Schema cannot compare one value with another. A consumer that relies on a r
 - where `code_change` is present, `action` is that change: the commit and diff that were approved are
   the ones that ran.
 
-Signatures sit on the approval only, so a record of an action that needed none is unsigned.
+Signatures sit on the approval only, so a record of an action that needed none is unsigned. Only an
+approval must be signed: any other decision may be unsigned.
 
 ## Versions
 
@@ -56,4 +62,5 @@ npm test
 
 The examples under [`test/fixtures`](test/fixtures) are invented. Their signature values are not
 signatures. [`expected-errors.json`](test/fixtures/expected-errors.json) states why each invalid one
-is refused.
+is refused, and [`field-rules.json`](test/fixtures/field-rules.json) holds one case for each rule.
+The tests also remove each constraint from the schema in turn and fail if no example notices.

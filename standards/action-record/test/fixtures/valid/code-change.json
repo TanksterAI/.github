@@ -58,7 +58,9 @@
     "blast_radius_verified": false
   },
   "reversibility": {
-    "reversible": true
+    "reversible": true,
+    "handle": "example:rewind/release-7",
+    "expires_at": "2030-01-04T10:20:00Z"
   },
   "context": [
     {

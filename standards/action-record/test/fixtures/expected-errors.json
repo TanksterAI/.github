@@ -60,5 +60,9 @@
   "unknown-version": {
     "path": "/schema_version",
     "keyword": "const"
+  },
+  "not-an-object": {
+    "path": "",
+    "keyword": "type"
   }
 }

@@ -3,7 +3,7 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "test": "tsc && node --test test/record.test.ts"
+    "test": "tsc && node --test test/record.test.ts test/constraints.test.ts"
   },
   "devDependencies": {
     "@types/node": "26.6.12",
