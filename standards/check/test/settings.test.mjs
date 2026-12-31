@@ -548,3 +548,49 @@ test('a Ruff config below the run’s directory may not change, though the rest 
   accepted(changed('src/ruff.toml', '# the same settings\nline-length = 100\n', base));
   accepted(changed('sub/pyproject.toml', (s) => `${s}version = "1"\n`, base));
 });
+
+test('a linked `.gitignore` beside the run’s directory does not stop it; one that bears on it still does', () => {
+  const nested = (link) => {
+    const dir = makeRepo(Object.fromEntries(Object.entries(SOURCES).map(([k, v]) => [`project/${k}`, v])));
+    write(dir, `${link}/keep`, '');
+    symlinkSync('/dev/null', join(dir, link, '.gitignore'));
+    commit(dir);
+    git(dir, 'checkout', '-q', '-b', 'feature');
+    write(dir, 'project/.gitignore', '.env\n');
+    commit(dir);
+    return run(join(dir, 'project'), ['--only', 'typecheck', '--base', 'main', '--enforce'], { bin: tools() });
+  };
+  const beside = nested('sibling');
+  assert.equal(beside.code, 0, beside.all);
+  assert.doesNotMatch(beside.out, /ratchet:|NOT VERIFIED/, beside.all);
+  for (const link of ['project/src', '.']) {
+    const r = nested(link);
+    assert.equal(r.code, 2, r.all);
+    assert.match(r.out, /NOT VERIFIED: Ruff could not say/, r.all);
+  }
+});
+
+test('a limit nobody set is not said to have risen when its table is replaced', () => {
+  const ruff = '[lint]\nselect = ["PLR0913"]\n[pylint]\nmax-statements-in-try = 5\n[lint.pylint]\nmax-args = 3\n';
+  const base = { ...BASE, 'ruff.toml': ruff };
+  accepted(changed('pyproject.toml', (s) => `${s}\n# a comment\n`, base));
+  // The same number as the default, replaced by the default, is no change either.
+  const old = '[lint]\nselect = ["PLR0913"]\n[pylint]\nmax-args = 3\nmax-statements-in-try = 5\n';
+  accepted(changed('ruff.toml', `${old}[lint.pylint]\nmax-args = 3\n`, { ...BASE, 'ruff.toml': old }));
+});
+
+test('a `lint.` plugin table may not drop what only the top-level one set', () => {
+  for (const [top, table, lost] of [
+    ['[pylint]\nallow-magic-value-types = []', '[lint.pylint]\nmax-args = 3', /pylint\.allow-magic-value-types changed/],
+    ['[isort]\nrequired-imports = ["import os"]', '[lint.isort]\nknown-first-party = ["x"]', /isort\.required-imports changed/],
+    [
+      '[flake8-tidy-imports]\nban-relative-imports = "all"',
+      '[lint.flake8-tidy-imports]\nbanned-module-level-imports = ["os"]',
+      /flake8-tidy-imports\.ban-relative-imports changed/,
+    ],
+    ['[pep8-naming]\nignore-names = []', '[lint.pep8-naming]\nextend-ignore-names = []', /pep8-naming\.ignore-names changed/],
+  ]) {
+    const base = { ...BASE, 'ruff.toml': `[lint]\nselect = ["F"]\n${top}\n` };
+    refused(changed('ruff.toml', (s) => `${s}${table}\n`, base), lost);
+  }
+});

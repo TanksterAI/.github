@@ -2766,6 +2766,7 @@ const DEFAULTS = {
   "pylint.max-public-methods": 20,
   "pylint.max-returns": 6,
   "pylint.max-statements": 50,
+  "pylint.max-statements-in-try": 5,
   "report.fail_under": 0,
 };
 const isTable = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
@@ -2794,7 +2795,10 @@ function ruffFlat(table) {
     }
   };
   const { lint = {}, ...top } = table;
-  walk(top, "");
+  // A plugin's table under `lint.` replaces the top-level one as a whole, so what only that one set is gone. The
+  // per-file-ignores tables are not plugins' and are left as written.
+  const replaced = (name) => isTable(lint[name]) && !name.endsWith("per-file-ignores");
+  walk(Object.fromEntries(Object.entries(top).filter(([name]) => !replaced(name))), "");
   walk(lint, "lint.");
   return out;
 }
@@ -2877,15 +2881,11 @@ function loosenedTable(tool, config, was, now, inherits) {
   const found = [];
   const say = (text) => found.push(`${tool} ${text}`);
   const plain = (key) => (tool === "ruff" ? key.replace(/^lint\./, "") : key);
-  // The number a tool would use. A Ruff table under `lint.` replaces the old top-level one as a whole.
-  const number = (t, k) => {
-    const table = `lint.${k.split(".")[0]}`;
-    const moved = Object.keys(t).some((x) => x === table || x.startsWith(`${table}.`));
-    return (
-      t[moved ? `lint.${k}` : k] ??
-      (k === "pylint.max-positional-args" ? number(t, "pylint.max-args") : DEFAULTS[k])
-    );
-  };
+  // The number a tool would use: Ruff's `lint.` spelling wins over the old top-level one.
+  const number = (t, k) =>
+    t[`lint.${k}`] ??
+    t[k] ??
+    (k === "pylint.max-positional-args" ? number(t, "pylint.max-args") : DEFAULTS[k]);
   for (const key of new Set([...Object.keys(was), ...Object.keys(now)])) {
     const [a, b] = [was[key], now[key]];
     const rule = plain(key);
@@ -2964,6 +2964,10 @@ const NESTED_RUFF = /\/(\.?ruff|pyproject)\.toml$/;
 // The files Ruff's walker takes ignore rules from. It does not match them as git does (braces, a linked file), so
 // git cannot say what Ruff leaves out: Ruff is asked.
 const IGNORE_FILE = /(^|\/)\.(git)?ignore$/;
+/** An ignore file that can matter to a run in `dir`: one in it, below it or above it. One beside it cannot. */
+const bearsOn = (path, dir) =>
+  IGNORE_FILE.test(path) &&
+  (path.startsWith(dir) || dir.startsWith(path.slice(0, path.lastIndexOf("/") + 1)));
 
 /** The entries of a commit's tree, from the repository root: { mode, blob, path }; null when git cannot list them. */
 function treeEntries(top, ref) {
@@ -3001,7 +3005,9 @@ function readInWork(top, path) {
  * One side as Ruff's walker needs it: { path: text }. Ignore files and TOML files carry what is read through them
  * (null: it could not be read); any other file is there by name only. `ref` null is the working tree.
  */
-function sideFiles(top, ref) {
+function sideFiles(top, ref, dir) {
+  // An ignore file beside the run's directory is left out, readable or not.
+  const counts = (path) => !IGNORE_FILE.test(path) || bearsOn(path, dir);
   const wanted = (path) => IGNORE_FILE.test(path) || path.endsWith(".toml");
   if (ref === null) {
     const list = (...more) => names(git(top, "ls-files", "-z", ...more));
@@ -3017,7 +3023,7 @@ function sideFiles(top, ref) {
     );
     if (!listed || !unseen) return null;
     const files = {};
-    for (const path of new Set([...listed, ...unseen])) {
+    for (const path of new Set([...listed, ...unseen].filter(counts))) {
       const stat = lstatSync(join(top, path), { throwIfNoEntry: false });
       if (!stat || stat.isDirectory()) continue;
       files[path] = wanted(path) ? readInWork(top, path) : "";
@@ -3029,7 +3035,7 @@ function sideFiles(top, ref) {
   const byPath = new Map(entries.map((e) => [e.path, e]));
   return Object.fromEntries(
     entries
-      .filter((e) => e.mode !== "160000")
+      .filter((e) => e.mode !== "160000" && counts(e.path))
       .map((e) => [e.path, wanted(e.path) ? readInTree(top, byPath, e.path) : ""]),
   );
 }
@@ -3092,16 +3098,17 @@ function hiddenFromRuff(cwd, ref, moved, committed) {
   const ruff = pyTool(cwd, "ruff");
   const unverified =
     "Ruff could not say which files it checks, so what the ignore files hide is unknown";
-  const base = sideFiles(top, ref);
-  if (!ruff || !base) return { unverified };
-  // The base's ignore files, at the places they have now if this directory has moved since.
+  // Where this directory was at the base, if it has moved since.
   const from = moved === null ? prefix : moved && `${moved}/`;
+  const base = sideFiles(top, ref, from);
+  if (!ruff || !base) return { unverified };
+  // The base's ignore files, at the places they have now.
   const rules = Object.entries(base)
     .filter(([path]) => IGNORE_FILE.test(path))
     .map(([path, text]) => [path.startsWith(from) ? prefix + path.slice(from.length) : path, text]);
   const hidden = new Set();
   for (const side of committed ? [null, "HEAD"] : [null]) {
-    const files = sideFiles(top, side);
+    const files = sideFiles(top, side, prefix);
     if (!files) return { unverified };
     const before = Object.fromEntries([
       ...Object.entries(files).filter(([path]) => !IGNORE_FILE.test(path)),
@@ -3119,15 +3126,17 @@ function hiddenFromRuff(cwd, ref, moved, committed) {
 }
 
 /** Whether an ignore file is a link, on either side: what it says can then change while it does not. */
-function linkedIgnoreFile(cwd, ref) {
+function linkedIgnoreFile(cwd, ref, moved) {
   const top = repoTop(cwd);
-  const linked = (list) =>
-    !list || list.some((e) => e.mode === "120000" && IGNORE_FILE.test(e.path));
+  const prefix = git(cwd, "rev-parse", "--show-prefix").stdout.trim();
+  const from = moved === null ? prefix : moved && `${moved}/`;
+  const linked = (list, dir) =>
+    !list || list.some((e) => e.mode === "120000" && bearsOn(e.path, dir));
   const staged = names(git(top, "ls-files", "-s", "-z"));
   return (
-    linked(treeEntries(top, ref)) ||
+    linked(treeEntries(top, ref), from) ||
     !staged ||
-    staged.some((line) => line.startsWith("120000 ") && IGNORE_FILE.test(line.split("\t")[1]))
+    staged.some((line) => line.startsWith("120000 ") && bearsOn(line.split("\t")[1], prefix))
   );
 }
 
@@ -3215,7 +3224,7 @@ function judgeSettings(cwd, ref, moved, committed) {
   // Ruff leaves out what .gitignore and .ignore name, a tracked file included.
   const ignores = touched.filter((f) => posix.basename(f) === ".ignore");
   const gitignored = touched.some((f) => posix.basename(f) === ".gitignore");
-  const linked = linkedIgnoreFile(cwd, ref);
+  const linked = linkedIgnoreFile(cwd, ref, moved);
   if (gitignored) {
     // git reads the working tree's .gitignore, so HEAD's can be judged only when the two are the same.
     for (const f of atHead.filter((n) => posix.basename(n) === ".gitignore"))
