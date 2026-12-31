@@ -11,6 +11,7 @@ import importlib.util
 import math
 import os
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -82,6 +83,17 @@ class Runner(unittest.TestCase):
         with self.assertRaises(TypeError):
             runner.run(runner.Tool.FFMPEG, "-version", timeout=5)
 
+    def test_an_object_that_claims_to_equal_a_tool_is_refused(self) -> None:
+        class Claims:
+            value = "sh"
+            __hash__ = object.__hash__
+
+            def __eq__(self, other: object) -> bool:
+                return True
+
+        with self.assertRaises(TypeError):
+            runner.find(Claims())
+
     def test_a_missing_tool_is_named(self) -> None:
         with self.assertRaisesRegex(runner.ToolMissingError, "ffprobe is not installed"):
             runner.run(runner.Tool.FFPROBE, [], timeout=5)
@@ -106,6 +118,25 @@ class Runner(unittest.TestCase):
         with self.assertRaises(runner.TimeoutExpired):
             runner.run(runner.Tool.FFMPEG, [], timeout=1)
         time.sleep(2.5)
+        self.assertFalse(marker.exists())
+
+    @unittest.skipUnless(hasattr(signal, "SIGALRM"), "needs POSIX signals")
+    def test_an_interrupt_stops_what_the_program_started(self) -> None:
+        marker = self.bin / "late"
+        child = f"import time; time.sleep(3); open({str(marker)!r}, 'w')"
+        self.fake(
+            f"import subprocess; subprocess.Popen([sys.executable, '-c', {child!r}]); time.sleep(60)"
+        )
+
+        def interrupt(*_: object) -> None:
+            raise KeyboardInterrupt
+
+        self.addCleanup(signal.signal, signal.SIGALRM, signal.signal(signal.SIGALRM, interrupt))
+        self.addCleanup(signal.alarm, 0)
+        signal.alarm(1)
+        with self.assertRaises(KeyboardInterrupt):
+            runner.run(runner.Tool.FFMPEG, [], timeout=30)
+        time.sleep(3.5)
         self.assertFalse(marker.exists())
 
     def test_a_program_found_by_a_relative_path_is_refused(self) -> None:

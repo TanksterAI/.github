@@ -13,7 +13,8 @@ aside. What this module holds, so that no caller has to:
   protocol stream);
 - output is captured, so it cannot land on the caller's stdout;
 - a timeout is required, and on POSIX it stops the programs the tool started too;
-- yt-dlp reads no configuration file, and takes its one address last, after `--`, as http(s).
+- yt-dlp reads no configuration file, and its final argument must be an http(s) address after
+  `--`. Only that one is checked: anything before the `--` that is not an option is an address too.
 
 What it does not do:
 
@@ -22,6 +23,9 @@ What it does not do:
   supplies.
 - Output is held whole in memory and decoded as text: have a program write large or binary
   output to a file.
+- The program runs in a process group of its own, so a signal sent to the caller's group
+  (SIGTERM, SIGHUP, SIGQUIT) does not reach it: if that ends the caller, the program runs on
+  with nothing left to time it out.
 - The program inherits the environment and working directory.
 - Arguments appear in the errors raised, and the end of a failed program's stderr is logged, so
   keep secrets out of both.
@@ -76,7 +80,7 @@ class ToolMissingError(RuntimeError):
 def find(tool: Tool) -> str:
     """The full path of `tool`, or ToolMissingError."""
     # Every member is named so that dead-code tools see it used where only some are run.
-    if tool not in (Tool.FFMPEG, Tool.FFPROBE, Tool.YT_DLP):
+    if not isinstance(tool, Tool) or tool not in (Tool.FFMPEG, Tool.FFPROBE, Tool.YT_DLP):
         raise TypeError(f"not a permitted tool: {tool!r}")
     path = shutil.which(tool.value)
     # A relative entry on PATH would run whatever sits in the current directory.

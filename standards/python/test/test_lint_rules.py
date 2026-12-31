@@ -194,7 +194,7 @@ class RuffRules(unittest.TestCase):
             "from posix import posix_spawnp",
             *(f"from nt import {n}" for n in ("system", "execv", "execve", "spawnv", "spawnve")),
             "from nt import startfile",
-            *(f"from tankster_exec import {n}" for n in ("subprocess", "os", "shutil")),
+            *(f"from tankster_exec import {n}" for n in ("subprocess", "os", "shutil", "_wait")),
             "import tankster_exec; tankster_exec.subprocess.run([])",
             "import tankster_exec; tankster_exec.os.system('x')",
             "import tankster_exec; tankster_exec.shutil.os.system('x')",

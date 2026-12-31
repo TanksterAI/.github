@@ -111,6 +111,7 @@ ban-relative-imports = "parents"
 "tankster_exec.subprocess".msg = "Start programs through tankster_exec (standards/python/tankster_exec.py): no shell, closed stdin, a timeout."
 "tankster_exec.os".msg = "Start programs through tankster_exec (standards/python/tankster_exec.py): no shell, closed stdin, a timeout."
 "tankster_exec.shutil".msg = "Start programs through tankster_exec (standards/python/tankster_exec.py): no shell, closed stdin, a timeout."
+"tankster_exec._wait".msg = "Start programs through tankster_exec (standards/python/tankster_exec.py): no shell, closed stdin, a timeout."
 
 [tool.ruff.format]
 docstring-code-format = true
