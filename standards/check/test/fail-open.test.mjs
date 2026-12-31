@@ -138,6 +138,8 @@ test('--mutation: a Rust file never added is not "no changes"', () => {
   const t = makeTools(['cargo']);
   const r = run(dir, ['--only', 'mutation', '--mutation', '--base', 'main'], { bin: t.bin, script: installCheck() });
   assert.doesNotMatch(r.out, /no changes against base/, r.all);
+  assert.doesNotMatch(r.out, /MISSING\s+rust\s+mutation/, r.all);
+  assert.match(t.calls().join('\n'), /^cargo mutants .*--no-shuffle/m, r.all);
 });
 
 // ------------------------------------------------------------- the Rust toolchain
