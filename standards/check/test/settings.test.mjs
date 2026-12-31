@@ -1,7 +1,7 @@
 // What Ruff, mypy and coverage look at is held to the base: a change may tighten those settings, never loosen them.
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { cpSync, readFileSync, renameSync, rmSync } from 'node:fs';
+import { cpSync, readFileSync, renameSync, rmSync, symlinkSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
@@ -37,8 +37,17 @@ const swap = (from, to) => (text) => {
   return text.replace(from, to);
 };
 
+// The real Ruff: only it knows which files its own walker leaves out.
+const RUFF = spawnSync('which', ['ruff'], { encoding: 'utf8' }).stdout.trim();
+if (!RUFF && process.env.REQUIRE_REAL) throw new Error('REQUIRE_REAL is set but ruff is not on PATH');
+const tools = () => {
+  const { bin } = makeTools(['mypy']);
+  if (RUFF) symlinkSync(RUFF, join(bin, 'ruff'));
+  return bin;
+};
+
 const check = (dir, ...more) =>
-  run(dir, ['--only', 'typecheck', '--base', 'main', ...more], { bin: makeTools(['mypy']).bin });
+  run(dir, ['--only', 'typecheck', '--base', 'main', ...more], { bin: tools() });
 
 function refused(dir, ...patterns) {
   const r = check(dir);
@@ -411,4 +420,74 @@ test('a kit block edited by one character is held to the base', () => {
   assert.equal(r.code, 1, r.all);
   assert.match(r.out, /ruff max-complexity rose from 9 to 10/, r.all);
   assert.match(r.out, /no longer selects PERF/, r.all);
+});
+
+// git and Ruff read ignore files differently, so only what Ruff itself lists is believed.
+const SOURCES = { ...BASE, 'src/a.py': 'import os\n', 'ig.txt': 'nothing\n' };
+const HIDES = /ratchet: .*(hides a file from Ruff|which Ruff then skips).*: src\/a\.py/;
+const linkAt = (dir, target, rel) => {
+  rmSync(join(dir, rel), { force: true });
+  symlinkSync(target, join(dir, rel));
+};
+
+test('a `.gitignore` pattern only Ruff expands may not hide a file', () => {
+  refused(changed('.gitignore', 'src/{a}.py\n', SOURCES), HIDES);
+  refused(changed('.gitignore', '{src,zz}/\n', SOURCES), HIDES);
+});
+
+test('a linked `.gitignore`, at the root or nested, may not hide a file', () => {
+  const root = changed('ig.txt', 'src/a.py\n', SOURCES);
+  linkAt(root, 'ig.txt', '.gitignore');
+  commit(root);
+  refused(root, HIDES);
+
+  const nested = changed('src/list.txt', 'a.py\n', SOURCES);
+  linkAt(nested, 'list.txt', 'src/.gitignore');
+  commit(nested);
+  refused(nested, HIDES);
+});
+
+test('changing only what a linked `.gitignore` points to may not hide a file', () => {
+  const dir = makeRepo(SOURCES);
+  linkAt(dir, 'ig.txt', '.gitignore');
+  commit(dir);
+  git(dir, 'checkout', '-q', '-b', 'feature');
+  write(dir, 'ig.txt', 'src/a.py\n');
+  commit(dir);
+  refused(dir, HIDES);
+});
+
+test('an unrelated `.gitignore` line passes over a file the base already ignored', () => {
+  const dir = makeRepo({ ...BASE, '.gitignore': 'build/\n' });
+  write(dir, 'build/gen.py', 'x = 1\n');
+  write(dir, 'build/pyproject.toml', '');
+  git(dir, 'add', '-f', 'build');
+  git(dir, 'commit', '-q', '-m', 'generated');
+  git(dir, 'checkout', '-q', 'main');
+  git(dir, 'checkout', '-q', '-b', 'feature');
+  write(dir, '.gitignore', 'build/\n.env\n');
+  commit(dir);
+  accepted(dir);
+});
+
+test('a changed `.gitignore` is not verified where Ruff cannot be asked', () => {
+  const dir = changed('.gitignore', 'dist/\n');
+  const r = run(dir, ['--only', 'typecheck', '--base', 'main', '--enforce'], { bin: makeTools(['mypy']).bin });
+  assert.equal(r.code, 2, r.all);
+  assert.match(r.out, /NOT VERIFIED: Ruff could not say which files it checks/, r.all);
+});
+
+test('a new `lint.pylint` table may not drop a limit of the old top-level one', () => {
+  const base = { ...BASE, 'ruff.toml': '[lint]\nselect = ["PLR0915"]\n[pylint]\nmax-statements = 20\n' };
+  const dir = changed('ruff.toml', (s) => `${s}[lint.pylint]\nmax-args = 3\n`, base);
+  refused(dir, /ratchet: ruff max-statements rose from 20 to 50/);
+});
+
+test('removing a `lint.` override that only tightens passes', () => {
+  const narrower = { ...BASE, 'ruff.toml': 'ignore = []\n[lint]\nselect = ["F"]\nignore = ["E501"]\n' };
+  accepted(changed('ruff.toml', swap('ignore = ["E501"]\n', ''), narrower));
+  const excludes = { ...BASE, 'ruff.toml': '[lint]\nselect = ["F"]\nexclude = ["a.py"]\n' };
+  accepted(changed('ruff.toml', swap('exclude = ["a.py"]\n', ''), excludes));
+  const both = { ...BASE, 'ruff.toml': 'exclude = ["b.py"]\n[lint]\nselect = ["F"]\nexclude = ["a.py"]\n' };
+  accepted(changed('ruff.toml', swap('exclude = ["a.py"]\n', ''), both));
 });

@@ -89,10 +89,14 @@ these:**
   turned on;
 - settings that only shape the output (`[format]`, Ruff `src` and `isort.known-first-party`, report display).
 
-In a file that `extend`s another, followed or not, no key may come or go. Removing a `[lint]` key fails where a top-level
-spelling of it would take over. Any change to `.coveragerc.toml`, a new or changed `.ignore`, or a changed `.gitignore`
-that names a tracked Python file, notebook or `pyproject.toml` fails too (any tracked file at all where Ruff has
-`include`, `extend-include` or `extension` set). A tool's first settings pass.
+In a file that `extend`s another, followed or not, no key may come or go. Removing a `[lint]` key fails where the
+top-level spelling that takes over allows something the removed one did not. A `[lint.pylint]` or `[lint.mccabe]` table
+replaces the old top-level one as a whole, so limits are compared by the number in use. Any change to
+`.coveragerc.toml`, or a new or changed `.ignore`, fails too. A tool's first settings pass.
+
+git and Ruff read ignore files differently (braces, a linked `.gitignore`), so where a `.gitignore` or `.ignore` changed,
+or one is a link, Ruff itself is asked (`ruff check --show-files`, with `ruff-ratchet.toml` too) which files it would
+check with this side's ignore files and with the base's in their place. A file left out only by this side's fails.
 
 A standards update is not the repository's own change: where the marked block in `pyproject.toml`, or the whole of
 `ruff-ratchet.toml`, is exactly what the kit next to `check.mjs` ships, it replaces the base's before comparing (the
@@ -102,8 +106,8 @@ the commit the kit came from** (the sync writes no workflow).
 
 There is no switch: any other change that is wanted (a new `target-version` or `line-length`, coverage `source`, a
 renamed file with a per-file ignore, a moved source directory, a mypy override) needs someone to merge past the red
-check. Comparing needs a `python3` or `python` of 3.11 or later, only when a settings or TOML file changed; without it
-the ratchet is not verified.
+check. Comparing needs a `python3` or `python` of 3.11 or later, only when a settings or TOML file changed, and judging
+ignore files needs the repository's Ruff; without them the ratchet is not verified.
 
 Not compared: `# noqa`, `# type: ignore` and `# pragma: no cover` comments; command-line flags (pytest `addopts`
 included); configuration and ignore files below or above the run's directory, and git's own exclude files; an `extend`

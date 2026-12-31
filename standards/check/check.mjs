@@ -2703,8 +2703,6 @@ const SETTINGS_FILES = [
   "setup.cfg",
   "tox.ini",
 ];
-// What Ruff reads by default; a file of these that .gitignore names is skipped.
-const RUFF_FILES = ["*.py", "*.pyi", "*.pyw", "*.ipynb", "*pyproject.toml"];
 // Parsed by Python's own readers. -I and the filtered path keep any file of the repository from being imported.
 // TOML's `nan` and `inf` are passed on as strings, which JSON can carry.
 const PARSE_SETTINGS = `import sys
@@ -2875,15 +2873,20 @@ function loosenedTable(tool, config, was, now, inherits) {
   const found = [];
   const say = (text) => found.push(`${tool} ${text}`);
   const plain = (key) => (tool === "ruff" ? key.replace(/^lint\./, "") : key);
-  // The number a tool would use: Ruff's `lint.` spelling wins over the old top-level one.
-  const number = (t, k) =>
-    t[`lint.${k}`] ??
-    t[k] ??
-    (k === "pylint.max-positional-args" ? number(t, "pylint.max-args") : DEFAULTS[k]);
+  // The number a tool would use. A Ruff table under `lint.` replaces the old top-level one as a whole.
+  const number = (t, k) => {
+    const moved = Object.keys(t).some((x) => x.startsWith(`lint.${k.split(".")[0]}.`));
+    return (
+      t[moved ? `lint.${k}` : k] ??
+      (k === "pylint.max-positional-args" ? number(t, "pylint.max-args") : DEFAULTS[k])
+    );
+  };
   for (const key of new Set([...Object.keys(was), ...Object.keys(now)])) {
     const [a, b] = [was[key], now[key]];
     const rule = plain(key);
-    if (JSON.stringify(a) === JSON.stringify(b) || MAY.free.test(rule)) continue;
+    // A limit is judged by the number in use, which another key can change while this one stays as it is.
+    const same = JSON.stringify(a) === JSON.stringify(b) && !MAY.lower.test(rule);
+    if (same || MAY.free.test(rule)) continue;
     const name = rule.replace(/^(mccabe|pylint|run|report)\./, "");
     const before = found.length;
     const missing = (from, to) => {
@@ -2899,10 +2902,11 @@ function loosenedTable(tool, config, was, now, inherits) {
         else say(`${name} lost "${x}"`);
     } else if (MAY.less.test(rule)) {
       const leaf = name.replace(/^extend-/, "");
-      // Ruff's `exclude` and coverage's `exclude_lines` replace a default, which comes back when they go.
+      // Ruff's `exclude` and coverage's `exclude_lines` replace a default, which comes back when they go. Ruff's
+      // `lint.exclude` replaces nothing: it only adds to the other.
       if (
         b === undefined &&
-        (rule === "report.exclude_lines" || (tool === "ruff" && rule === "exclude"))
+        (rule === "report.exclude_lines" || (tool === "ruff" && key === "exclude"))
       )
         say(`${leaf} removed, which brings back the default`);
       for (const x of missing(b, a))
@@ -2910,8 +2914,8 @@ function loosenedTable(tool, config, was, now, inherits) {
         else if (leaf === "per-file-ignores") say(`${leaf} gained ${x[1]} for "${x[0]}"`);
         else say(`${leaf} gained "${x}"`);
       // With the `lint.` spelling gone, Ruff reads the old top-level one again.
-      const revealed = key.startsWith("lint.") && b === undefined ? now[rule] : undefined;
-      if (revealed !== undefined && JSON.stringify(revealed) !== JSON.stringify(a))
+      const replaced = key.startsWith("lint.") && leaf !== "exclude" && b === undefined;
+      if (replaced && missing(now[rule], a).length)
         say(`${leaf} override removed, which brings back the top-level one`);
     } else if (MAY.lower.test(rule)) {
       const [x, y] = [number(was, rule), number(now, rule)];
@@ -2946,6 +2950,178 @@ function loosened(was, now) {
   for (const tool of ["mypy", "coverage"])
     if (was[tool]) found.push(...loosenedTable(tool, tool, was[tool], now[tool] ?? {}, false));
   return found;
+}
+
+// -------------------------------------------------------- the files Ruff checks
+
+// The files Ruff's walker takes ignore rules from. It does not match them as git does (braces, a linked file), so
+// git cannot say what Ruff leaves out: Ruff is asked.
+const IGNORE_FILE = /(^|\/)\.(git)?ignore$/;
+
+/** The entries of a commit's tree, from the repository root: { mode, blob, path }; null when git cannot list them. */
+function treeEntries(top, ref) {
+  const list = names(git(top, "ls-tree", "-r", "-z", "--full-tree", ref));
+  if (!list) return null;
+  return list.map((line) => {
+    const [, mode, blob, path] = /^(\d+) \S+ (\S+)\t([\s\S]*)$/.exec(line);
+    return { mode, blob, path };
+  });
+}
+
+/** What is read through `path` in a commit, a link followed within it; null when that leads anywhere else. */
+function readInTree(top, entries, path, hops = 0) {
+  const entry = entries.get(path);
+  if (!entry) return null;
+  const r = git(top, "cat-file", "blob", entry.blob);
+  if (r.status !== 0) return null;
+  if (entry.mode !== "120000") return r.stdout;
+  const to = posix.normalize(posix.join(posix.dirname(path), r.stdout));
+  return isAbsolute(r.stdout) || hops > 8 ? null : readInTree(top, entries, to, hops + 1);
+}
+
+/** The text of a working-tree file, a link followed within the repository; null when there is no such file. */
+function readInWork(top, path) {
+  try {
+    const real = realpathSync(join(top, path));
+    const inside = !relative(realpathSync(top), real).startsWith("..");
+    return inside && statSync(real).isFile() ? readFileSync(real, "utf8") : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * One side as Ruff's walker needs it: { path: text }. Ignore files and TOML files carry what is read through them
+ * (null: it could not be read); any other file is there by name only. `ref` null is the working tree.
+ */
+function sideFiles(top, ref) {
+  const wanted = (path) => IGNORE_FILE.test(path) || path.endsWith(".toml");
+  if (ref === null) {
+    const list = (...more) => names(git(top, "ls-files", "-z", ...more));
+    const listed = list("--cached", "--others", "--exclude-standard");
+    // An ignore file that ignores itself still hides what is beside it.
+    const unseen = list(
+      "--others",
+      "--ignored",
+      "--exclude-standard",
+      "--",
+      ":(glob)**/.gitignore",
+      ":(glob)**/.ignore",
+    );
+    if (!listed || !unseen) return null;
+    const files = {};
+    for (const path of new Set([...listed, ...unseen])) {
+      const stat = lstatSync(join(top, path), { throwIfNoEntry: false });
+      if (!stat || stat.isDirectory()) continue;
+      files[path] = wanted(path) ? readInWork(top, path) : "";
+    }
+    return files;
+  }
+  const entries = treeEntries(top, ref);
+  if (!entries) return null;
+  const byPath = new Map(entries.map((e) => [e.path, e]));
+  return Object.fromEntries(
+    entries
+      .filter((e) => e.mode !== "160000")
+      .map((e) => [e.path, wanted(e.path) ? readInTree(top, byPath, e.path) : ""]),
+  );
+}
+
+/** The files `ruff check` would read in a copy holding `files`, under `prefix`; null when Ruff does not say. */
+function shownByRuff(cwd, ruff, files, prefix, config) {
+  const copy = realpathSync(mkdtempSync(join(tmpdir(), "check-ruff-")));
+  try {
+    for (const [path, text] of Object.entries(files)) {
+      if (text === null) {
+        if (IGNORE_FILE.test(path)) return null;
+        continue;
+      }
+      mkdirSync(dirname(join(copy, path)), { recursive: true });
+      writeFileSync(join(copy, path), text);
+    }
+    // Ruff reads .gitignore only inside a git repository.
+    if (git(copy, "init", "-q").status !== 0) return null;
+    const at = join(copy, prefix);
+    const r = spawnSync(
+      ruff[0],
+      [
+        ...ruff.slice(1),
+        "check",
+        "--no-cache",
+        "--show-files",
+        ...(config ? ["--config", join(at, config)] : []),
+        at,
+      ],
+      {
+        cwd,
+        encoding: "utf8",
+        env: childEnv(process.env),
+        maxBuffer: GIT_MAX_BYTES,
+        timeout: probeLimit,
+        killSignal: "SIGKILL",
+      },
+    );
+    if (r.error || r.status !== 0) return null;
+    return new Set(
+      r.stdout
+        .split("\n")
+        .filter((line) => line.startsWith(`${copy}${sep}`))
+        .map((line) => relative(at, line)),
+    );
+  } catch {
+    return null;
+  } finally {
+    rmSync(copy, { recursive: true, force: true });
+  }
+}
+
+/**
+ * The files of each side that Ruff leaves out only because of that side's ignore files: those it would check if the
+ * base's were there instead. { hidden } or { unverified }.
+ */
+function hiddenFromRuff(cwd, ref, moved, committed) {
+  const top = repoTop(cwd);
+  const prefix = git(cwd, "rev-parse", "--show-prefix").stdout.trim();
+  const ruff = pyTool(cwd, "ruff");
+  const unverified =
+    "Ruff could not say which files it checks, so what the ignore files hide is unknown";
+  const base = sideFiles(top, ref);
+  if (!ruff || !base) return { unverified };
+  // The base's ignore files, at the places they have now if this directory has moved since.
+  const from = moved === null ? prefix : moved && `${moved}/`;
+  const rules = Object.entries(base)
+    .filter(([path]) => IGNORE_FILE.test(path))
+    .map(([path, text]) => [path.startsWith(from) ? prefix + path.slice(from.length) : path, text]);
+  const hidden = new Set();
+  for (const side of committed ? [null, "HEAD"] : [null]) {
+    const files = sideFiles(top, side);
+    if (!files) return { unverified };
+    const before = Object.fromEntries([
+      ...Object.entries(files).filter(([path]) => !IGNORE_FILE.test(path)),
+      ...rules,
+    ]);
+    const ratchet = `${prefix}ruff-ratchet.toml` in files ? ["ruff-ratchet.toml"] : [];
+    for (const config of [null, ...ratchet]) {
+      const was = shownByRuff(cwd, ruff, before, prefix, config);
+      const now = shownByRuff(cwd, ruff, files, prefix, config);
+      if (!was || !now) return { unverified };
+      for (const f of was) if (!now.has(f) && !IGNORE_FILE.test(f)) hidden.add(f);
+    }
+  }
+  return { hidden: [...hidden].sort() };
+}
+
+/** Whether an ignore file is a link, on either side: what it says can then change while it does not. */
+function linkedIgnoreFile(cwd, ref) {
+  const top = repoTop(cwd);
+  const linked = (list) =>
+    !list || list.some((e) => e.mode === "120000" && IGNORE_FILE.test(e.path));
+  const staged = names(git(top, "ls-files", "-s", "-z"));
+  return (
+    linked(treeEntries(top, ref)) ||
+    !staged ||
+    staged.some((line) => line.startsWith("120000 ") && IGNORE_FILE.test(line.split("\t")[1]))
+  );
 }
 
 // The kit's own Ruff settings, read from next to this script and never from the repository being checked.
@@ -3032,6 +3208,7 @@ function judgeSettings(cwd, ref, moved, committed) {
   // Ruff leaves out what .gitignore and .ignore name, a tracked file included.
   const ignores = touched.filter((f) => posix.basename(f) === ".ignore");
   const gitignored = touched.some((f) => posix.basename(f) === ".gitignore");
+  const linked = linkedIgnoreFile(cwd, ref);
   if (gitignored) {
     // git reads the working tree's .gitignore, so HEAD's can be judged only when the two are the same.
     for (const f of atHead.filter((n) => posix.basename(n) === ".gitignore"))
@@ -3043,7 +3220,7 @@ function judgeSettings(cwd, ref, moved, committed) {
   // A file that `extend` names can have any name, so any TOML file that changed may be one.
   const differs = sides.some((s) => SETTINGS_FILES.some((f) => texts[s][f] !== texts.base[f]));
   const toml = touched.some((f) => f.endsWith(".toml"));
-  if (!differs && !toml && !ignores.length && !gitignored && !violations.length)
+  if (!differs && !toml && !ignores.length && !gitignored && !linked && !violations.length)
     return { violations };
   const noPython = "the Python tool settings changed and no Python 3.11+ answered to compare them";
   const docs = {};
@@ -3079,32 +3256,15 @@ function judgeSettings(cwd, ref, moved, committed) {
   if (was.ruff || was.ratchet) {
     for (const f of ignores)
       violations.push(`ratchet: ${f} changed, and Ruff leaves out what it names`);
-    // A configured pattern can bring in a file of any name, so with one, every ignored tracked file counts.
-    const configured = Object.keys(texts).some((side) => {
-      const t = toolSettings(reader(side));
-      return [...(t.ruff ?? []), ...(t.ratchet ?? [])].some((level) =>
-        Object.keys(level).some((k) => /^(lint\.)?((extend-)?include|extension)(\.|$)/.test(k)),
-      );
-    });
-    const hidden = gitignored
-      ? names(
-          git(
-            cwd,
-            "ls-files",
-            "-c",
-            "-i",
-            "--exclude-standard",
-            "-z",
-            "--",
-            ...(configured ? ["."] : RUFF_FILES),
-          ),
-        )
-      : [];
-    if (!hidden) return { violations, unverified: "git could not say which files are ignored" };
-    for (const f of hidden)
-      violations.push(
-        `ratchet: .gitignore changed and names a tracked file, which Ruff then skips: ${f}`,
-      );
+    const ruff =
+      gitignored || linked || ignores.length
+        ? hiddenFromRuff(cwd, ref, moved, committed)
+        : { hidden: [] };
+    if (ruff.unverified) return { violations, unverified: ruff.unverified };
+    const why = gitignored
+      ? ".gitignore changed and names a tracked file, which Ruff then skips"
+      : "an ignore file now hides a file from Ruff that the base's ignore files would not";
+    for (const f of ruff.hidden) violations.push(`ratchet: ${why}: ${f}`);
   }
   const alone = ".coveragerc.toml";
   for (const side of sides.slice(1)) {
