@@ -119,6 +119,17 @@ export function mergePackage(pkg: Package, fragment: Fragment): { nodeTest: bool
   };
 }
 
+// The base a job judges against. A run that is not a pull request names the default branch: naming its own branch
+// would compare a dispatched branch with itself, and pass whatever it changed.
+const BASE_LINES = `          # A pull request is judged against its base. Other runs name the default branch, so a run on any
+          # other branch is never compared with itself. A push to the default branch still compares it with itself.
+          base-ref: \${{ github.base_ref || github.event.repository.default_branch }}
+`;
+// What this script wrote before, so that running it again still knows its own job and brings it up to date.
+const EARLIER_BASE_LINES = `          # On a push there is no pull request to name the base, so the branch itself is compared.
+          base-ref: \${{ github.base_ref || github.ref_name }}
+`;
+
 const qualityJob = (ref: string) => `  # The organisation's shared check, run from a pinned commit so a pull request cannot edit the script
   # that judges it. Debt recorded in ${BASELINES.counts} and ${BASELINES.eslint} may only shrink.
   quality:
@@ -140,9 +151,7 @@ const qualityJob = (ref: string) => `  # The organisation's shared check, run fr
       - uses: TanksterAI/.github/.github/actions/quality@${ref}
         with:
           lane: enforce
-          # On a push there is no pull request to name the base, so the branch itself is compared.
-          base-ref: \${{ github.base_ref || github.ref_name }}
-
+${BASE_LINES}
 `;
 
 // The comments that introduce what comes next, at the end of a stretch of the workflow: from the first one
@@ -165,7 +174,8 @@ function jobSpan(yaml: string, name: string): { start: number; end: number; text
 }
 
 // What may differ between a job this script wrote earlier and the one it writes now.
-const shape = (job: string) => job.replace(/actions\/quality@\S+/, "actions/quality@REF").trimEnd();
+const shape = (job: string) =>
+  job.replace(/actions\/quality@\S+/, "actions/quality@REF").replace(EARLIER_BASE_LINES, BASE_LINES).trimEnd();
 
 const isFiller = (line: string) => !line.trim() || line.trim().startsWith("#");
 
