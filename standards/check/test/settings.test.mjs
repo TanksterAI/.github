@@ -1,9 +1,11 @@
 // What Ruff, mypy and coverage look at is held to the base: a change may tighten those settings, never loosen them.
 import assert from 'node:assert/strict';
-import { readFileSync, renameSync, rmSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { cpSync, readFileSync, renameSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { git, makeRepo, makeTools, run, write } from './helpers.mjs';
+import { fileURLToPath } from 'node:url';
+import { git, makeRepo, makeTools, run, tempDir, write } from './helpers.mjs';
 
 const PYTHON = new URL('../../python/', import.meta.url);
 const shipped = (name) => readFileSync(new URL(name, PYTHON), 'utf8');
@@ -108,14 +110,18 @@ test('mypy: `files` may not narrow, and nothing may be excluded', () => {
   // mypy.ini takes over from [tool.mypy], so it is held to it.
   const ini = changed('mypy.ini', '[mypy]\nfiles = src\n');
   refused(ini, /mypy files no longer covers "tests"/, /mypy enable_error_code lost "deprecated"/);
-  accepted(changed('pyproject.toml', swap('files = ["src", "tests"]', 'files = ["."]')));
+  refused(changed('pyproject.toml', swap('files = ["src", "tests"]', 'files = ["."]')), /mypy files no longer covers "src"/);
+  accepted(changed('pyproject.toml', swap('files = ["src", "tests"]', 'files = ["src", "tests", "scripts"]')));
 });
 
-test('coverage: nothing new may be omitted, and `source` may not narrow', () => {
+test('coverage: nothing new may be omitted, and `source` may not change', () => {
   const omitted = changed('pyproject.toml', swap('branch = true', 'branch = true\nomit = ["src/untested.py"]'));
   refused(omitted, /ratchet: coverage omit gained "src\/untested\.py"/);
   const narrowed = changed('pyproject.toml', swap('source = ["src"]\n', 'source = ["src/tested"]\n'));
-  refused(narrowed, /ratchet: coverage source no longer covers "src"/);
+  refused(narrowed, /ratchet: coverage run\.source changed/);
+  // A parent directory is no substitute, and another tree added dilutes the total.
+  for (const to of ['["."]', '["src", "tests"]'])
+    refused(changed('pyproject.toml', swap('source = ["src"]\n', `source = ${to}\n`)), /coverage run\.source changed/);
   const rc = changed('.coveragerc', '[run]\nsource = src\nomit =\n    src/untested.py\n');
   refused(rc, /ratchet: coverage omit gained "src\/untested\.py"/);
 });
@@ -176,7 +182,7 @@ test('mypy: `packages` or `modules` may not take the place of `files`', () => {
 test('coverage: a first `source`, where the settings had none, narrows', () => {
   const base = { ...BASE, 'pyproject.toml': swap(COVERED, '')(PYPROJECT) };
   const dir = changed('pyproject.toml', swap('branch = true', 'branch = true\nsource = ["tests"]'), base);
-  refused(dir, /ratchet: coverage source no longer covers "\."/);
+  refused(dir, /ratchet: coverage run\.source changed/);
 });
 
 test('max-positional-args left out is max-args', () => {
@@ -200,8 +206,9 @@ test('coverage: report.include, exclude_also, exclude_lines and fail_under are h
 
 test('Ruff: a key that no rule names has to match the base', () => {
   const top = (line) => changed('pyproject.toml', swap('line-length = 100', line));
-  refused(top('line-length = 300'), /ratchet: ruff line-length rose from 100 to 300/);
-  accepted(top('line-length = 90'));
+  refused(top('line-length = 300'), /ratchet: ruff line-length changed/);
+  // With E501 ignored, a short line also silences rules such as SIM108.
+  refused(top('line-length = 1'), /ratchet: ruff line-length changed/);
   refused(top('line-length = 100\nbuiltins = ["undefined_thing"]'), /ruff builtins changed/);
   const lint = (line) => changed('pyproject.toml', swap('preview = true\n', `preview = true\n${line}\n`));
   refused(lint('dummy-variable-rgx = ".*"'), /ruff dummy-variable-rgx changed/);
@@ -239,31 +246,24 @@ test('mypy settings in setup.cfg are held', () => {
 
 test('mypy: the same or more, spelled another way or made stricter, passes', () => {
   const files = (to) => changed('pyproject.toml', swap('files = ["src", "tests"]', `files = ${to}`));
-  accepted(files('["./"]'));
+  accepted(files('["./src", "tests/"]'));
   accepted(files('"src,tests"'));
   accepted(changed('pyproject.toml', swap('strict = true ', 'disallow_any_explicit = true\nstrict = true ')));
 });
 
-test('a path that is gone may leave the lists, unless its code moved out of them', () => {
-  const base = { ...BASE, 'src/b.py': 'y = 2\n', 'tests/t.py': 'z = 3\n' };
-  const listed = (t) => swap(COVERED, 'source = ["lib"]\n')(swap('files = ["src", "tests"]', 'files = ["lib", "tests"]')(t));
-  const move = (to, edit) =>
-    branch(base, (dir) => {
-      git(dir, 'mv', 'src', to);
-      write(dir, 'pyproject.toml', edit(PYPROJECT));
-    });
-  accepted(move('lib', listed));
-  refused(move('elsewhere', listed), /mypy files no longer covers "src"/, /coverage source no longer covers "src"/);
-});
-
-test('a renamed file keeps its per-file ignore', () => {
+test('a moved directory or a renamed file is not guessed at', () => {
   const header = '[tool.ruff.lint.per-file-ignores]\n';
   const entry = (name) => swap(header, `${header}"${name}" = ["C901"]\n`)(PYPROJECT);
-  const dir = branch({ ...BASE, 'pyproject.toml': entry('a.py') }, (d) => {
+  const renamed = branch({ ...BASE, 'pyproject.toml': entry('a.py') }, (d) => {
     renameSync(join(d, 'a.py'), join(d, 'b.py'));
     write(d, 'pyproject.toml', entry('b.py'));
   });
-  accepted(dir);
+  refused(renamed, /per-file-ignores gained C901 for "b\.py"/);
+  const moved = branch({ ...BASE, 'src/b.py': 'y = 2\n' }, (d) => {
+    git(d, 'mv', 'src', 'lib');
+    write(d, 'pyproject.toml', swap('files = ["src", "tests"]', 'files = ["lib", "tests"]')(PYPROJECT));
+  });
+  refused(moved, /mypy files no longer covers "src"/);
 });
 
 test('a wider include, and settings moved as they are into pyproject.toml, pass', () => {
@@ -281,4 +281,99 @@ test('a wider include, and settings moved as they are into pyproject.toml, pass'
 test('`nan` and `inf` in pyproject.toml do not stop the run', () => {
   const dir = changed('pyproject.toml', (t) => `${t}\n[tool.other]\na = nan\nb = -inf\n`);
   accepted(dir);
+});
+
+const py = (tables) => ({ ...BASE, 'ruff.toml': tables });
+const lint = (body) => `[lint]\npreview = true\n${body}\n`;
+
+test('selectors are compared as written, never by what covers what', () => {
+  const all = py(lint('select = ["ALL"]\nignore = ["D", "CPY"]\nextend-select = ["D103"]'));
+  refused(changed('ruff.toml', swap('extend-select = ["D103"]', ''), all), /no longer selects D103/);
+  refused(changed('ruff.toml', swap('"CPY"', '"CPY", "D103"'), all), /ruff now ignores D103/);
+  const families = py(lint('select = ["E", "ERA", "S", "SIM"]'));
+  refused(changed('ruff.toml', swap('"ERA", ', ''), families), /no longer selects ERA/);
+  refused(changed('ruff.toml', swap(', "SIM"', ''), families), /no longer selects SIM/);
+  const priority = py(lint('select = ["F401"]\nignore = ["F"]'));
+  refused(changed('ruff.toml', swap('ignore = ["F"]', 'ignore = ["F", "F401"]'), priority), /ruff now ignores F401/);
+  accepted(changed('ruff.toml', swap('"SIM"]', '"SIM", "B"]'), families));
+});
+
+test('a first `select`, or a removed `exclude`, replaces a default and is refused', () => {
+  refused(changed('ruff.toml', '[lint]\nselect = ["E4", "F"]\n', py('line-length = 100\n')), /ruff select added/);
+  const none = py('exclude = []\nline-length = 100\n');
+  refused(changed('ruff.toml', swap('exclude = []\n', ''), none), /ruff exclude removed/);
+  const both = py('[lint]\nexclude = ["a.py"]\n');
+  refused(changed('ruff.toml', 'exclude = ["a.py"]\n', both), /ruff exclude gained "a\.py"/);
+});
+
+test('in a file that extends another, no key may come or go', () => {
+  const parent = lint('select = ["F"]\nextend-select = ["T20"]\n[lint.per-file-ignores]\n"a.py" = ["T20"]');
+  const base = { ...BASE, 'shared.toml': parent, 'ruff.toml': 'extend = "shared.toml"\n[lint.per-file-ignores]\n"b.py" = ["F401"]\n' };
+  // Dropping the child's table brings the parent's back.
+  refused(changed('ruff.toml', 'extend = "shared.toml"\n', base), /per-file-ignores removed where the file extends/);
+  // A `select` of the child's own drops the parent's `extend-select`.
+  refused(changed('ruff.toml', (t) => `${t}[lint]\nselect = ["F"]\n`, base), /ruff select added/);
+});
+
+test('`extend` is found however it is written', () => {
+  const shared = { 'shared.toml': '[lint]\nselect = ["E", "F401"]\n', 'a.py': 'x = 1\n' };
+  for (const pyproject of ['[tool]\nruff.extend = "shared.toml"\n', '[tool.ruff]\n"extend" = "shared.toml"\n']) {
+    const dir = changed('shared.toml', swap(', "F401"', ''), { ...shared, 'pyproject.toml': pyproject });
+    refused(dir, /no longer selects F401/);
+  }
+});
+
+test('.coveragerc.toml may not be added or changed', () => {
+  refused(changed('.coveragerc.toml', '[run]\nomit = ["src/a.py"]\n'), /ratchet: \.coveragerc\.toml changed/);
+});
+
+test('an ignored notebook, and an exclusion committed at HEAD, are seen', () => {
+  const book = { ...BASE, 'n.ipynb': '{}\n' };
+  refused(changed('.gitignore', 'n.ipynb\n', book), /names a tracked file.*n\.ipynb/);
+  const dir = changed('.ignore', 'a.py\n');
+  rmSync(join(dir, '.ignore'));
+  refused(dir, /ratchet: \.ignore changed/);
+});
+
+// A standards update through the real sync: adopt with an older kit, then sync the current one on a branch. The check
+// that judges it is the one the sync put in the repository, so it has only what the manifest ships.
+const STANDARDS = fileURLToPath(new URL('../../', import.meta.url));
+const FRAGMENT = 'python/pyproject.fragment.toml';
+
+function synced(afterUpdate) {
+  const older = tempDir('check-older-kit-');
+  cpSync(STANDARDS, older, { recursive: true });
+  const edit = (file, change) => write(older, file, change(readFileSync(join(older, file), 'utf8')));
+  edit(FRAGMENT, swap('max-complexity = 10', 'max-complexity = 9'));
+  edit(FRAGMENT, swap('"T20", "T10", ', '"T20", "T10", "PERF", '));
+  edit('python/ruff-ratchet.pyproject.toml', swap('"PLR1702"]', '"PLR1702", "PLR0904"]'));
+  const dir = makeRepo({ 'pyproject.toml': '[project]\nname = "x"\n', 'a.py': 'x = 1\n' });
+  const sync = (kit) => {
+    const r = spawnSync(process.execPath, [join(STANDARDS, 'sync/sync.mjs'), '--standards', kit, '--target', dir, '--lang', 'python', '--write'], { encoding: 'utf8' });
+    assert.equal(r.status, 0, r.stdout + r.stderr);
+  };
+  sync(older);
+  commit(dir);
+  git(dir, 'checkout', '-q', '-b', 'standards/sync');
+  sync(STANDARDS);
+  afterUpdate?.(dir);
+  commit(dir);
+  const r = run(dir, ['--only', 'typecheck', '--base', 'main'], { bin: makeTools(['mypy', 'uv', 'python']).bin, script: join(dir, 'standards/check/check.mjs') });
+  return r;
+}
+
+test('a standards update that carries exactly what the kit ships passes', () => {
+  const r = synced();
+  assert.equal(r.code, 0, r.all);
+  assert.doesNotMatch(r.out, /ratchet:|NOT VERIFIED/, r.all);
+});
+
+test('a kit block edited by one character is held to the base', () => {
+  const r = synced((dir) => {
+    const text = readFileSync(join(dir, 'pyproject.toml'), 'utf8');
+    write(dir, 'pyproject.toml', swap('max-branches = 12', 'max-branches = 13')(text));
+  });
+  assert.equal(r.code, 1, r.all);
+  assert.match(r.out, /ruff max-complexity rose from 9 to 10/, r.all);
+  assert.match(r.out, /no longer selects PERF/, r.all);
 });

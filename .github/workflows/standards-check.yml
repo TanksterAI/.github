@@ -11,6 +11,9 @@ on:
       - "standards/lint/**"
       - "standards/pr-policy/**"
       - "standards/typescript/**"
+      # The settings tests compare against the shipped Python tables, synced by the real sync.
+      - "standards/python/**"
+      - "standards/sync/**"
       - "standards/*/commands.toml"
       - "standards/*/versions.toml"
       - "standards/template/common/quality.json"

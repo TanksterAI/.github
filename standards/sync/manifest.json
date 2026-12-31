@@ -56,6 +56,8 @@
     {"path": "scripts/mutmut-diff.py", "source": "python/mutmut-diff.py", "root": "standards", "mode": "managed", "languages": ["python"]},
     {"path": "standards/python/commands.toml", "source": "python/commands.toml", "root": "standards", "mode": "managed", "languages": ["python"]},
     {"path": "standards/python/versions.toml", "source": "python/versions.toml", "root": "standards", "mode": "managed", "languages": ["python"]},
+    {"path": "standards/python/pyproject.fragment.toml", "source": "python/pyproject.fragment.toml", "root": "standards", "mode": "managed", "languages": ["python"]},
+    {"path": "standards/python/ruff-ratchet.pyproject.toml", "source": "python/ruff-ratchet.pyproject.toml", "root": "standards", "mode": "managed", "languages": ["python"]},
     {"path": "ruff-ratchet.toml", "source": "python/ruff-ratchet.pyproject.toml", "root": "standards", "mode": "managed", "languages": ["python"]},
     {"path": "scripts/ratchet.py", "source": "lint/ratchet.py", "root": "standards", "mode": "managed", "languages": ["python", "rust"]},
     {"path": ".ast-grep/python/sgconfig.yml", "source": "lint/ast-grep/python/sgconfig.yml", "root": "standards", "mode": "managed", "languages": ["python"]},

@@ -2699,9 +2699,12 @@ const SETTINGS_FILES = [
   "mypy.ini",
   ".mypy.ini",
   ".coveragerc",
+  ".coveragerc.toml",
   "setup.cfg",
   "tox.ini",
 ];
+// What Ruff reads by default; a file of these that .gitignore names is skipped.
+const RUFF_FILES = ["*.py", "*.pyi", "*.pyw", "*.ipynb"];
 // Parsed by Python's own readers. -I and the filtered path keep any file of the repository from being imported.
 // TOML's `nan` and `inf` are passed on as strings, which JSON can carry.
 const PARSE_SETTINGS = `import sys
@@ -2737,15 +2740,14 @@ function parseSettings(docs) {
   return null;
 }
 
-// How a key may differ from the base and still be no looser. A key that no rule names has to match the base.
+// How a key may differ from the base and still be no looser. A key that no rule names has to match the base. Keys and
+// entries are compared as they are written: no rule works out what one selector, path or table makes of another.
 const MAY = {
-  // May gain entries, not lose them.
-  more: /^(select|extend-include|enable_error_code)$/,
+  // May gain entries, not lose them. Only an `extend-` key or an error code list may be new: the others replace a default.
+  more: /^((extend-)?(select|include)|enable_error_code|files)$/,
   // May lose entries, not gain them.
-  less: /^(ignore|exclude|per-file-ignores|disable_error_code|(run|report)\.omit|report\.exclude_(also|lines))$/,
-  // Paths that have to stay covered.
-  covers: /^(files|run\.source)$/,
-  lower: /^(line-length|mccabe\.max-complexity|pylint\.max-[a-z-]+)$/,
+  less: /^((extend-)?(ignore|exclude|per-file-ignores)|disable_error_code|(run|report)\.omit|report\.exclude_(also|lines))$/,
+  lower: /^(mccabe\.max-complexity|pylint\.max-[a-z-]+)$/,
   higher: /^report\.fail_under$/,
   // May be turned on.
   on: /^(strict|check_untyped_defs|(warn|disallow)_\w+|run\.branch)$/,
@@ -2754,7 +2756,6 @@ const MAY = {
 };
 // What a tool uses where a number is left out. Ruff's positional limit then follows its argument limit.
 const DEFAULTS = {
-  "line-length": 88,
   "mccabe.max-complexity": 10,
   "pylint.max-args": 5,
   "pylint.max-bool-expr": 5,
@@ -2766,7 +2767,6 @@ const DEFAULTS = {
   "pylint.max-statements": 50,
   "report.fail_under": 0,
 };
-const RUFF_DEFAULT_SELECT = ["E4", "E7", "E9", "F"];
 const isTable = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
 const asList = (v) => (Array.isArray(v) ? v : v === undefined ? [] : [v]);
 const splitAt = (v, at) =>
@@ -2777,22 +2777,18 @@ const splitAt = (v, at) =>
         .filter(Boolean)
     : asList(v);
 const tidyPath = (p) => p.replace(/^(\.\/)+/, "").replace(/\/+$/, "") || ".";
-const under = (path, dirs) => dirs.some((d) => d === "." || path === d || path.startsWith(`${d}/`));
 
-/** One Ruff table as flat keys, `lint.` and `extend-` spellings folded into the plain ones. */
+/** One Ruff table as flat keys. `lint.x` and `x`, and `extend-x` and `x`, stay apart. */
 function ruffFlat(table) {
   const out = {};
   const walk = (t, at) => {
     for (const [name, v] of Object.entries(t)) {
-      const key = `${at}${name}`
-        .replace(/^lint\./, "")
-        .replace(/^extend-(ignore|exclude|per-file-ignores)$/, "$1");
-      const value =
-        key === "per-file-ignores"
-          ? Object.entries(v).flatMap(([pattern, codes]) => asList(codes).map((c) => [pattern, c]))
-          : v;
+      const key = `${at}${name}`;
+      const value = /^(lint\.)?(extend-)?per-file-ignores$/.test(key)
+        ? Object.entries(v).flatMap(([pattern, codes]) => asList(codes).map((c) => [pattern, c]))
+        : v;
       if (isTable(value)) walk(value, `${key}.`);
-      else out[key] = Array.isArray(out[key]) ? [...out[key], ...asList(value)] : value;
+      else out[key] = value;
     }
   };
   const { lint = {}, ...top } = table;
@@ -2801,22 +2797,17 @@ function ruffFlat(table) {
   return out;
 }
 
-/** The settings of a Ruff table on top of those it extends. `extend` stays only where it cannot be followed. */
-function ruffResolved(read, table, dir = ".", seen = new Set()) {
+/** A Ruff table, then each one it extends. `extend` stays as a key only where it cannot be followed. */
+function ruffChain(read, table, dir = ".", seen = new Set()) {
   const { extend, ...own } = table;
   const flat = ruffFlat(own);
-  if (extend === undefined) return flat;
+  if (extend === undefined) return [flat];
   const at = posix.normalize(posix.join(dir, String(extend)));
   const outside = isAbsolute(String(extend)) || at.startsWith("..") || seen.has(at);
   const doc = outside ? undefined : read(at);
   const below = doc && (posix.basename(at) === "pyproject.toml" ? doc.tool?.ruff : doc);
-  if (!below) return { ...flat, extend };
-  const out = ruffResolved(read, below, posix.dirname(at), seen.add(at));
-  for (const [k, v] of Object.entries(flat))
-    out[k] = /^(ignore|exclude|per-file-ignores|extend-select|extend-include)$/.test(k)
-      ? [...asList(out[k]), ...asList(v)]
-      : v;
-  return out;
+  if (!below) return [{ ...flat, extend }];
+  return [flat, ...ruffChain(read, below, posix.dirname(at), seen.add(at))];
 }
 
 /** mypy's or coverage's settings with their lists as lists. */
@@ -2869,109 +2860,120 @@ function toolSettings(read) {
       coverageIni(shared[1]) ??
       (own.coverage && coverageFlat(own.coverage)));
   return {
-    ruff: main ? ruffResolved(read, main) : null,
-    ratchet: ratchetFile ? ruffResolved(read, ratchetFile) : null,
+    ruff: main ? ruffChain(read, main) : null,
+    ratchet: ratchetFile ? ruffChain(read, ratchetFile) : null,
     mypy: mypy ? settingLists({ ...mypy }) : null,
     coverage: coverage ? settingLists({ ...coverage }) : null,
   };
 }
 
-/** How one tool looks at less than it did. `tree` answers what only the files themselves can: moves and deletions. */
-function loosenedTool(tool, config, was, now, tree) {
+/**
+ * How one table looks at less than it did. With `inherits` the table extends another, so a key that comes or goes
+ * changes what is taken from there, and is refused whatever it holds.
+ */
+function loosenedTable(tool, config, was, now, inherits) {
   const found = [];
-  const ruff = tool === "ruff";
-  if (ruff)
-    for (const t of [was, now]) {
-      t.select = [...asList(t.select ?? RUFF_DEFAULT_SELECT), ...asList(t["extend-select"])];
-      delete t["extend-select"];
-    }
-  // A shorter code holds the longer one, except that a preview rule runs only when it is named.
-  const holds = (codes, code, exact) =>
-    codes.some((c) => c === "ALL" || c === code || (!exact && code.startsWith(c)));
+  const say = (text) => found.push(`${tool} ${text}`);
+  const plain = (key) => (tool === "ruff" ? key.replace(/^lint\./, "") : key);
+  // The number a tool would use: Ruff's `lint.` spelling wins over the old top-level one.
   const number = (t, k) =>
-    t[k] ?? (k === "pylint.max-positional-args" ? number(t, "pylint.max-args") : DEFAULTS[k]);
+    t[`lint.${k}`] ??
+    t[k] ??
+    (k === "pylint.max-positional-args" ? number(t, "pylint.max-args") : DEFAULTS[k]);
   for (const key of new Set([...Object.keys(was), ...Object.keys(now)])) {
     const [a, b] = [was[key], now[key]];
-    if (JSON.stringify(a) === JSON.stringify(b) || MAY.free.test(key)) continue;
-    const name = key.replace(/^(mccabe|pylint|run|report)\./, "");
-    const say = (text) => found.push(`${tool} ${text}`);
-    const gained = () => {
-      const before = new Set(asList(a).map((x) => JSON.stringify(x)));
-      return asList(b).filter((x) => !before.has(JSON.stringify(x)));
+    const rule = plain(key);
+    if (JSON.stringify(a) === JSON.stringify(b) || MAY.free.test(rule)) continue;
+    const name = rule.replace(/^(mccabe|pylint|run|report)\./, "");
+    const before = found.length;
+    const missing = (from, to) => {
+      const tidy = rule === "files" ? (x) => tidyPath(x) : (x) => JSON.stringify(x);
+      const there = new Set(asList(to).map(tidy));
+      return asList(from).filter((x) => !there.has(tidy(x)));
     };
-    if (ruff && key === "select") {
-      for (const code of a)
-        if (!holds(b, code, now["explicit-preview-rules"] === true))
-          found.push(`${config} no longer selects ${code}`);
-    } else if (ruff && key === "ignore") {
-      for (const code of gained()) if (!holds(asList(a), code)) say(`now ignores ${code}`);
-    } else if (ruff && key === "per-file-ignores") {
-      for (const [pattern, code] of gained()) {
-        // A file renamed with nothing changed in it keeps its entries.
-        const names = [pattern, tree.renamedFrom(pattern)];
-        const before = asList(a)
-          .filter(([p]) => names.includes(p))
-          .map(([, c]) => c);
-        if (!holds([...before, ...asList(was.ignore)], code))
-          say(`per-file-ignores gained ${code} for "${pattern}"`);
-      }
-    } else if (ruff && key === "include" && a && b) {
-      for (const x of a) if (!b.includes(x)) say(`include no longer has "${x}"`);
-    } else if (MAY.more.test(key)) {
-      for (const x of asList(a)) if (!asList(b).includes(x)) say(`${name} lost "${x}"`);
-    } else if (MAY.less.test(key)) {
-      for (const x of gained()) say(`${name} gained "${x}"`);
-    } else if (MAY.covers.test(key)) {
-      const to = asList(b).map(tidyPath);
-      // With nothing listed mypy is run on everything; coverage then measures only what a test imports.
-      if (!to.length && tool === "mypy") continue;
-      const from = asList(a).length ? asList(a).map(tidyPath) : ["."];
-      for (const p of from)
-        if (!under(p, to) && !(to.length && tree.gone(p, to)))
-          say(`${name} no longer covers "${p}"`);
-    } else if (MAY.lower.test(key)) {
-      const [x, y] = [number(was, key), number(now, key)];
+    if (MAY.more.test(rule)) {
+      if (a === undefined && !/^(extend-|enable_)/.test(rule)) say(`${name} added`);
+      for (const x of missing(a, b))
+        if (rule.endsWith("select")) found.push(`${config} no longer selects ${x}`);
+        else if (rule === "files") say(`files no longer covers "${x}"`);
+        else say(`${name} lost "${x}"`);
+    } else if (MAY.less.test(rule)) {
+      const leaf = name.replace(/^extend-/, "");
+      // Ruff's `exclude` and coverage's `exclude_lines` replace a default, which comes back when they go.
+      if (
+        b === undefined &&
+        (rule === "report.exclude_lines" || (tool === "ruff" && rule === "exclude"))
+      )
+        say(`${leaf} removed, which brings back the default`);
+      for (const x of missing(b, a))
+        if (leaf === "ignore") say(`now ignores ${x}`);
+        else if (leaf === "per-file-ignores") say(`${leaf} gained ${x[1]} for "${x[0]}"`);
+        else say(`${leaf} gained "${x}"`);
+    } else if (MAY.lower.test(rule)) {
+      const [x, y] = [number(was, rule), number(now, rule)];
       if (!(Number(y) <= Number(x))) say(`${name} rose from ${x} to ${y}`);
-    } else if (MAY.higher.test(key)) {
-      const [x, y] = [number(was, key), number(now, key)];
+    } else if (MAY.higher.test(rule)) {
+      const [x, y] = [number(was, rule), number(now, rule)];
       if (!(Number(y) >= Number(x))) say(`${name} fell from ${x} to ${y}`);
-    } else if (!(MAY.on.test(key) && String(b).toLowerCase() === "true")) say(`${key} changed`);
+    } else if (!(MAY.on.test(rule) && String(b).toLowerCase() === "true")) say(`${rule} changed`);
+    if (inherits && found.length === before && (a === undefined || b === undefined))
+      say(`${rule} ${a === undefined ? "added" : "removed"} where the file extends another`);
   }
   return found;
 }
 
 /** How `now` looks at less than `was` did. A tool with no settings before has nothing to loosen. */
-function loosened(was, now, tree) {
+function loosened(was, now) {
   const found = [];
-  for (const [k, tool, config] of [
-    ["ruff", "ruff", "ruff"],
-    ["ratchet", "ruff", "ruff-ratchet.toml"],
-    ["mypy", "mypy", "mypy"],
-    ["coverage", "coverage", "coverage"],
-  ])
-    if (was[k]) found.push(...loosenedTool(tool, config, { ...was[k] }, { ...now[k] }, tree));
+  for (const [k, config] of [
+    ["ruff", "ruff"],
+    ["ratchet", "ruff-ratchet.toml"],
+  ]) {
+    if (!was[k]) continue;
+    const to = now[k] ?? [];
+    if (to.length && to.length !== was[k].length) found.push("ruff extend changed");
+    was[k].forEach((level, i) => {
+      const inherits = to.length > 0 && i < was[k].length - 1;
+      found.push(...loosenedTable("ruff", config, level, to[i] ?? {}, inherits));
+    });
+  }
+  for (const tool of ["mypy", "coverage"])
+    if (was[tool]) found.push(...loosenedTable(tool, tool, was[tool], now[tool] ?? {}, false));
   return found;
 }
 
-/** What moved or went since `ref`, for the two loosenings that only look like one. Anything git cannot say is "no". */
-function sinceBase(cwd, ref) {
-  const diff = (...how) => names(git(cwd, "diff", "--relative", "-z", ...how, ref, "--"));
-  return {
-    renamedFrom(path) {
-      const moved = diff("-M100%", "--diff-filter=R", "--name-status") ?? [];
-      const i = moved.indexOf(path);
-      return i >= 2 && moved[i - 2] === "R100" ? moved[i - 1] : path;
-    },
-    // A path that was there and is not now, with every Python file added since inside what is still listed.
-    gone(path, still) {
-      if (path === "." || /[*?[]/.test(path) || existsSync(join(cwd, path))) return false;
-      if (git(cwd, "cat-file", "-e", `${ref}:./${path}`).status !== 0) return false;
-      const added = diff("--no-renames", "--diff-filter=A", "--name-only");
-      const loose = names(git(cwd, "ls-files", "--others", "--exclude-standard", "-z", "--"));
-      if (!added || !loose) return false;
-      return [...added, ...loose].filter((f) => /\.pyi?$/.test(f)).every((f) => under(f, still));
-    },
-  };
+// The kit's own Ruff settings, read from next to this script and never from the repository being checked.
+const KIT_BLOCK =
+  /^# tankster-standards: python tools(?: v[0-9a-f]{12})?[ \t]*\n([\s\S]*?)^# end tankster-standards: python tools[ \t]*$/gm;
+const lf = (text) => text.replaceAll("\r\n", "\n");
+function kitFile(name) {
+  try {
+    return lf(
+      readFileSync(join(dirname(fileURLToPath(import.meta.url)), "..", "python", name), "utf8"),
+    );
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * The base's files with what the kit ships put in where the branch carries exactly that: the marked block of
+ * pyproject.toml, and ruff-ratchet.toml as a whole. A standards update is then no change of the repository's own.
+ */
+function withKit(base, side) {
+  const out = { ...base };
+  const block = kitFile("pyproject.fragment.toml");
+  const file = "pyproject.toml";
+  if (block && base[file] !== undefined && side[file] !== undefined) {
+    const [was, now] = [base[file], side[file]].map((t) => [...lf(t).matchAll(KIT_BLOCK)]);
+    if (was.length === 1 && now.length === 1 && now[0][1].trimEnd() === block.trimEnd())
+      out[file] = lf(base[file]).replace(KIT_BLOCK, () => now[0][0]);
+  }
+  const ratchet = kitFile("ruff-ratchet.pyproject.toml");
+  const own = "ruff-ratchet.toml";
+  if (ratchet && base[own] !== undefined && side[own] !== undefined && lf(side[own]) === ratchet)
+    out[own] = side[own];
+  return out;
 }
 
 /**
@@ -3006,39 +3008,52 @@ function judgeSettings(cwd, ref, moved, committed) {
       if (got.text !== undefined) texts[side][file] = got.text;
     }
   if (!Object.keys(texts.base).length) return { violations };
-  const touched = withUntracked(cwd, ref);
-  if (!touched) return { violations, unverified: "git could not say which files changed" };
+  const changed = withUntracked(cwd, ref);
+  // What HEAD changed counts although the working tree has put it back.
+  const atHead = committed
+    ? names(git(cwd, "diff", "--relative", "--no-renames", "--name-only", "-z", ref, "HEAD", "--"))
+    : [];
+  if (!changed || !atHead)
+    return { violations, unverified: "git could not say which files changed" };
+  const touched = [...new Set([...changed, ...atHead])];
   // Ruff leaves out what .gitignore and .ignore name, a tracked file included.
   const ignores = touched.filter((f) => posix.basename(f) === ".ignore");
   let hidden = [];
   if (touched.some((f) => posix.basename(f) === ".gitignore")) {
     const listedNow = names(
-      git(cwd, "ls-files", "-c", "-i", "--exclude-standard", "-z", "--", "*.py", "*.pyi"),
+      git(cwd, "ls-files", "-c", "-i", "--exclude-standard", "-z", "--", ...RUFF_FILES),
     );
     if (!listedNow) return { violations, unverified: "git could not say which files are ignored" };
     hidden = listedNow;
+    // git reads the working tree's .gitignore, so HEAD's can be judged only when the two are the same.
+    for (const f of atHead.filter((n) => posix.basename(n) === ".gitignore"))
+      if (git(cwd, "diff", "--quiet", "HEAD", "--", f).status !== 0)
+        violations.push(
+          `ratchet: ${f} differs from HEAD, so what HEAD leaves out cannot be judged`,
+        );
   }
-  // A file that `extend` names can have any name; only TOML ones are looked for.
-  const extended =
-    Object.values(texts.base).some((t) => /^\s*extend\s*=/m.test(t)) &&
-    touched.some((f) => f.endsWith(".toml"));
+  // A file that `extend` names can have any name, so any TOML file that changed may be one.
   const differs = sides.some((s) => SETTINGS_FILES.some((f) => texts[s][f] !== texts.base[f]));
-  if (!differs && !extended && !ignores.length && !hidden.length) return { violations };
+  const toml = touched.some((f) => f.endsWith(".toml"));
+  if (!differs && !toml && !ignores.length && !hidden.length && !violations.length)
+    return { violations };
   const noPython = "the Python tool settings changed and no Python 3.11+ answered to compare them";
   const docs = {};
-  for (const side of sides)
-    for (const [file, text] of Object.entries(texts[side])) docs[`${side}/${file}`] = [file, text];
+  // The base as each other side is judged against it: with the kit's settings where that side carries them.
+  for (const side of sides.slice(1)) texts[`base+${side}`] = withKit(texts.base, texts[side]);
+  for (const [side, files] of Object.entries(texts))
+    for (const [file, text] of Object.entries(files)) docs[`${side}/${file}`] = [file, text];
   const parsed = parseSettings(docs);
   if (!parsed) return { violations, unverified: noPython };
   let unverified = null;
   const broken = (side, file) => {
-    if (side === "base") unverified ??= `${file} at the base commit cannot be parsed`;
+    if (side.startsWith("base")) unverified ??= `${file} at the base commit cannot be parsed`;
     else violations.push(`ratchet: ${file} cannot be parsed`);
   };
   const reader = (side) => (file) => {
     const key = `${side}/${file}`;
     if (!(key in parsed)) {
-      const got = load(side, file);
+      const got = load(side.split("+")[0], file);
       if (got.error) unverified ??= `${file} could not be read ${got.error}`;
       if (got.text === undefined) return undefined;
       const one = parseSettings({ [key]: [file, got.text] });
@@ -3048,12 +3063,11 @@ function judgeSettings(cwd, ref, moved, committed) {
     if (parsed[key] === null) broken(side, file);
     return parsed[key] ?? undefined;
   };
-  for (const side of sides)
+  for (const side of Object.keys(texts))
     for (const file of Object.keys(texts[side]))
       if (parsed[`${side}/${file}`] === null) broken(side, file);
   if (unverified) return { violations: [...new Set(violations)], unverified };
   const was = toolSettings(reader("base"));
-  const tree = sinceBase(cwd, ref);
   if (was.ruff || was.ratchet) {
     for (const f of ignores)
       violations.push(`ratchet: ${f} changed, and Ruff leaves out what it names`);
@@ -3062,12 +3076,18 @@ function judgeSettings(cwd, ref, moved, committed) {
         `ratchet: .gitignore changed and names a tracked file, which Ruff then skips: ${f}`,
       );
   }
-  for (const side of sides.slice(1))
-    for (const v of loosened(was, toolSettings(reader(side)), tree)) {
+  const alone = ".coveragerc.toml";
+  for (const side of sides.slice(1)) {
+    // coverage reads it ahead of setup.cfg, tox.ini and pyproject.toml, so any change to it is refused.
+    const held = was.coverage || texts.base[alone] !== undefined;
+    const found = held && texts[side][alone] !== texts.base[alone] ? [`${alone} changed`] : [];
+    found.push(...loosened(toolSettings(reader(`base+${side}`)), toolSettings(reader(side))));
+    for (const v of found) {
       const said = `ratchet: ${v}`;
       if (side === "head" && violations.includes(said)) continue;
       violations.push(side === "head" ? `${said} (as committed at HEAD)` : said);
     }
+  }
   return { violations: [...new Set(violations)], unverified };
 }
 
