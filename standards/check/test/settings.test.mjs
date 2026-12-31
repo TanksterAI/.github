@@ -335,6 +335,22 @@ test('an ignored notebook, and an exclusion committed at HEAD, are seen', () => 
   refused(dir, /ratchet: \.ignore changed/);
 });
 
+test('a `.gitignore` may not hide pyproject.toml, or a file a configured pattern brings in', () => {
+  refused(changed('.gitignore', 'pyproject.toml\n'), /names a tracked file.*pyproject\.toml/);
+  const base = { ...BASE, 'ruff.toml': 'extend-include = ["*.py3"]\n', 'b.py3': 'x = 1\n' };
+  refused(changed('.gitignore', 'b.py3\n', base), /names a tracked file.*b\.py3/);
+});
+
+test('removing a `lint` override may not bring back the top-level spelling', () => {
+  const base = { ...BASE, 'ruff.toml': 'select = ["F"]\nignore = ["F401"]\n[lint]\nignore = []\n' };
+  refused(changed('ruff.toml', swap('[lint]\nignore = []\n', ''), base), /ruff ignore override removed/);
+});
+
+test('a file whose `extend` cannot be followed still counts as extending another', () => {
+  const base = { ...BASE, 'ruff.toml': 'extend = "../shared.toml"\n[lint.mccabe]\nmax-complexity = 10\n' };
+  refused(changed('ruff.toml', 'extend = "../shared.toml"\n', base), /max-complexity removed where the file extends/);
+});
+
 // Only a check that sits next to the kit substitutes its files, so these run the real check.mjs, not the bare copy.
 const withKitBeside = (dir) =>
   run(dir, ['--only', 'typecheck', '--base', 'main', '--enforce'], { bin: makeTools(['mypy', 'uv', 'python']).bin, script: CHECK });

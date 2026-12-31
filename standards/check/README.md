@@ -89,8 +89,10 @@ these:**
   turned on;
 - settings that only shape the output (`[format]`, Ruff `src` and `isort.known-first-party`, report display).
 
-In a file that `extend`s another, no key may come or go. Any change to `.coveragerc.toml`, a new or changed `.ignore`,
-or a changed `.gitignore` that names a tracked Ruff file fails too. A tool's first settings pass.
+In a file that `extend`s another, followed or not, no key may come or go. Removing a `[lint]` key fails where a top-level
+spelling of it would take over. Any change to `.coveragerc.toml`, a new or changed `.ignore`, or a changed `.gitignore`
+that names a tracked Python file, notebook or `pyproject.toml` fails too (any tracked file at all where Ruff has
+`include`, `extend-include` or `extension` set). A tool's first settings pass.
 
 A standards update is not the repository's own change: where the marked block in `pyproject.toml`, or the whole of
 `ruff-ratchet.toml`, is exactly what the kit next to `check.mjs` ships, it replaces the base's before comparing (the

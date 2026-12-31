@@ -2704,7 +2704,7 @@ const SETTINGS_FILES = [
   "tox.ini",
 ];
 // What Ruff reads by default; a file of these that .gitignore names is skipped.
-const RUFF_FILES = ["*.py", "*.pyi", "*.pyw", "*.ipynb"];
+const RUFF_FILES = ["*.py", "*.pyi", "*.pyw", "*.ipynb", "*pyproject.toml"];
 // Parsed by Python's own readers. -I and the filtered path keep any file of the repository from being imported.
 // TOML's `nan` and `inf` are passed on as strings, which JSON can carry.
 const PARSE_SETTINGS = `import sys
@@ -2909,6 +2909,10 @@ function loosenedTable(tool, config, was, now, inherits) {
         if (leaf === "ignore") say(`now ignores ${x}`);
         else if (leaf === "per-file-ignores") say(`${leaf} gained ${x[1]} for "${x[0]}"`);
         else say(`${leaf} gained "${x}"`);
+      // With the `lint.` spelling gone, Ruff reads the old top-level one again.
+      const revealed = key.startsWith("lint.") && b === undefined ? now[rule] : undefined;
+      if (revealed !== undefined && JSON.stringify(revealed) !== JSON.stringify(a))
+        say(`${leaf} override removed, which brings back the top-level one`);
     } else if (MAY.lower.test(rule)) {
       const [x, y] = [number(was, rule), number(now, rule)];
       if (!(Number(y) <= Number(x))) say(`${name} rose from ${x} to ${y}`);
@@ -2933,7 +2937,9 @@ function loosened(was, now) {
     const to = now[k] ?? [];
     if (to.length && to.length !== was[k].length) found.push("ruff extend changed");
     was[k].forEach((level, i) => {
-      const inherits = to.length > 0 && i < was[k].length - 1;
+      // `extend` is still a key where it could not be followed, so there is a parent that nobody read.
+      const unread = level.extend !== undefined || to[i]?.extend !== undefined;
+      const inherits = to.length > 0 && (i < was[k].length - 1 || unread);
       found.push(...loosenedTable("ruff", config, level, to[i] ?? {}, inherits));
     });
   }
@@ -3025,13 +3031,8 @@ function judgeSettings(cwd, ref, moved, committed) {
   const touched = [...new Set([...changed, ...atHead])];
   // Ruff leaves out what .gitignore and .ignore name, a tracked file included.
   const ignores = touched.filter((f) => posix.basename(f) === ".ignore");
-  let hidden = [];
-  if (touched.some((f) => posix.basename(f) === ".gitignore")) {
-    const listedNow = names(
-      git(cwd, "ls-files", "-c", "-i", "--exclude-standard", "-z", "--", ...RUFF_FILES),
-    );
-    if (!listedNow) return { violations, unverified: "git could not say which files are ignored" };
-    hidden = listedNow;
+  const gitignored = touched.some((f) => posix.basename(f) === ".gitignore");
+  if (gitignored) {
     // git reads the working tree's .gitignore, so HEAD's can be judged only when the two are the same.
     for (const f of atHead.filter((n) => posix.basename(n) === ".gitignore"))
       if (git(cwd, "diff", "--quiet", "HEAD", "--", f).status !== 0)
@@ -3042,7 +3043,7 @@ function judgeSettings(cwd, ref, moved, committed) {
   // A file that `extend` names can have any name, so any TOML file that changed may be one.
   const differs = sides.some((s) => SETTINGS_FILES.some((f) => texts[s][f] !== texts.base[f]));
   const toml = touched.some((f) => f.endsWith(".toml"));
-  if (!differs && !toml && !ignores.length && !hidden.length && !violations.length)
+  if (!differs && !toml && !ignores.length && !gitignored && !violations.length)
     return { violations };
   const noPython = "the Python tool settings changed and no Python 3.11+ answered to compare them";
   const docs = {};
@@ -3078,6 +3079,28 @@ function judgeSettings(cwd, ref, moved, committed) {
   if (was.ruff || was.ratchet) {
     for (const f of ignores)
       violations.push(`ratchet: ${f} changed, and Ruff leaves out what it names`);
+    // A configured pattern can bring in a file of any name, so with one, every ignored tracked file counts.
+    const configured = Object.keys(texts).some((side) => {
+      const t = toolSettings(reader(side));
+      return [...(t.ruff ?? []), ...(t.ratchet ?? [])].some((level) =>
+        Object.keys(level).some((k) => /^(lint\.)?((extend-)?include|extension)(\.|$)/.test(k)),
+      );
+    });
+    const hidden = gitignored
+      ? names(
+          git(
+            cwd,
+            "ls-files",
+            "-c",
+            "-i",
+            "--exclude-standard",
+            "-z",
+            "--",
+            ...(configured ? ["."] : RUFF_FILES),
+          ),
+        )
+      : [];
+    if (!hidden) return { violations, unverified: "git could not say which files are ignored" };
     for (const f of hidden)
       violations.push(
         `ratchet: .gitignore changed and names a tracked file, which Ruff then skips: ${f}`,
