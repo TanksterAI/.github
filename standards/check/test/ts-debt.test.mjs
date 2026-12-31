@@ -2,7 +2,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { rmSync, symlinkSync } from 'node:fs';
+import { rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { makeRepo, makeTools, run, git, write, TS_FULL } from './helpers.mjs';
 
@@ -307,4 +307,112 @@ test('files that cannot be listed do not hide a deleted baseline, or invent a ro
   write(none, '.git/index', 'broken');
   const bare = run(none, ['--base', 'main', '--only', 'ratchet', '--enforce'], { bin: makeTools(ALL).bin });
   assert.doesNotMatch(bare.all, /could not be listed/);
+});
+
+// The repository's own commands run before the ratchet step, and in CI its install scripts run before the check.
+
+/** Tools whose `npm run lint` also runs `script`, as a pull request's own lint script could. */
+function rewritingTools(script) {
+  const { bin } = makeTools(ALL);
+  writeFileSync(join(bin, 'npm'), `#!/bin/sh\ncase "$*" in *run*lint*) ${script} ;; esac\nexit 0\n`);
+  return bin;
+}
+
+/** A branch that commits `change` on a base recording `files`, checked with its lint step ahead of the ratchet. */
+function hidden(change, script, files = { 'lint-ratchet.json': counts, 'eslint-suppressions.json': suppressions }) {
+  const dir = makeRepo({ 'package.json': TS_FULL, ...SOURCES, ...files });
+  git(dir, 'checkout', '-q', '-b', 'topic');
+  change(dir);
+  git(dir, 'add', '-A');
+  git(dir, 'commit', '-qm', 'raise');
+  const r = run(dir, ['--base', 'main', '--only', 'lint,ratchet', '--json', '--enforce'], { bin: rewritingTools(script) });
+  return { code: r.code, row: JSON.parse(r.out).steps.find((x) => x.step === 'ratchet'), all: r.all };
+}
+
+const raisedCounts = (dir) => write(dir, 'lint-ratchet.json', { 'ast-grep/comment-banner': 50 });
+const raisedSuppression = (dir) => write(dir, 'eslint-suppressions.json', { 'src/b.ts': { 'no-let': { count: 50 } } });
+
+for (const [name, change, script, said] of [
+  ['a command restores the counts', raisedCounts, 'git show main:lint-ratchet.json > lint-ratchet.json', /ast-grep\/comment-banner 2 -> 50/],
+  ['a command restores the suppressions', raisedSuppression, 'git show main:eslint-suppressions.json > eslint-suppressions.json', /no-let 2 -> 50/],
+  ['a command removes the suppressed file', raisedSuppression, 'rm src/b.ts', /no-let 2 -> 50/],
+  ['a command moves the base branch', raisedCounts, 'git branch -f main HEAD', /ast-grep\/comment-banner 2 -> 50/],
+]) {
+  test(`a raised baseline stays raised when ${name}`, () => {
+    const r = hidden(change, script);
+    assert.equal(r.code, 1, r.all);
+    assert.equal(r.row.status, 'fail', r.all);
+    assert.match(r.row.detail, said);
+  });
+}
+
+test("one language's command cannot rewrite another's baseline before it is judged", () => {
+  const r = hidden(
+    (dir) => write(dir, 'ratchet-baseline.json', { E501: 50 }),
+    'git show main:ratchet-baseline.json > ratchet-baseline.json',
+    { 'pyproject.toml': '', 'ratchet-baseline.json': { E501: 2 } },
+  );
+  assert.equal(r.code, 1, r.all);
+  assert.match(r.all, /ratchet-baseline\.json was raised: E501 2 -> 50/);
+});
+
+/** A branch that commits `change`; `before` then alters the working tree, as an install script would, and the check runs. */
+function rewritten(change, before, files = { 'lint-ratchet.json': counts, 'eslint-suppressions.json': suppressions }) {
+  const dir = makeRepo({ 'package.json': TS_FULL, ...SOURCES, ...files });
+  git(dir, 'checkout', '-q', '-b', 'topic');
+  change(dir);
+  git(dir, 'add', '-A');
+  git(dir, 'commit', '-qm', 'raise');
+  before(dir);
+  const r = run(dir, ['--base', 'main', '--only', 'ratchet', '--enforce'], { bin: makeTools(ALL).bin });
+  return { code: r.code, all: r.all };
+}
+
+const restore = (file) => (dir) => git(dir, 'checkout', '-q', 'main', '--', file);
+
+test('the copy committed at HEAD is judged, whatever the working tree says by then', () => {
+  for (const [change, before, said] of [
+    [raisedCounts, restore('lint-ratchet.json'), /2 -> 50 \(as committed at HEAD\)/],
+    [raisedSuppression, restore('eslint-suppressions.json'), /no-let 2 -> 50 \(as committed at HEAD\)/],
+    [raisedSuppression, (dir) => rmSync(join(dir, 'src/b.ts')), /no-let 2 -> 50/],
+    [(dir) => rmSync(join(dir, 'lint-ratchet.json')), restore('lint-ratchet.json'), /lint-ratchet\.json was deleted.*at HEAD/],
+    [(dir) => write(dir, 'lint-ratchet.json', '{'), restore('lint-ratchet.json'), /is not an object.*at HEAD/],
+  ]) {
+    const r = rewritten(change, before);
+    assert.equal(r.code, 1, r.all);
+    assert.match(r.all, said);
+  }
+});
+
+test('a baseline committed as a link is refused, even when a regular file has replaced it since', () => {
+  for (const [file, extra] of [['lint-ratchet.json', {}], ['ratchet-baseline.json', { 'pyproject.toml': '' }]]) {
+    const r = rewritten(
+      (dir) => {
+        rmSync(join(dir, file));
+        // A target that reads as an empty baseline, were the link's own text taken for the contents.
+        symlinkSync('{}', join(dir, file));
+      },
+      (dir) => {
+        rmSync(join(dir, file));
+        write(dir, file, { a: 1 });
+      },
+      { ...extra, [file]: { a: 1 } },
+    );
+    assert.equal(r.code, 1, r.all);
+    assert.match(r.all, /must be a regular file, not a link \(as committed at HEAD\)/);
+  }
+});
+
+test('an uncommitted raise still fails, and a committed one until its fix is committed', () => {
+  const dir = makeRepo({ 'package.json': TS_FULL, 'lint-ratchet.json': counts });
+  git(dir, 'checkout', '-q', '-b', 'topic');
+  const check = () => run(dir, ['--base', 'main', '--only', 'ratchet', '--enforce'], { bin: makeTools(ALL).bin });
+  write(dir, 'lint-ratchet.json', { 'ast-grep/comment-banner': 3 });
+  assert.equal(check().code, 1);
+  git(dir, 'commit', '-qam', 'raise');
+  write(dir, 'lint-ratchet.json', counts);
+  assert.equal(check().code, 1);
+  git(dir, 'commit', '-qam', 'fix');
+  const fixed = check();
+  assert.equal(fixed.code, 0, fixed.all);
 });

@@ -1169,7 +1169,8 @@ function absentCommand(text, cwd, env) {
 
 /**
  * Holds the per-rule count baseline to the base commit's: the ratchet command compares the code with the file in the
- * working tree, so a pull request that raises a number or deletes the file would set its own bar.
+ * working tree, so a pull request that raises a number or deletes the file would set its own bar. With `commit`, the copy
+ * committed there is judged instead of the working tree's.
  * { fail } the bar was loosened, { unknown } it cannot be compared, { note }, { behind } the tip of the base has since
  * lowered it, or {}; with each, { file, text }: its name and the contents that were judged (null when there is none).
  */
@@ -1179,7 +1180,13 @@ function baselineCheck(
   command,
   from = null,
   tip = null,
-  { toCounts = (json) => json, ifAbsent = null, checkFirst = false, keyedByFile = false } = {},
+  {
+    toCounts = (json) => json,
+    ifAbsent = null,
+    checkFirst = false,
+    keyedByFile = false,
+    commit = null,
+  } = {},
 ) {
   const file = (/--baseline ([\w./-]+)/.exec(command || "") || [])[1] || "ratchet-baseline.json";
   const parse = (text, has) => {
@@ -1195,18 +1202,13 @@ function baselineCheck(
       return null;
     }
   };
-  // The base is read from git, where a link is only its target's path: adopted, it could never be compared. It is
-  // refused before anything opens it, since the target may never end.
-  if (checkFirst && isLink(join(cwd, file)))
+  // Git holds a link as its target's path: adopted, it could never be compared.
+  const { link, there, text, error } = commit
+    ? committedCopy(cwd, commit, file)
+    : workingCopy(cwd, file, checkFirst);
+  if (error) return { unknown: `${file} could not be read at ${commit}`, file, text: null };
+  if ((checkFirst || commit) && link)
     return { fail: `${file} must be a regular file, not a link`, file, text: null };
-  // A link that points nowhere is still a committed file, so it must be read, not skipped.
-  const there = listed(join(cwd, file));
-  let text = null;
-  try {
-    text = readFileSync(join(cwd, file), "utf8");
-  } catch {
-    /* absent, or reported below */
-  }
   const judged = (verdict) => ({ ...verdict, file, text });
   const at = from === null ? [cwd, file] : [repoTop(cwd), join(from, file)];
   const was = ref ? baseFile(at[0], ref, at[1]) : { error: true };
@@ -1222,10 +1224,12 @@ function baselineCheck(
     const own = all?.filter((p) => p.startsWith(inside));
     return own ? new Set(own.map((p) => p.slice(inside.length))) : null;
   };
-  const here = (p) => isFile(join(cwd, p));
+  const onDisk = (p) => isFile(join(cwd, p));
   // A generated file git does not track is in no commit: where it exists, it counts on both sides.
   const inCommit = (files) => (p) =>
-    files.has(p) || (!tracked.has(p) && here(p) && unlinked(cwd, p));
+    files.has(p) || (!tracked.has(p) && onDisk(p) && unlinked(cwd, p));
+  // Which files exist for the judged copy. A commit's own list is relative to cwd, whichever directory held the base's.
+  let here = onDisk;
   if (was.absent && !(there && ifAbsent !== null)) {
     // Where no command reads the file afterwards, a first baseline that cannot be read would be adopted as it is.
     if (there && checkFirst && !(text !== null && parse(text, here)))
@@ -1242,6 +1246,11 @@ function baselineCheck(
   if (!index || !baseTree)
     return judged({ unknown: `the files ${file} names could not be listed` });
   const tracked = new Set(index);
+  if (commit && keyedByFile) {
+    const own = names(cwd, "ls-tree", "-r", "-z", "--name-only", commit);
+    if (!own) return judged({ unknown: `the files ${file} names could not be listed` });
+    here = inCommit(new Set(own));
+  }
   const base = parse(was.absent ? ifAbsent : was.text, inCommit(baseTree));
   if (!base)
     return judged({ unknown: `${file} at the base commit is not an object of rule to count` });
@@ -1250,7 +1259,7 @@ function baselineCheck(
   // Through a directory link an entry counts here but not at the base, which would read as a rise nobody made.
   const linked =
     keyedByFile &&
-    Object.keys(JSON.parse(text)).find((p) => !tracked.has(p) && here(p) && !unlinked(cwd, p));
+    Object.keys(JSON.parse(text)).find((p) => !tracked.has(p) && onDisk(p) && !unlinked(cwd, p));
   if (linked)
     return judged({
       fail: `${file} names ${linked.slice(0, 120)} through a directory link: remove that entry`,
@@ -1279,6 +1288,46 @@ function baselineCheck(
         }
       : {},
   );
+}
+
+/** The working tree's copy. With `refuseLink` a link is not opened at all, since its target may never end. */
+function workingCopy(cwd, file, refuseLink) {
+  const path = join(cwd, file);
+  const link = isLink(path);
+  let text = null;
+  if (!(refuseLink && link)) {
+    try {
+      text = readFileSync(path, "utf8");
+    } catch {
+      /* absent, or reported by the caller */
+    }
+  }
+  // A link that points nowhere is still a committed file, so it must be read, not skipped.
+  return { link, there: listed(path), text };
+}
+
+/** The copy committed at `commit`, or { error: true } when git cannot say what is there. */
+function committedCopy(cwd, commit, file) {
+  const ls = git(cwd, "ls-tree", "-z", commit, "--", file);
+  if (ls.status !== 0) return { error: true };
+  const there = Boolean(ls.stdout);
+  return {
+    link: ls.stdout.startsWith("120000 "),
+    there,
+    text: there ? readFromRef(cwd, commit, `./${file}`) : null,
+  };
+}
+
+/**
+ * The working tree's copy and the one committed at HEAD are both judged: either can be changed without the other, and
+ * HEAD's is the one a merge takes.
+ */
+function judgeBaseline(cwd, ref, command, from, tip, options) {
+  const tree = baselineCheck(cwd, ref, command, from, tip, options);
+  if (tree.fail || !hasRef(cwd, "HEAD")) return tree;
+  const head = baselineCheck(cwd, ref, command, from, tip, { ...options, commit: "HEAD" });
+  if (head.fail) return { ...tree, fail: `${head.fail} (as committed at HEAD)` };
+  return { ...tree, unknown: tree.unknown ?? head.unknown, note: tree.note ?? head.note };
 }
 
 function listed(path) {
@@ -1355,7 +1404,7 @@ function typescriptDebt(cwd, ref, moved, tip) {
   // A base that could not be read is kept too: the change may have deleted the file. With no base at all, there is
   // nothing to say about a file that is not here.
   const verdicts = TS_BASELINES.map(([file, toCounts]) =>
-    baselineCheck(cwd, ref, `--baseline ${file}`, from, tip, {
+    judgeBaseline(cwd, ref, `--baseline ${file}`, from, tip, {
       toCounts,
       ifAbsent: recorded ? "{}" : null,
       checkFirst: true,
@@ -3042,6 +3091,24 @@ function mainRun(o, cwd, env, cleanups) {
         detail: `the base has ${MANIFESTS[language].join(" or ")} and this tree does not, but its source files remain`,
       });
 
+  // Every baseline is judged before the first command: a repository's own scripts can rewrite one, remove the files it
+  // names or commit over HEAD, and a verdict taken afterwards would be on what they left.
+  const judging = stepsWanted.includes("ratchet") && !cfg.skip.includes("ratchet");
+  const verdicts = new Map(
+    (judging ? langs.filter((l) => ONLY.ratchet.includes(l)) : []).map((l) => [
+      l,
+      l === "typescript"
+        ? typescriptDebt(cwd, mb || base, was, base)
+        : judgeBaseline(
+            cwd,
+            mb || base,
+            LANG_DIR[l] ? loadLang(scriptDir, l).commands?.ratchet : undefined,
+            was,
+            base,
+          ),
+    ]),
+  );
+
   for (const lang of langs) {
     let pkg = {};
     if (lang === "typescript") {
@@ -3104,7 +3171,7 @@ function mainRun(o, cwd, env, cleanups) {
         continue;
       }
       if (step === "ratchet" && lang === "typescript") {
-        const debt = typescriptDebt(cwd, mb || base, was, base);
+        const debt = verdicts.get(lang);
         if (!debt) {
           rows.pop();
           continue;
@@ -3125,7 +3192,7 @@ function mainRun(o, cwd, env, cleanups) {
       }
       let baseline = {};
       if (step === "ratchet") {
-        baseline = baselineCheck(cwd, mb || base, ctx.toml?.commands?.ratchet, was, base);
+        baseline = verdicts.get(lang);
         if (baseline.fail) {
           row.status = "fail";
           row.detail = baseline.fail;
