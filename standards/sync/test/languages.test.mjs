@@ -84,7 +84,9 @@ test("the template keeps no copy of a config the language branches own", () => {
     "lang/node/astro/src/pages/index.astro", "lang/node/astro/src/title.ts", "lang/node/astro/test/title.test.ts",
     "lang/node/gitignore", "lang/node/src/clamp.ts", "lang/node/src/index.ts", "lang/node/test/clamp.test.ts",
     "lang/node/workers/src/greeting.ts", "lang/node/workers/src/index.ts", "lang/node/workers/test/index.test.ts", "lang/node/workers/wrangler.jsonc",
-    "lang/python/.github/workflows/ci.yml", "lang/python/gitignore", "lang/python/pyproject.toml", "lang/python/src/template_python/__init__.py", "lang/python/tests/test_clamp.py",
+    "lang/python/.github/workflows/ci.yml", "lang/python/gitignore", "lang/python/pyproject.toml", "lang/python/ratchet-baseline.json",
+    "lang/python/src/template_python/__init__.py", "lang/python/src/template_python/api/__init__.py", "lang/python/src/template_python/domain/__init__.py",
+    "lang/python/src/template_python/service/__init__.py", "lang/python/tests/test_clamp.py",
     "lang/rust/.github/workflows/ci.yml", "lang/rust/Cargo.toml", "lang/rust/gitignore", "lang/rust/src/lib.rs",
   ]);
   for (const forbidden of ["biome.shared.json", "biome.json", "ruff.toml", "ruff.shared.toml", "rustfmt.toml", "clippy.toml"]) {

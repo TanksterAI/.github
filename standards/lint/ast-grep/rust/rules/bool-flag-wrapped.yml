@@ -7,6 +7,6 @@ rule:
   kind: parameter
   has:
     field: type
-    regex: '^(?:&\s*(?:''\w+\s+)?bool|Option\s*<\s*(?:&\s*)?bool\s*>)$'
+    regex: '^(?:&\s*(?:''\w+\s+)?bool|(?:&\s*(?:''\w+\s+)?)?Option\s*<\s*(?:&\s*(?:''\w+\s+)?)?bool\s*>)$'
   inside:
     kind: parameters

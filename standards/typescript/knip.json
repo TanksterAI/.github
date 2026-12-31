@@ -3,6 +3,7 @@
   "entry": ["src/index.ts"],
   "project": ["src/**/*.{ts,mts,cts,tsx,astro}"],
   "ignoreDependencies": [
+    "ts-pattern",
     "@ast-grep/cli",
     "@eslint-community/eslint-plugin-eslint-comments",
     "@fast-check/vitest",
@@ -13,8 +14,10 @@
     "eslint",
     "eslint-plugin-functional",
     "eslint-plugin-sonarjs",
+    "eslint-plugin-unicorn",
     "fast-check",
     "knip",
+    "lefthook",
     "typescript-eslint"
   ],
   "ignore": ["standards/**"],

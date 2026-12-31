@@ -27,10 +27,14 @@ import { spawnSync } from "node:child_process";
 import {
   appendFileSync,
   existsSync,
+  lstatSync,
+  mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   realpathSync,
   rmSync,
+  statSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -64,6 +68,7 @@ export const QUALITY_KEYS = [
   "lint_scope",
   "lint_profile",
   "trunk",
+  "edit_hook",
 ];
 export const FLOOR_KEYS = ["coverage_lines", "mutation_score_min"];
 // fast = staged format and lint (pre-commit); full = the TypeScript `check` script's list plus the language-specific static
@@ -97,7 +102,7 @@ const ONLY = {
   imports: ["python"],
   deadcode: ["python"],
   ast: ["python", "rust", "go"],
-  ratchet: ["python", "rust", "go"],
+  ratchet: ["typescript", "python", "rust", "go"],
 };
 // The quality.json step a runnable step answers to for skip and advisory.
 const stepKey = (step) => (step === "lint:typed" ? "lint" : step);
@@ -140,6 +145,8 @@ export function validateQuality(q) {
   if ("lint_profile" in q && (typeof q.lint_profile !== "string" || !q.lint_profile))
     errs.push('"lint_profile" must be a non-empty string');
   if ("trunk" in q && typeof q.trunk !== "boolean") errs.push('"trunk" must be true or false');
+  if ("edit_hook" in q && typeof q.edit_hook !== "boolean")
+    errs.push('"edit_hook" must be true or false');
   return errs;
 }
 
@@ -184,6 +191,7 @@ export function ratchet(base, head, strict = false) {
     violations.push("ratchet: strict_missing was turned off");
   if (b.lint_scope === "all" && h.lint_scope !== "all")
     violations.push('ratchet: lint_scope went from "all" back to "diff"');
+  if (base.edit_hook && !head.edit_hook) violations.push("ratchet: edit_hook was turned off");
   return { violations, effective: eff };
 }
 
@@ -201,6 +209,8 @@ function gitEnv() {
   for (const k of ["PATH", "HOME", "USERPROFILE", "TMPDIR", "LANG", "SystemRoot"])
     if (process.env[k] !== undefined) e[k] = process.env[k];
   e.GIT_OPTIONAL_LOCKS = "0";
+  // Objects are read as stored: a replace ref, which a repository's command can add, swaps none of them.
+  e.GIT_NO_REPLACE_OBJECTS = "1";
   return e;
 }
 const git = (cwd, ...a) => sh("git", a, cwd);
@@ -274,12 +284,12 @@ function baseFile(cwd, ref, path) {
  * The directory, from the repository root, that held this one's quality.json at the base, when the run's directory was
  * moved and the old path turned into a link to it; else null. git reports the new place as never having had a file.
  */
-function movedFrom(cwd, ref) {
+function movedFrom(cwd, ref, marker = /^(?:(.*)\/)?\.github\/quality\.json$/) {
   const ls = git(cwd, "ls-tree", "-r", "-z", "--full-tree", "--name-only", ref);
   if (ls.status !== 0) return null;
   const top = repoTop(cwd);
   for (const f of ls.stdout.split("\0")) {
-    const m = /^(?:(.*)\/)?\.github\/quality\.json$/.exec(f);
+    const m = marker.exec(f);
     if (!m) continue;
     try {
       if (realpathSync(join(top, m[1] || ".")) === realpathSync(cwd)) return m[1] || ".";
@@ -358,8 +368,14 @@ const NEVER = new Set(["PYTHONSTARTUP", "NODE_OPTIONS"]);
 // A URL with user[:password]@ in it carries a credential whatever the variable is called.
 const URL_CREDENTIALS = /:\/\/[^/\s@]*@/;
 
+// Under --enforce, the only uv variables passed on: where to fetch, cache and find Python, and what not to build. Any other could choose the
+// project that is read or switch a check off (UV_PROJECT, UV_WORKING_DIR, UV_NO_SYNC, and whatever a later uv adds).
+const UV_ENFORCED =
+  /^UV_(CACHE_DIR|NO_CACHE|NO_BUILD|NO_BUILD_PACKAGE|OFFLINE|DEFAULT_INDEX|INDEX(_.*)?|EXTRA_INDEX_URL|FIND_LINKS|KEYRING_PROVIDER|SYSTEM_CERTS|NATIVE_TLS|TLS_CA_STORE|HTTP_TIMEOUT|CONCURRENT_.*|LINK_MODE|COMPILE_BYTECODE|PYTHON(_.*)?|MANAGED_PYTHON|NO_MANAGED_PYTHON|PROJECT_ENVIRONMENT)$/;
+let enforced = false; // set once from --enforce, for the probes as well as the steps
+
 /** What a command gets: a short allow-list, never anything that looks like a secret. */
-export function childEnv(source, extra = {}, refused = null) {
+export function childEnv(source, extra = {}, refused = null, dropped = null) {
   const out = {};
   const named = new Set(
     (source.CHECK_PASS_ENV || "")
@@ -373,6 +389,10 @@ export function childEnv(source, extra = {}, refused = null) {
       if (refused && named.has(k)) refused.push(k);
       continue;
     }
+    if (enforced && k.startsWith("UV_") && !UV_ENFORCED.test(k)) {
+      if (dropped && named.has(k)) dropped.push(k);
+      continue;
+    }
     if (ENV_EXACT.has(k) || ENV_PREFIX.some((p) => k.startsWith(p)) || named.has(k)) out[k] = v;
   }
   return { ...out, ...extra };
@@ -380,15 +400,40 @@ export function childEnv(source, extra = {}, refused = null) {
 
 // -------------------------------------------------------------------- languages
 
+const MANIFESTS = {
+  typescript: ["package.json"],
+  python: ["pyproject.toml", "setup.py", "setup.cfg", "requirements.txt"],
+  rust: ["Cargo.toml"],
+  go: ["go.mod"],
+};
 export function detectLanguages(cwd) {
-  const has = (f) => existsSync(join(cwd, f));
-  const langs = [];
-  if (has("package.json")) langs.push("typescript");
-  if (["pyproject.toml", "setup.py", "setup.cfg", "requirements.txt"].some(has))
-    langs.push("python");
-  if (has("Cargo.toml")) langs.push("rust");
-  if (has("go.mod")) langs.push("go");
-  return langs;
+  return Object.keys(MANIFESTS).filter((lang) =>
+    MANIFESTS[lang].some((f) => existsSync(join(cwd, f))),
+  );
+}
+
+const SOURCE = {
+  typescript: /\.(ts|tsx|js|jsx|mjs|cjs|mts|cts)$/,
+  python: /\.(pyi?|ipynb)$/,
+  rust: /\.rs$/,
+  go: /\.go$/,
+};
+// What the sync writes into a repository is not its own source: a dropped language must not be kept alive by it.
+// Named one by one: a repository's own *.config.ts is its source.
+const KIT_FILE =
+  /^(standards\/|scripts\/(ratchet|mutmut-diff|unsafe-allowlist)\.py$|(\.dependency-cruiser|eslint\.shared|depcruise\.shared|eslint\.config|eslint\.typed\.config)\.mjs$|vitest\.config\.ts$)/;
+/** Languages whose manifest the base has and this tree does not, though their source files are still here. */
+function droppedLanguages(cwd, mb, present) {
+  const gone = Object.keys(MANIFESTS).filter(
+    (lang) => !present.includes(lang) && MANIFESTS[lang].some((f) => !baseFile(cwd, mb, f).absent),
+  );
+  if (!gone.length) return [];
+  const listed = names(git(cwd, "ls-files", "-z", "--cached", "--others", "--exclude-standard"));
+  return gone.filter(
+    (lang) =>
+      listed === null ||
+      listed.some((f) => !KIT_FILE.test(f) && SOURCE[lang].test(f) && existsSync(join(cwd, f))),
+  );
 }
 
 const EXT = {
@@ -397,6 +442,58 @@ const EXT = {
   rust: /\.rs$/,
   go: /\.go$/,
 };
+// What an agent hook names when no manifest here says to check a changed file. JSON and CSS alone are not worth a message.
+const HOOK_SOURCE = { ...EXT, typescript: /\.(ts|tsx|js|jsx|mjs|cjs|mts|cts)$/ };
+const unmanifested = (files, langs) =>
+  Object.keys(HOOK_SOURCE).filter(
+    (lang) => !langs.includes(lang) && files.some((f) => HOOK_SOURCE[lang].test(f)),
+  );
+const NOT_OURS = new Set([
+  "node_modules",
+  "vendor",
+  "target",
+  "dist",
+  "build",
+  "venv",
+  "__pycache__",
+]);
+const WALK_LIMIT = 20000;
+/**
+ * The files below `cwd`, for a hook that nothing told what changed. Dependencies, build output, hidden directories and
+ * links are left out. `complete` is false when a directory could not be read or there were too many entries to go on.
+ */
+function filesBelow(cwd) {
+  const files = [];
+  const dirs = [""];
+  let seen = 0;
+  let complete = true;
+  for (let i = 0; i < dirs.length; i++) {
+    let entries;
+    try {
+      entries = readdirSync(join(cwd, dirs[i]), { withFileTypes: true });
+    } catch {
+      complete = false;
+      continue;
+    }
+    for (const x of entries) {
+      if (++seen > WALK_LIMIT) return { files, complete: false };
+      const at = join(dirs[i], x.name);
+      if (x.isFile()) files.push(at);
+      else if (x.isDirectory() && !x.name.startsWith(".") && !NOT_OURS.has(x.name)) dirs.push(at);
+    }
+  }
+  return { files, complete };
+}
+
+/** What a hook run leaves unchecked because this directory has no manifest for it; `scope` null means everything here. */
+function uncovered(cwd, scope, langs) {
+  if (!langs.length) return ["every file (no supported language manifest in this directory)"];
+  const { files, complete } = scope ? { files: scope, complete: true } : filesBelow(cwd);
+  const found = unmanifested(files, langs).map(
+    (l) => `${l} files (no manifest for them in this directory)`,
+  );
+  return complete ? found : [...found, "files in directories that could not all be looked through"];
+}
 const HINT = {
   npm: "install Node.js (it ships npm)",
   ruff: "pip install ruff, or uv tool install ruff",
@@ -679,23 +776,30 @@ function tomlPlan(lang, step, ctx) {
   }
   const absent = keys.find((k) => typeof T.commands[k] !== "string");
   if (absent) return { status: "missing", detail: `no "${absent}" command in ${T.file}` };
-  if (step === "arch" && !existsSync(join(cwd, ".go-arch-lint.yml")))
+  if (step === "arch" && !existsSync(join(cwd, ".go-arch-lint.yml"))) {
+    if (ctx.enforce && ctx.mb && !baseFile(cwd, ctx.mb, ".go-arch-lint.yml").absent)
+      return { status: "missing", detail: "the base has .go-arch-lint.yml and this tree does not" };
     return { status: "skip", detail: "no .go-arch-lint.yml: layer boundaries are not configured" };
+  }
   const env = {};
   let runner = [];
   let text = (k) => T.commands[k];
   if (lang === "python") {
     const uv = existsSync(join(cwd, "uv.lock"));
-    runner = uv ? ["uv", "run", "--frozen"] : [];
-    const run = uv ? "uv run --frozen" : "python -m";
-    const bin = uv ? "uv run --frozen" : "";
-    const script = uv ? "uv run --frozen python" : "python";
+    // --frozen runs an outdated lock as it is; an enforced run refuses one.
+    const lock = ctx.enforce ? "--locked" : "--frozen";
+    runner = uv ? ["uv", "run", lock] : [];
+    const run = uv ? `uv run ${lock}` : "python -m";
+    const bin = uv ? `uv run ${lock}` : "";
+    const script = uv ? `uv run ${lock} python` : "python";
     text = (k) =>
       T.commands[k]
         .replaceAll("{run}", run)
         .replaceAll("{bin}", bin)
         .replaceAll("{script}", script);
   }
+  // As the Clippy step in rust-ci.yml: a member that inherits no workspace lints is a Cargo warning, not a Clippy one.
+  if (lang === "rust" && step === "lint" && ctx.enforce) env.CARGO_BUILD_WARNINGS = "deny";
   if (lang === "rust") {
     if (!probe(cwd, ["cargo"])) return missing("cargo");
     const tool = {
@@ -787,8 +891,33 @@ function withTrustedScripts(command, ctx) {
   return { text, own };
 }
 
+// What a step becomes when the lock check refused it: uv's own message and code. It can never pass, because nothing of
+// the step runs: a check that failed once (no network, the probe limit) and succeeds now exits 1.
+const LOCK_REFUSAL = {
+  cmd: [
+    "sh",
+    "-c",
+    'uv lock --check; s=$?; [ "$s" -ne 0 ] || { echo "uv lock --check failed once and then succeeded: the step did not run, so run the check again" >&2; s=1; }; exit "$s"',
+  ],
+};
+
 /** Plans one step for one language: a command to run, or a reason not to. */
 function plan(lang, step, ctx) {
+  const planned = planStep(lang, step, ctx);
+  // Asked of uv itself, once, before any enforced Python step. `uv run --locked` exits 0 over an outdated lock when the
+  // project says `managed = false`, and a lock uv cannot read sends the tool lookup to PATH. The step is then this check.
+  if (
+    ctx.enforce &&
+    lang === "python" &&
+    (planned.cmd || planned.shell || planned.status === "missing") &&
+    existsSync(join(ctx.cwd, "uv.lock")) &&
+    !probe(ctx.cwd, ["uv", "lock"], ["--check"])
+  )
+    return LOCK_REFUSAL;
+  return planned;
+}
+
+function planStep(lang, step, ctx) {
   const { cwd, scope, base } = ctx;
   const files = scope ? scope.filter((f) => EXT[lang].test(f)) : null;
   const scoped = step === "format" || step === "lint";
@@ -842,7 +971,12 @@ function plan(lang, step, ctx) {
   }
 
   if (lang === "python") {
-    const need = (t) => pyTool(cwd, t);
+    // Tools are found and probed without judging the lock: plan() judges it, and the command runs with --locked.
+    const locked = (found) =>
+      found && ctx.enforce && found[0] === "uv"
+        ? ["uv", "run", "--locked", ...found.slice(3)]
+        : found;
+    const need = (t) => locked(pyTool(cwd, t));
     const tgt = scoped && files ? safeNames(files) : ["."];
     if (step === "format" || step === "lint") {
       const ruff = need("ruff");
@@ -863,10 +997,11 @@ function plan(lang, step, ctx) {
       return { cmd: [...mypy, ...(/\[tool\.mypy\][^[]*\nfiles\s*=/.test(toml) ? [] : ["."])] };
     }
     if (step === "test" || step === "coverage") {
-      const py = need("pytest");
-      if (!py) return missing("pytest");
+      const found = pyTool(cwd, "pytest");
+      if (!found) return missing("pytest");
+      const py = locked(found);
       if (step === "test") return { cmd: [...py, "-q"] };
-      const help = probe(cwd, py, ["--help"]);
+      const help = probe(cwd, found, ["--help"]);
       if (!help || !/--cov\b/.test(help.stdout))
         return missing("pytest-cov", "plugin is not installed");
       const f = ctx.cfg.floors.coverage_lines;
@@ -890,7 +1025,7 @@ function plan(lang, step, ctx) {
       const uv = existsSync(join(cwd, "uv.lock")) ? [["uv", "run", "--frozen", "python"]] : [];
       const py = wrapper && [...uv, ["python3"], ["python"]].find((c) => probe(cwd, c));
       if (wrapper && py && base)
-        return { cmd: [...py, wrapper, "--base", base, "--run"], skipOnExit3: true };
+        return { cmd: [...locked(py), wrapper, "--base", base, "--run"], skipOnExit3: true };
       return {
         cmd: [...m, "run"],
         note: "unscoped: no mutmut-diff.py wrapper found, so mutmut mutates everything",
@@ -1037,48 +1172,104 @@ function absentCommand(text, cwd, env) {
 
 /**
  * Holds the per-rule count baseline to the base commit's: the ratchet command compares the code with the file in the
- * working tree, so a pull request that raises a number or deletes the file would set its own bar.
+ * working tree, so a pull request that raises a number or deletes the file would set its own bar. With `commit`, the copy
+ * committed there is judged instead of the working tree's.
  * { fail } the bar was loosened, { unknown } it cannot be compared, { note }, { behind } the tip of the base has since
  * lowered it, or {}; with each, { file, text }: its name and the contents that were judged (null when there is none).
  */
-function baselineCheck(cwd, ref, command, from = null, tip = null) {
+function baselineCheck(
+  cwd,
+  ref,
+  command,
+  from = null,
+  tip = null,
+  {
+    toCounts = (json) => json,
+    ifAbsent = null,
+    checkFirst = false,
+    keyedByFile = false,
+    commit = null,
+    trackedFiles = null,
+    copy = null,
+    files = null,
+    tipName = tip,
+  } = {},
+) {
   const file = (/--baseline ([\w./-]+)/.exec(command || "") || [])[1] || "ratchet-baseline.json";
-  const parse = (text) => {
+  const parse = (text, has) => {
     try {
-      const j = JSON.parse(text);
+      const j = toCounts(JSON.parse(text), has);
       return j &&
         typeof j === "object" &&
         !Array.isArray(j) &&
-        Object.values(j).every((v) => Number.isInteger(v) && v >= 0)
+        Object.values(j).every((v) => Number.isSafeInteger(v) && v >= 0)
         ? j
         : null;
     } catch {
       return null;
     }
   };
-  const there = existsSync(join(cwd, file));
-  let text = null;
-  try {
-    text = readFileSync(join(cwd, file), "utf8");
-  } catch {
-    /* absent, or reported below */
-  }
+  // Git holds a link as its target's path: adopted, it could never be compared.
+  const { link, there, text, error } =
+    copy ?? (commit ? committedCopy(cwd, commit, file) : workingCopy(cwd, file, checkFirst));
+  if (error) return { unknown: `${file} could not be read at HEAD`, file, text: null };
+  if ((checkFirst || commit) && link)
+    return { fail: `${file} must be a regular file, not a link`, file, text: null };
   const judged = (verdict) => ({ ...verdict, file, text });
   const at = from === null ? [cwd, file] : [repoTop(cwd), join(from, file)];
   const was = ref ? baseFile(at[0], ref, at[1]) : { error: true };
   if (was.error) return judged({ unknown: `${file} could not be read at the base commit` });
-  if (was.absent)
+  // An entry for a file that is gone is spare allowance another file could take over, so only files that exist count.
+  const names = (dir, ...args) => {
+    const r = git(dir, ...args);
+    return r.status === 0 ? r.stdout.split("\0").filter(Boolean) : null;
+  };
+  const inside = from === null || from === "." ? "" : `${from}/`;
+  const tree = (commit) => {
+    const all = names(at[0], "ls-tree", "-r", "-z", "--name-only", commit);
+    const own = all?.filter((p) => p.startsWith(inside));
+    return own ? new Set(own.map((p) => p.slice(inside.length))) : null;
+  };
+  const present = files ?? filesNow(cwd);
+  const onDisk = present.there;
+  // A generated file git does not track is in no commit: where it exists, it counts on both sides.
+  const inCommit = (committed) => (p) => committed.has(p) || (!tracked.has(p) && present.own(p));
+  // Which files exist for the judged copy. A commit's own list is relative to cwd, whichever directory held the base's.
+  let here = onDisk;
+  if (was.absent && !(there && ifAbsent !== null)) {
+    // Where no command reads the copy afterwards (none reads a committed one), a first baseline that cannot be read
+    // would be adopted as it is.
+    if (there && (checkFirst || commit) && !(text !== null && parse(text, here)))
+      return judged({ fail: `${file} is not an object of rule to count` });
     return judged(
       there
         ? { note: `${file} is not at the base commit: this change sets its numbers, review them` }
         : {},
     );
+  }
   if (!there) return judged({ fail: `${file} was deleted (the base commit has it)` });
-  const base = parse(was.text);
+  const index = keyedByFile ? trackedFiles : [];
+  const baseTree = keyedByFile ? tree(ref) : new Set();
+  if (!index || !baseTree)
+    return judged({ unknown: `the files ${file} names could not be listed` });
+  const tracked = new Set(index);
+  if (commit && keyedByFile) {
+    const own = names(cwd, "ls-tree", "-r", "-z", "--name-only", commit);
+    if (!own) return judged({ unknown: `the files ${file} names could not be listed` });
+    here = inCommit(new Set(own));
+  }
+  const base = parse(was.absent ? ifAbsent : was.text, inCommit(baseTree));
   if (!base)
     return judged({ unknown: `${file} at the base commit is not an object of rule to count` });
-  const head = text === null ? null : parse(text);
+  const head = text === null ? null : parse(text, here);
   if (!head) return judged({ fail: `${file} is not an object of rule to count` });
+  // Through a directory link an entry counts here but not at the base, which would read as a rise nobody made.
+  const linked =
+    keyedByFile && Object.keys(JSON.parse(text)).find((p) => !tracked.has(p) && present.through(p));
+  if (linked)
+    return judged({
+      fail: `${file} names ${linked.slice(0, 120)} through a directory link: remove that entry`,
+    });
   const count = (counts, k) => (Object.hasOwn(counts, k) ? counts[k] : 0);
   const above = (limit) => Object.keys(head).filter((k) => head[k] > count(limit, k));
   const list = (rules, pair) =>
@@ -1092,15 +1283,277 @@ function baselineCheck(cwd, ref, command, from = null, tip = null) {
       fail: `${file} was raised: ${list(rises, (k) => `${count(base, k)} -> ${head[k]}`)}`,
     });
   const now = tip ? baseFile(at[0], tip, at[1]) : null;
-  const latest = now?.text === undefined ? null : parse(now.text);
+  const tipTree = keyedByFile ? now?.text !== undefined && tree(tip) : new Set();
+  // Without the tip's file list its counts would read low, so no comparison is made.
+  const latest = now?.text === undefined || !tipTree ? null : parse(now.text, inCommit(tipTree));
   const lowered = latest ? above(latest) : [];
   return judged(
     lowered.length
       ? {
-          behind: `${tip} has since lowered ${file} (${list(lowered, (k) => `${head[k]} -> ${count(latest, k)}`)}): this run compared with where the branch left it, so merge ${tip} in`,
+          behind: `${tipName} has since lowered ${file} (${list(lowered, (k) => `${head[k]} -> ${count(latest, k)}`)}): this run compared with where the branch left it, so merge ${tipName} in`,
         }
       : {},
   );
+}
+
+/** The working tree's copy. With `refuseLink` a link is not opened at all, since its target may never end. */
+function workingCopy(cwd, file, refuseLink) {
+  const path = join(cwd, file);
+  const link = isLink(path);
+  let text = null;
+  if (!(refuseLink && link)) {
+    try {
+      text = readFileSync(path, "utf8");
+    } catch {
+      /* absent, or reported by the caller */
+    }
+  }
+  // A link that points nowhere is still a committed file, so it must be read, not skipped.
+  return { link, there: listed(path), text };
+}
+
+/** The copy committed at `commit`, or { error: true } when git cannot say what is there. */
+function committedCopy(cwd, commit, file) {
+  const ls = git(cwd, "ls-tree", "-z", commit, "--", file);
+  if (ls.status !== 0) return { error: true };
+  const there = Boolean(ls.stdout);
+  return {
+    link: ls.stdout.startsWith("120000 "),
+    there,
+    text: there ? readFromRef(cwd, commit, `./${file}`) : null,
+  };
+}
+
+/**
+ * The working tree's copy and the one committed at HEAD are both judged: either can be changed without the other, and
+ * HEAD's is the one a merge takes. `commit` is HEAD as it was before any command ran, or null when there is none.
+ */
+function judgeBaseline(cwd, ref, command, from, tip, commit, options = {}) {
+  const tree = baselineCheck(cwd, ref, command, from, tip, {
+    ...options,
+    copy: options.copies?.tree,
+  });
+  if (tree.fail || !commit) return tree;
+  const copy = options.copies?.head;
+  const head = baselineCheck(cwd, ref, command, from, tip, { ...options, commit, copy });
+  if (head.fail) return { ...tree, fail: `${head.fail} (as committed at HEAD)` };
+  return {
+    ...tree,
+    unknown: tree.unknown ?? head.unknown,
+    note: tree.note ?? head.note,
+    behind: tree.behind ?? head.behind,
+  };
+}
+
+function listed(path) {
+  try {
+    lstatSync(path);
+    return true;
+  } catch (err) {
+    return !["ENOENT", "ENOTDIR"].includes(err?.code);
+  }
+}
+
+function isLink(path) {
+  try {
+    return lstatSync(path).isSymbolicLink();
+  } catch {
+    return false;
+  }
+}
+
+function isFile(path) {
+  try {
+    return statSync(path).isFile();
+  } catch {
+    return false;
+  }
+}
+
+/** Whether the path is reached without a link: through one, a long-gone path could be made to exist again. */
+function unlinked(cwd, path) {
+  try {
+    return realpathSync(join(cwd, path)) === join(realpathSync(cwd), path);
+  } catch {
+    return false;
+  }
+}
+
+// ESLint records findings per file; the debt is per rule, so a file that is moved or split adds none.
+function suppressionCounts(byFile, has) {
+  const record = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
+  if (!record(byFile)) return null;
+  const total = new Map();
+  for (const [path, rules] of Object.entries(byFile)) {
+    if (!record(rules)) return null;
+    for (const [rule, entry] of Object.entries(rules)) {
+      if (!Number.isSafeInteger(entry?.count) || entry.count < 0) return null;
+      if (has(path)) total.set(rule, (total.get(rule) ?? 0) + entry.count);
+    }
+  }
+  return Object.fromEntries(total);
+}
+
+// TypeScript's two baselines, which its own lint scripts read: no command here needs to run to hold them to the base.
+const TS_BASELINES = [
+  ["lint-ratchet.json", undefined],
+  ["eslint-suppressions.json", suppressionCounts],
+];
+
+/** Which files a judgement counts: the ones there now. */
+function filesNow(cwd) {
+  const there = (p) => isFile(join(cwd, p));
+  return {
+    there,
+    own: (p) => there(p) && unlinked(cwd, p),
+    through: (p) => there(p) && !unlinked(cwd, p),
+  };
+}
+
+/**
+ * The files counted for copies taken before the commands: those among `paths` that were there then, and those a command
+ * has made since that the base ignores, as generated files are. A command that creates any other file revives no
+ * allowance.
+ */
+function filesSince(cwd, ref, from, paths) {
+  const now = filesNow(cwd);
+  const there = new Set(paths.filter(now.there));
+  const own = new Set(paths.filter(now.own));
+  const ignored = ignoredAtBase(cwd, ref, from, paths);
+  return {
+    there: (p) => there.has(p) || (ignored.has(p) && now.there(p)),
+    own: (p) => own.has(p) || (ignored.has(p) && now.own(p)),
+    through: (p) => (there.has(p) && !own.has(p)) || (ignored.has(p) && now.through(p)),
+  };
+}
+
+/**
+ * The paths the base commit's ignore files ignore, along with the clone's own excludes. Git is asked in a tree that holds
+ * only those files, so neither the branch's rules nor its links have a say. A path git rejects costs only itself. `from`
+ * is where the base had this directory, when it has moved.
+ */
+function ignoredAtBase(cwd, ref, from, paths) {
+  if (!ref || !paths.length) return new Set();
+  const listing = git(repoTop(cwd), "ls-tree", "-r", "-z", ref);
+  const gitDir = git(cwd, "rev-parse", "--absolute-git-dir").stdout.trim();
+  if (listing.status !== 0 || !gitDir) return new Set();
+  const tree = mkdtempSync(join(tmpdir(), "check-ignore-"));
+  try {
+    for (const entry of listing.stdout.split("\0")) {
+      // Regular files only: git does not follow an ignore file that is a link.
+      const rules = /^100\d{3} blob \S+\t((?:.*\/)?\.gitignore)$/s.exec(entry)?.[1];
+      const text = rules ? readFromRef(cwd, ref, rules) : null;
+      if (text === null) continue;
+      mkdirSync(dirname(join(tree, rules)), { recursive: true });
+      writeFileSync(join(tree, rules), text);
+    }
+    const here = join(tree, from ?? git(cwd, "rev-parse", "--show-prefix").stdout.trim());
+    mkdirSync(here, { recursive: true });
+    const args = [`--git-dir=${gitDir}`, `--work-tree=${tree}`, "check-ignore", "--no-index"];
+    const ask = (list) => {
+      const r = spawnSync("git", [...args, "-z", "--stdin"], {
+        cwd: here,
+        input: list.map((p) => `${p}\0`).join(""),
+        encoding: "utf8",
+        maxBuffer: GIT_MAX_BYTES,
+        env: gitEnv(),
+      });
+      // One rejected path fails the whole question: halve until it stands alone.
+      if (r.status === 128 && list.length > 1) {
+        const half = Math.ceil(list.length / 2);
+        return [...ask(list.slice(0, half)), ...ask(list.slice(half))];
+      }
+      return r.status === 0 ? r.stdout.split("\0").filter(Boolean) : [];
+    };
+    return new Set(ask(paths));
+  } finally {
+    rmSync(tree, { recursive: true, force: true });
+  }
+}
+
+/** Where this directory's TypeScript baselines are at the base, and whether the base records any. */
+function debtLayout(cwd, ref, moved) {
+  // A project with no quality.json that was moved, leaving a link behind, is found by its baselines instead.
+  const marker = /^(?:(.*)\/)?(?:lint-ratchet|eslint-suppressions)\.json$/;
+  // A base that records a baseline here did not move: another directory's counts, linked to this one, are not its bar.
+  const stayed = ref && TS_BASELINES.some(([file]) => baseFile(cwd, ref, file).text !== undefined);
+  const from = stayed ? null : (moved ?? (ref ? movedFrom(cwd, ref, marker) : null));
+  const recorded = TS_BASELINES.some(([file]) => baseBaseline(cwd, ref, from, file) !== undefined);
+  return { from, recorded };
+}
+
+function baseBaseline(cwd, ref, from, file) {
+  if (!ref) return undefined;
+  const at = from === null ? [cwd, file] : [repoTop(cwd), join(from, file)];
+  return baseFile(at[0], ref, at[1]).text;
+}
+
+/** What the TypeScript debt is judged on, as it is before any command runs. */
+function captureDebt(cwd, ref, moved, tip, commit) {
+  const layout = debtLayout(cwd, ref, moved);
+  const copies = Object.fromEntries(
+    TS_BASELINES.map(([file]) => [
+      file,
+      {
+        tree: workingCopy(cwd, file, true),
+        head: commit ? committedCopy(cwd, commit, file) : null,
+      },
+    ]),
+  );
+  const file = "eslint-suppressions.json";
+  const texts = [
+    copies[file].tree.text,
+    copies[file].head?.text,
+    baseBaseline(cwd, ref, layout.from, file),
+    baseBaseline(cwd, tip, layout.from, file),
+  ];
+  const paths = [...new Set(texts.flatMap(namedIn))];
+  return { ...layout, copies, files: filesSince(cwd, ref, layout.from, paths) };
+}
+
+/** The files a suppression file names; none when it is not an object, which the judgement itself reports. */
+function namedIn(text) {
+  try {
+    return Object.keys(JSON.parse(text));
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * The verdicts of the TypeScript baselines that exist here or at the base, or null when there is none. Once the base
+ * records either file, one it lacks counts as empty: adding it would otherwise set any bar. With `captured`, the copies
+ * taken before the commands are judged; without, the ones there now.
+ */
+function typescriptDebt(cwd, ref, moved, tip, tipName, commit, trackedFiles, captured = null) {
+  const { from, recorded } = captured ?? debtLayout(cwd, ref, moved);
+  // A base that could not be read is kept too: the change may have deleted the file. With no base at all, there is
+  // nothing to say about a file that is not here.
+  const verdicts = TS_BASELINES.map(([file, toCounts]) =>
+    judgeBaseline(cwd, ref, `--baseline ${file}`, from, tip, commit, {
+      toCounts,
+      ifAbsent: recorded ? "{}" : null,
+      checkFirst: true,
+      keyedByFile: file === "eslint-suppressions.json",
+      trackedFiles,
+      tipName,
+      copies: captured?.copies[file],
+      files: captured?.files,
+    }),
+  ).filter((v) => v.text !== null || v.fail || (ref && v.unknown));
+  if (!verdicts.length) return null;
+  return Object.fromEntries(
+    ["fail", "unknown", "note", "behind"].map((key) => [
+      key,
+      verdicts.flatMap((v) => v[key] ?? []).join("; "),
+    ]),
+  );
+}
+
+/** Two verdicts on the TypeScript debt, on the earlier copies and the current ones: whatever either found stands. */
+function eitherDebt(before, now) {
+  if (!before || !now) return before ?? now;
+  return Object.fromEntries(Object.keys(before).map((key) => [key, before[key] || now[key]]));
 }
 
 /** A ratchet command reads the baseline long after it was judged, with the tools run in between: hand it a copy. */
@@ -1121,7 +1574,7 @@ function holdBaseline(commands, { file, text }, cleanups) {
 // value, and a test pins it to that file whenever the file can be read. The comment table has no fallback: without it
 // no language is known and every non-blank line counts as source (the conservative reading).
 // BEGIN copied from limits.json by test/refresh.mjs
-export const DEFAULT_SOURCE_LIMIT = 400;
+export const DEFAULT_SOURCE_LIMIT = 600;
 export const DEFAULT_TOTAL_LIMIT = 2000;
 export const DEFAULT_MAX_FILES = null;
 export const DEFAULT_MAX_AGE_DAYS = 2;
@@ -2299,6 +2752,208 @@ function preflightReport(cwd, baseArg, env) {
   return out.join("\n");
 }
 
+// ------------------------------------------------------------------ agent hooks
+
+/** What Claude Code hands a hook on stdin; {} when there is nothing to read or it is not JSON. */
+function hookInput() {
+  if (process.stdin.isTTY) return {};
+  try {
+    const input = JSON.parse(readFileSync(0, "utf8"));
+    return input && typeof input === "object" ? input : {};
+  } catch {
+    return {};
+  }
+}
+
+/**
+ * Everything a session may have changed: since the merge base (committed, staged or not) and untracked files. `deleted`
+ * is what it removed: nothing to lint, but still a change (quality.json among them). Null when git could not answer.
+ */
+function sessionChanges(cwd, baseArg, env) {
+  const base = resolveBase(cwd, baseArg, env);
+  const from = (base && mergeBase(cwd, base)) || "HEAD";
+  const changed = changedSince(cwd, from);
+  const untracked = names(git(cwd, "ls-files", "--others", "--exclude-standard", "-z", "--"));
+  const deleted = names(
+    git(
+      cwd,
+      "diff",
+      "--relative",
+      "--name-only",
+      "--no-renames",
+      "--diff-filter=D",
+      "-z",
+      from,
+      "--",
+    ),
+  );
+  return changed && untracked && deleted
+    ? { files: [...new Set([...changed, ...untracked])], deleted }
+    : null;
+}
+
+/** What a session committed that no base can show: null when the base is there to compare with. */
+function unseenCommits(cwd, baseArg, env) {
+  const base = resolveBase(cwd, baseArg, env);
+  const from = base && mergeBase(cwd, base);
+  if (!from) return { base, comparable: false, what: "committed work (no base to compare with)" };
+  // A local base moves with the commits made on it: with HEAD still inside it, they cannot be told apart from old ones.
+  if (!hasRef(cwd, `refs/heads/${base}`) || git(cwd, "rev-parse", "HEAD").stdout.trim() !== from)
+    return null;
+  return {
+    base,
+    comparable: true,
+    what: `any commits already on ${base} (a local branch, with no origin copy to compare with)`,
+  };
+}
+
+/** The command that checks what a hook left out. `--fast` would not: it looks at staged files only. */
+const rerun = (unseen) =>
+  `node standards/check/check.mjs --full${unseen ? " --base <a commit from before this work>" : ""}`;
+
+/** A hook that exits 0 has its stderr dropped, so what was not checked is said where the person sees it. */
+function hookReport(unchecked, warned, size = "", unseen = null) {
+  const said = [
+    warned.length && `these advisory checks failed: ${warned.join(", ")}`,
+    unchecked.length && `these were not checked: ${unchecked.join(", ")}`,
+  ].filter(Boolean);
+  if (!said.length) {
+    if (size) console.log(size);
+    return;
+  }
+  const what = `The hook passed, but ${said.join("; and ")}. Run: ${rerun(unseen)} (it includes typecheck and tests).`;
+  console.log(JSON.stringify({ systemMessage: size ? `${what} ${size}` : what }));
+}
+
+/**
+ * The Stop hook: the fast check over what the session changed. Exit 2 keeps the agent working; it does so once: when
+ * Claude Code says it is already continuing because of a stop hook, this reports and lets it stop.
+ */
+function stopHook(o, input, cwd, env, cleanups) {
+  const again = input.stop_hook_active === true;
+  // Outside a repository nothing says what changed, so the whole directory is checked.
+  const changes = isRepo(cwd) ? sessionChanges(cwd, o.base, env) : null;
+  const size = sizeAlarm(cwd, o.base, env);
+  const unchecked = [];
+  const warned = [];
+  const unseen = changes && unseenCommits(cwd, o.base, env);
+  // With no base to compare with the ratchet cannot be verified, which strict_missing fails on a clean tree as on a
+  // changed one. A base that is there but shares no history still says whether it asked for that.
+  const strictAndBaseless =
+    unseen &&
+    !unseen.comparable &&
+    (loadConfig(cwd).raw?.strict_missing === true ||
+      (unseen.base && setAt(cwd, unseen.base, "strict_missing")));
+  const code =
+    changes && !changes.files.length && !changes.deleted.length && !strictAndBaseless
+      ? 0
+      : mainRun(
+          { ...o, mode: "fast", hook: { scope: changes?.files ?? null, unchecked, warned } },
+          cwd,
+          env,
+          cleanups,
+        );
+  if (unseen) unchecked.push(unseen.what);
+  const touched = changes && (changes.files.length || changes.deleted.length);
+  if (code === 0) hookReport(unchecked, warned, size, unseen);
+  else if (again) {
+    console.log(
+      JSON.stringify({
+        systemMessage: `The fast check still fails after one retry, so the agent was let stop. Run: ${rerun(unseen)}. ${size}`,
+      }),
+    );
+    return 0;
+  } else if (changes && !touched)
+    console.error(
+      `${size}\nThe fast check failed, and nothing is uncommitted. Tell the person what it reports before you finish.`,
+    );
+  else
+    console.error(
+      `${size}\nThe fast check failed on the files changed here. Fix what it reports before you finish.`,
+    );
+  return code === 0 ? 0 : 2;
+}
+
+/**
+ * The hook after an edit: lint and type-check for the language of the edited file. It runs only where quality.json sets
+ * "edit_hook": true, which is for a repository that already passes: elsewhere every edit would report old debt.
+ */
+function editHook(o, input, cwd, env, cleanups) {
+  const path = input.tool_input?.file_path;
+  const cfg = loadConfig(cwd);
+  if (typeof path !== "string") return 0;
+  // On in the working tree or where the branch left the base: an edit to quality.json must not switch this off without a word.
+  if (cfg.raw?.edit_hook !== true && !editHookAtBase(cwd, o.base, env)) return 0;
+  let file;
+  try {
+    file = relative(realpathSync(cwd), realpathSync(isAbsolute(path) ? path : join(cwd, path)));
+  } catch {
+    return 0;
+  }
+  if (file === ".." || file.startsWith(`..${sep}`) || isAbsolute(file)) return 0;
+  const langs = detectLanguages(cwd);
+  const lang = langs.find((l) => EXT[l].test(file));
+  if (!lang) {
+    hookReport(
+      unmanifested([file], langs).map((l) => `${l} (no manifest for it in this directory)`),
+      [],
+    );
+    return 0;
+  }
+  const unchecked = [];
+  const warned = [];
+  const code = mainRun(
+    {
+      ...o,
+      mode: "fast",
+      only: ["lint", "typecheck"],
+      hook: { scope: [file.split(sep).join("/")], lang, unchecked, warned },
+    },
+    cwd,
+    env,
+    cleanups,
+  );
+  if (code === 0) hookReport(unchecked, warned);
+  return code === 0 ? 0 : 2;
+}
+
+function editHookAtBase(cwd, baseArg, env) {
+  const base = resolveBase(cwd, baseArg, env);
+  // The merge base, not the base's tip: a branch cut before the base turned the hook on has switched nothing off.
+  const from = base && (mergeBase(cwd, base) || base);
+  return Boolean(from) && setAt(cwd, from, "edit_hook");
+}
+
+/** Whether quality.json at `ref` sets `key` to true; false when there is none or it cannot be read. */
+function setAt(cwd, ref, key) {
+  try {
+    return JSON.parse(baseFile(cwd, ref, ".github/quality.json").text)[key] === true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Runs a hook to its exit contract: 0 or 2, never another code. A checker that threw has checked nothing, so it blocks,
+ * except on the retry of a stop, which is let through and told why.
+ */
+function runHook(hook, o, cwd, env, cleanups) {
+  const input = hookInput();
+  try {
+    return hook(o, input, cwd, env, cleanups);
+  } catch (e) {
+    const why = `the check could not run (${String(e?.message || e)
+      .split("\n")[0]
+      .slice(0, 120)})`;
+    if (input.stop_hook_active !== true) {
+      console.error(`${why}. Fix this before you finish.`);
+      return 2;
+    }
+    console.log(JSON.stringify({ systemMessage: `The agent was let stop, but ${why}.` }));
+    return 0;
+  }
+}
+
 // ------------------------------------------------------------------------- main
 
 const HELP = `usage: node check.mjs [mode] [options]
@@ -2311,12 +2966,15 @@ modes (default: everything except mutation)
   --mutation    also run the diff-scoped mutation step (opt-in, advisory unless quality.json says otherwise)
   --preflight   branch fresh? tools present? quality.json and limits; always exits 0
   --size-alarm  one line: running diff against the PR size limit; always exits 0
+  --stop-hook   for an agent's Stop hook: --fast over what the session changed; exit 2 (once) while it fails
+  --edit-hook   for an agent's PostToolUse hook: lint and type-check the edited file's language, exit 2 on failure;
+                runs only where quality.json sets "edit_hook": true
 
 options
   --base REF       branch to judge against (default: GITHUB_BASE_REF, else origin/HEAD, main, master)
   --advisory       report failures but exit 0
   --enforce        nothing passes unchecked (the CI enforce lane): a base that cannot be compared with exits 2, strict_missing
-                   is on unless the base says otherwise, a tool that does not answer fails, and so does a run of no step
+                   is on whatever quality.json says, a tool that does not answer fails, and so does a run of no step
   --json           machine-readable summary on stdout (command output goes to stderr)
   --summary-file F append a markdown summary (use $GITHUB_STEP_SUMMARY in CI)
   --help
@@ -2334,6 +2992,8 @@ function parseArgs(argv) {
     summaryFile: "",
     preflight: false,
     sizeAlarm: false,
+    stopHook: false,
+    editHook: false,
     help: false,
     only: null,
   };
@@ -2349,6 +3009,8 @@ function parseArgs(argv) {
     else if (a === "--enforce") o.enforce = true;
     else if (a === "--preflight") o.preflight = true;
     else if (a === "--size-alarm") o.sizeAlarm = true;
+    else if (a === "--stop-hook") o.stopHook = true;
+    else if (a === "--edit-hook") o.editHook = true;
     else if (a === "--help" || a === "-h") o.help = true;
     else if (a === "--only") {
       if (!argv[i + 1]) bad.push("--only needs a value");
@@ -2375,7 +3037,14 @@ function parseArgs(argv) {
 export function main(argv, cwd = process.cwd(), env = process.env) {
   const cleanups = [];
   try {
-    return mainRun(argv, cwd, env, cleanups);
+    const { o, bad } = parseArgs(argv);
+    if (bad.length) {
+      console.error(`check: ${bad.join("; ")}\n\n${HELP}`);
+      return 2;
+    }
+    if (o.stopHook) return runHook(stopHook, o, cwd, env, cleanups);
+    if (o.editHook) return runHook(editHook, o, cwd, env, cleanups);
+    return mainRun(o, cwd, env, cleanups);
   } finally {
     for (const d of cleanups) {
       try {
@@ -2387,12 +3056,9 @@ export function main(argv, cwd = process.cwd(), env = process.env) {
   }
 }
 
-function mainRun(argv, cwd, env, cleanups) {
-  const { o, bad } = parseArgs(argv);
-  if (bad.length) {
-    console.error(`check: ${bad.join("; ")}\n\n${HELP}`);
-    return 2;
-  }
+function mainRun(o, cwd, env, cleanups) {
+  enforced = Boolean(o.enforce);
+  probed.clear();
   if (o.help) {
     console.log(HELP);
     return 0;
@@ -2463,7 +3129,11 @@ function mainRun(argv, cwd, env, cleanups) {
   const ratcheted = baseRaw
     ? ratchet(baseRaw, cfgFile.raw, o.enforce)
     : { violations: [], effective: withDefaults(cfgFile.raw, o.enforce) };
-  const cfg = ratcheted.effective;
+  // Where the check is enforced, no quality.json may let a step that could not run pass.
+  const cfg = {
+    ...ratcheted.effective,
+    strict_missing: o.enforce || ratcheted.effective.strict_missing,
+  };
 
   const stepsWanted = o.only ? [...o.only] : [...MODES[mode], ...(o.mutation ? ["mutation"] : [])];
   // test is planned before coverage whatever order --only names them in, since one can stand in for the other.
@@ -2472,14 +3142,18 @@ function mainRun(argv, cwd, env, cleanups) {
     stepsWanted.splice(coverageAt, 1);
     stepsWanted.splice(stepsWanted.indexOf("test") + 1, 0, "coverage");
   }
-  const langs = detectLanguages(cwd);
+  const langs = o.hook?.lang ? [o.hook.lang] : detectLanguages(cwd);
   const rows = [];
-  const toStderr = o.json;
+  // A hook's caller reads stderr: everything a hooked run prints goes there.
+  const toStderr = o.json || Boolean(o.hook);
   const say = (s) => (toStderr ? console.error(s) : console.log(s));
 
   let scope = null,
     scopeName = "";
-  if (mode === "fast" && repo) {
+  if (o.hook) {
+    scope = o.hook.scope;
+    scopeName = "session's";
+  } else if (mode === "fast" && repo) {
     scope = stagedFiles(cwd);
     scopeName = "staged";
   } else if (cfg.lint_scope === "diff" && repo && mb) {
@@ -2504,10 +3178,15 @@ function mainRun(argv, cwd, env, cleanups) {
     extra.QUALITY_CHANGED_FILES_FILE = changedFile;
   }
   const refusedEnv = [];
-  const env2 = childEnv(env, extra, refusedEnv);
+  const droppedEnv = [];
+  const env2 = childEnv(env, extra, refusedEnv, droppedEnv);
   for (const k of new Set(refusedEnv))
     say(
       `note: CHECK_PASS_ENV names ${k.slice(0, 60)}, which looks like a secret: it is not passed to the commands`,
+    );
+  for (const k of new Set(droppedEnv))
+    say(
+      `note: CHECK_PASS_ENV names ${k.slice(0, 60)}, which --enforce does not pass to the commands`,
     );
 
   // A floor only counts where something enforces it. check.mjs enforces coverage_lines for
@@ -2538,6 +3217,46 @@ function mainRun(argv, cwd, env, cleanups) {
   const delegated = new Map(); // languages whose test step is run by their coverage step
   let executed = 0; // steps whose command ran to an answer
   const nothingToDo = new Set(); // rows with no changed file of their language
+
+  if (o.enforce && mb)
+    for (const language of droppedLanguages(cwd, mb, langs))
+      rows.push({
+        language,
+        step: "manifest",
+        status: "missing",
+        detail: `the base has ${MANIFESTS[language].join(" or ")} and this tree does not, but its source files remain`,
+      });
+
+  // A repository's own scripts can rewrite a baseline, remove the files it names, commit over HEAD or move the base, so
+  // what is judged is taken before the first command. Git's names for commits are pinned for the same reason.
+  const headCommit =
+    (repo && git(cwd, "rev-parse", "--verify", "--quiet", "HEAD^{commit}").stdout.trim()) || null;
+  // The index too: a file a command adds to it would be in neither commit, and its counts in neither side.
+  const trackedFiles = names(git(cwd, "ls-files", "-z"));
+  const tipCommit =
+    base && git(cwd, "rev-parse", "--verify", "--quiet", `${base}^{commit}`).stdout.trim();
+  const baseCommit = mb || tipCommit;
+  const judging = stepsWanted.includes("ratchet") && !cfg.skip.includes("ratchet");
+  // TypeScript's copies are judged at the ratchet step, when the files a command generates exist.
+  const captured =
+    judging && langs.includes("typescript")
+      ? captureDebt(cwd, baseCommit, was, tipCommit, headCommit)
+      : null;
+  const verdicts = new Map(
+    (judging ? langs.filter((l) => l !== "typescript" && ONLY.ratchet.includes(l)) : []).map(
+      (l) => [
+        l,
+        judgeBaseline(
+          cwd,
+          baseCommit,
+          LANG_DIR[l] ? loadLang(scriptDir, l).commands?.ratchet : undefined,
+          was,
+          base,
+          headCommit,
+        ),
+      ],
+    ),
+  );
 
   for (const lang of langs) {
     let pkg = {};
@@ -2600,9 +3319,32 @@ function mainRun(argv, cwd, env, cleanups) {
         delegated.set(lang, row);
         continue;
       }
+      if (step === "ratchet" && lang === "typescript") {
+        const debtOf = (copies) =>
+          typescriptDebt(cwd, baseCommit, was, tipCommit, base, headCommit, trackedFiles, copies);
+        // The current copies are judged too: a command must not leave a raised one behind.
+        const debt = eitherDebt(debtOf(captured), debtOf(null));
+        if (!debt) {
+          rows.pop();
+          continue;
+        }
+        row.status = debt.fail
+          ? "fail"
+          : debt.unknown
+            ? cfg.strict_missing
+              ? "missing"
+              : "warn"
+            : debt.behind
+              ? "warn"
+              : "pass";
+        row.detail = [debt.fail, debt.unknown, debt.note, debt.behind].filter(Boolean).join("; ");
+        if (row.status !== "missing") executed++;
+        soften(row, step);
+        continue;
+      }
       let baseline = {};
       if (step === "ratchet") {
-        baseline = baselineCheck(cwd, mb || base, ctx.toml?.commands?.ratchet, was, base);
+        baseline = verdicts.get(lang);
         if (baseline.fail) {
           row.status = "fail";
           row.detail = baseline.fail;
@@ -2674,6 +3416,15 @@ function mainRun(argv, cwd, env, cleanups) {
     }
   }
 
+  o.hook?.unchecked.push(
+    ...rows.filter((r) => r.status === "missing").map((r) => `${r.language} ${r.step}`),
+    ...uncovered(cwd, o.hook.scope, langs),
+  );
+
+  o.hook?.warned.push(
+    ...rows.filter((r) => r.status === "warn").map((r) => `${r.language} ${r.step}`),
+  );
+
   // ---- summary
   const label = {
     delegated: "DELEGATED",
@@ -2689,8 +3440,11 @@ function mainRun(argv, cwd, env, cleanups) {
   );
   const problems = [...ratcheted.violations];
   // Fail closed in one direction only: a head file that asks for strict_missing is believed when the base cannot be read.
-  if (unverified && cfgFile.raw && cfgFile.raw.strict_missing === true)
+  // A hook outside Git has no base to compare with, and the agent cannot make one: it is named, not failed.
+  if (o.hook && !repo) o.hook.unchecked.push("the ratchet (not a Git repository)");
+  else if (unverified && cfgFile.raw && cfgFile.raw.strict_missing === true)
     problems.push(`strict_missing: the ratchet could not be verified (${unverified})`);
+  else if (o.hook && unverified) o.hook.unchecked.push(`the ratchet (${unverified})`);
   if (!langs.length) {
     say(
       "check: no supported language found (looked in this directory for package.json, pyproject.toml/setup.py/setup.cfg/requirements.txt, Cargo.toml, go.mod)",

@@ -31,6 +31,45 @@ Flags: `--standards <dir>` (default: the `standards/` directory this script live
 
 Text that comes from the target repository is printed with its control characters escaped.
 
+## Adopting a Node repository
+
+`adopt.ts` does the whole first adoption in one run, and can be run again:
+
+```sh
+node standards/sync/adopt.ts --target ../some-repo --commit --verbatim path/to/a/copied-file.ts
+```
+
+It runs this sync without the agent configuration, merges `package.json`, records the debt baseline once, and adds a
+`quality` job that `ci-gate` needs, with a step of its own at the end of `ci-gate` that fails when any needed job failed or
+was cancelled, so the gate's other steps do not have to be judged. The job is pinned to the commit on `main` that the standards checkout grew from. The shared check it runs holds the recorded
+debt: a pull request that raises a count fails. The header of `adopt.ts` lists its options and exit codes. Node repositories with a `package.json` at
+the root and a `ci-gate` job only.
+
+The script also adds npm `overrides` for versions the kit's tools pull in that the security scan rejects (the list and
+why are in `adopt.ts`). A repository's own override is kept. Adopting by hand with `package-fragment.mjs` needs them too.
+
+It refuses, before changing anything:
+
+- a workflow where `ci-gate` does not run `if: always()` and nothing more, has `continue-on-error`, has no one-line
+  `needs:` or no block list of steps, or already calls the quality action in a way the script did not write;
+- a repository without a root `.nvmrc`, whatever its CI workflow pins;
+- a repository whose own hooks already extend another file;
+- a file of the repository's own where the sync needs to put the checker or a shared config;
+- another format of the Biome or knip configuration where the script has to edit it;
+- a symlink where the script would write.
+
+It keeps the repository's Biome overrides and rule options, its Stryker and typed ESLint configurations, the bytes
+of `.claude/settings.json` and any coverage floor it already set. What it does change in the repository's own settings:
+
+- a Stryker command of exactly `node --test` becomes `npm test`, so mutation tests run what the test script runs,
+  a build before the tests included;
+- on the first adoption, a Biome rule that fails today becomes a warning, held by the count baseline;
+- a package the kit replaces with an alias (TypeScript) gets the alias where it is listed.
+
+It sets a coverage floor only for a `node --test` repository with a `src` folder, whose `test:coverage` passes
+`QUALITY_COVERAGE_LINES` to Node (the one the script writes, or the repository's own) and whose report lists every
+source file there.
+
 ## What it manages
 
 `manifest.json` lists the files per language. Each file has a mode:
@@ -122,6 +161,9 @@ before the region.
 The sync changes an existing region in one case only: a table that has moved from the block to the repo-owned source
 (the Python coverage report table) is added to the end of the region when the file no longer has it, on a block update
 or a block put back, so a repository synced before the move never loses the floor it carries.
+A table header takes the keys that follow it, so where the usual place would move one of the repository's keys into
+another table, the table goes further down; when no place keeps them all, the file is `blocked` and nothing is written.
+The same holds for a block update on its own: it is not written if a key of the repository's would change table.
 
 Line endings are not part of a block's version: a whole-file CRLF/LF conversion, or a lone CR at the end of a block line, is not counted as an edit.
 
@@ -150,7 +192,7 @@ starts from, so there is one copy of every standard.
 | `append-pending` | an `append-if-absent` file has no block yet and nothing conflicting: `--write` appends |
 | `append-outdated` | the block is intact but the standard's version has moved on: `--write` replaces what is between the markers |
 | `orphaned` | a managed file left over from another profile: kept, reported, never deleted, not drift; the lock remembers what was shipped (`left_behind`), so going back to that profile updates an untouched copy |
-| `blocked` | a managed file the lock does not track is already there and differs (the repo's own), the repo has another config for the same tool, `.claude/settings.json` exists and is not exactly the approved hooks-only content (other keys, or different hooks) or the check script its hooks run is not going to be the standard's, or an `append-if-absent` file conflicts, would repeat a table, has an edited or damaged block, or is missing without `create`; never overwritten, listed for a human with the reason |
+| `blocked` | a managed file the lock does not track is already there and differs (the repo's own), the repo has another config for the same tool, `.claude/settings.json` is neither what the lock says the sync wrote nor exactly the approved hooks-only content (other keys, or different hooks) or the check script its hooks run (or the rule file the ESLint config loads) is not going to be the standard's, or an `append-if-absent` file conflicts, would repeat a table, has an edited or damaged block, or is missing without `create`; never overwritten, listed for a human with the reason |
 | `orphan` | the lock lists a file the standard no longer manages; dropped from the lock, the file is kept |
 
 `--write` overwrites `missing`, `outdated`, `locally-edited` and `diverged` files, and names each one,
@@ -168,13 +210,20 @@ To accept the standard for a file of the repo's own, delete the file and run the
   carries the pull requests has no Workflows permission either, so GitHub itself would refuse such a push.
 - **It never follows a symlink** (the file, or `.github` or `.claude` above it) and never deletes a file.
 - **A hand-edited lock cannot widen the allow-list**: lock entries are checked the same way.
-- **`.claude/settings.json` holds only two fixed hooks.** The standard's copy is validated on every run: the only key group is
-  `hooks`; only `SessionStart` (preflight) and `Stop` (size alarm) with their one fixed command each. Any `permissions`,
+- **`.claude/settings.json` holds only three fixed hooks.** The standard's copy is validated on every run: the only key group is
+  `hooks`; only `SessionStart` (preflight), `PostToolUse` on `Edit|Write` (the edit check, which does nothing until
+  `quality.json` turns it on) and `Stop` (the fast check) with their one fixed command each. Any `permissions`,
   `allow`, `deny`, `env`, `model` or other key, or a different command, makes the run fail before anything is written.
   A repo's own settings file that differs from it in any way, other keys or other hooks, is `blocked`, not replaced.
+  The hooks do not run in Project threads or multi-repository sessions: installing them gates nothing there.
 - **The hooks are not installed beside another script.** While `standards/check/check.mjs` is `blocked`, or kept different
   by `--keep-local`, `.claude/settings.json` is `blocked` too and is written after the script on every other run. Hooks
   that are already there are reported the same way; the sync never removes them.
+- **The ESLint config is not installed beside other rules.** `eslint.shared.mjs` loads
+  `standards/lint/match-rules.ts`, so it is treated the same way while that file is not going to be the standard's.
+  `match-rules.ts` imports `standards/lint/closed-types.ts` and is held back with it in the same way.
+  The ESLint entry points a repository gets as seeds import that config, so a missing one is not written while the
+  config is `blocked`, or when the config is not there as planned at the time of the write.
 - **What a write was decided on is read again before it.** A managed file or seed that changed or appeared since the
   plan is left as it is, a lock another run wrote is not replaced, and a refused file is listed as blocked (exit 3); a
   seed that has appeared is simply the repository's and is passed over. A file that was absent is created by a hard

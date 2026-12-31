@@ -22,7 +22,7 @@ and the pinned ast-grep version come from `versions.toml` there. ast-grep is
 checked against that pin and reported MISSING on a mismatch; this script makes
 no network call, so it never installs it. Go's `arch` step runs only for a
 repository that has a `.go-arch-lint.yml`. In a repository with a `uv.lock`,
-Python's own commands are looked for, and run, through `uv run --frozen` first.
+Python's own commands are looked for through `uv run --frozen` first, and run through it (`--locked` under `--enforce`). Under `--enforce`, every Python step there first needs `uv lock --check` to pass, so an outdated, unreadable or unmanaged (`[tool.uv] managed = false`) project fails (a step refused that way never passes: if the check succeeds when run again, the step still fails); deleting `uv.lock` is not caught; only the `UV_` variables that say where to fetch, cache and find Python, or what not to build, are passed on (one that `CHECK_PASS_ENV` names and is dropped gets a note); and it runs the Rust lint with `CARGO_BUILD_WARNINGS=deny`, as CI does: from Cargo 1.100, a workspace member that inherits no `[workspace.lints]` then fails. Older Cargo passes it. `CARGO_BUILD_WARNINGS=deny` fails on every warning, rustc and Clippy ones included: a caller of `rust-ci.yml` whose `clippy-args` lack `-D warnings` now fails on those too.
 
 A command that is not installed is MISSING. One that is installed and itself
 exits with the shell's "not found" code has failed.
@@ -57,12 +57,28 @@ created once, with `--init`, in a reviewed commit, and the row says so. When
 nothing could be compared (no baseline, unusable input) the row is a warning,
 and a failure where `strict_missing` is on.
 
-The command is handed a copy of the file as it was checked, so a change made to
-it while the tools run does not move the bar. The copy compared with is the one
-where the branch left the base. A branch behind a base that has since lowered a
-count is warned, not failed: run the enforce lane on the pull request's merge
-commit (what `actions/checkout` gives a `pull_request` workflow by default),
-where that is the base's latest.
+For TypeScript the step compares `lint-ratchet.json` and `eslint-suppressions.json` (summed per rule, so a moved file
+adds nothing) with the base in the same way; once the base has either file, one it lacks counts as empty. It runs no command: the repository's own lint scripts hold the code to
+those files. A repository with neither has no row. A suppression counts only while its file exists, so an entry
+left behind by a deleted file is no allowance for another, and a baseline that is a link is refused.
+A suppression that names its file through a directory link is refused: remove that entry.
+
+Two limits follow from comparing with the base. The change that first records
+either TypeScript file is accepted with whatever counts it holds, so review
+them. And a file that is already unreadable on the base branch cannot be
+repaired by a pull request: the row is `MISSING`, which `--enforce` fails.
+
+Every baseline is taken before the first command runs, in two copies: the working tree's and the one committed at
+`HEAD`. A repository's scripts (an install script included) can rewrite the file in the working tree, so neither copy
+may be above the base: an uncommitted raise fails, and so does a committed one until its fix is committed. A baseline
+committed as a link is refused. So is a first committed baseline that cannot be read, in any language. The list of
+tracked files is taken before the commands, and Git's replace refs are ignored. TypeScript's copies are judged after
+the commands, when the files they generate exist: a file counts if it was there before, or if the base commit's
+`.gitignore` files ignore it and it is there now. The copies there then are judged too, and a failure from either
+stands. The command is handed a copy of the file as it was checked. The copy compared with is the one where the branch
+left the base. A branch behind a base that has since lowered a count is warned, not failed: run the enforce lane on
+the pull request's merge commit (what `actions/checkout` gives a `pull_request` workflow by default), where that is
+the base's latest.
 
 ## Narrowed runs
 
@@ -100,6 +116,21 @@ tests, and the `non_source` groups; the total sums every line outside `exclude`.
 What each group applies to, and every limit, is in `limits.json`; read it there.
 It starts git a fixed number of times, however many files changed.
 
+## Agent hooks
+
+`--stop-hook` runs `--fast` over what the session changed (since the merge base,
+committed or not, and untracked files) and exits 2 while it fails, which keeps
+the agent working. It does that once: on the next stop it reports and lets the
+agent go, so a fault it cannot fix does not wedge the session.
+
+`--edit-hook` runs lint and type-check for the language of the file just edited
+and exits 2 on failure. It does nothing unless `quality.json` sets
+`"edit_hook": true`. Set that only once the repository passes both; turning it
+off again is refused by the ratchet. See `agent-hook.md`.
+
+Neither hook is a gate: repository hooks do not run in Project threads or
+multi-repository sessions, so nothing may rely on them.
+
 ## Where it lives
 
 The one canonical path in a repository is `standards/check/check.mjs`. The
@@ -121,10 +152,12 @@ passes) it exits 2; without it, or with `--advisory`, it is a warning and the
 exit code is unchanged.
 
 `--enforce` also closes the other ways to pass without checking: `strict_missing`
-is on unless the base commit's file turns it off, a tool that gives no answer in
+is on whatever either file says, a tool that gives no answer in
 time fails, and so does a run in which no step ran (except under `lint_scope`
 `diff`, when the change holds no file for any step asked for). `--fast` looks at staged
 files, which a CI checkout does not have, so the enforce lane needs another mode.
+It also fails a language whose manifest the base has and the branch deleted while
+its source files remain, and a Go repository that deleted `.go-arch-lint.yml`.
 
 ## Floors and the environment contract
 

@@ -154,6 +154,15 @@ a deliberate choice, not an oversight.
 
 ## Light lane
 
+**Closed since 25 December 2026.** Nothing serves `tankster-light` labels, and
+the dispatcher's hourly check kept reopening the organisation variable, so jobs
+sat queued. The shared workflows no longer read `CI_LIGHT_RUNNER`: every job
+runs on `runs-on`, else `CI_RUNNER`, else `ubuntu-latest`. The `light` input is
+accepted and ignored. The rest of this section describes the lane for when it
+is reopened: restore the clause in each workflow and, in
+`tests/light-lane/test_light_lane_lint.py`, assert `CONTRACT` instead of
+`CLOSED` for the shipped workflows.
+
 GitHub-hosted minutes are spent, and the Cloud Build fallback (`tankster-gcb`)
 has a free tier of its own that runs out too. The light lane adds a second
 free pool: one-job runners on Cloud Run Jobs (`gh-light-runner` in
