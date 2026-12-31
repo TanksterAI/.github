@@ -145,6 +145,10 @@ const qualityJob = (ref: string) => `  # The organisation's shared check, run fr
 
 `;
 
+// The comments that introduce what comes next, at the end of a stretch of the workflow: from the first one
+// indented two spaces or less with no content after it, whatever the depth of the lines that follow.
+const INTRO = /(?<=^|\n) {0,2}#[^\n]*(?:\n[ \t]*(?:#[^\n]*)?)*$/;
+
 /**
  * Where a job's own lines start and end. It ends at the next content indented two spaces or less. A comment there
  * ends it only if no content of the job follows: YAML would still give that content to the job's last key.
@@ -155,9 +159,7 @@ function jobSpan(yaml: string, name: string): { start: number; end: number; text
   const from = head.index + head[0].length;
   const next = /\n {0,2}[^\s#]/.exec(yaml.slice(from));
   const until = next ? from + next.index + 1 : yaml.length;
-  // From the first comment at that depth with no content after it, the lines introduce what comes next,
-  // whatever their own depth.
-  const trailing = /(?<=\n) {0,2}#[^\n]*(?:\n[ \t]*(?:#[^\n]*)?)*$/.exec(yaml.slice(head.index, until));
+  const trailing = INTRO.exec(yaml.slice(head.index, until));
   const end = trailing ? head.index + trailing.index : until;
   return { start: head.index, end, text: yaml.slice(head.index, end) };
 }
@@ -249,8 +251,8 @@ export function addQualityJob(yaml: string, ref: string): string {
     throw new Error("the workflow already calls the shared quality action in a way this script did not write: remove that job or step, then run again");
   }
   if (job) throw new Error('the workflow already has another job called "quality"');
-  // The comment lines above ci-gate belong to it, so the new job goes before them.
-  const before = gated.slice(0, gate.start).replace(/(?<=^|\n) {2}#[^\n]*\n(?:[ \t]*#[^\n]*\n)*$/, "");
+  // The comments above ci-gate belong to it, so the new job goes before them.
+  const before = gated.slice(0, gate.start).replace(INTRO, "");
   return before + fresh + gated.slice(before.length);
 }
 

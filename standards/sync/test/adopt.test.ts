@@ -417,6 +417,14 @@ test("a deeper comment among a job's intro comments stays with them, and the wor
   assert.equal(addQualityJob(detailLast, "a".repeat(40)), detailLast);
 });
 
+test("the quality job goes above all of ci-gate's comments, at whatever depth and across blank lines", () => {
+  for (const intro of ["# The required check.\n  ci-gate:", " # The required check.\n  ci-gate:", "  # The required check.\n\n  ci-gate:"]) {
+    const once = addQualityJob(workflow.replace("  # The required check.\n  ci-gate:", () => intro), "a".repeat(40));
+    assert.ok(once.includes(`\n${intro}`), once);
+    assert.equal(addQualityJob(once, "a".repeat(40)), once);
+  }
+});
+
 test("the last lines of a script stay in it, blank lines and all", () => {
   const script = "- run: |\n          cat <<'END'\n\n          # a heading\n\n          # another\n";
   const out = addQualityJob(workflow.replace(/- if: contains[^]*$/, script), "a".repeat(40));
