@@ -75,15 +75,28 @@ repaired by a pull request: the row is `MISSING`, which `--enforce` fails.
 committed at `HEAD` too: a loosened, linked or invalid committed copy fails however the working tree reads, and so does
 a deleted one when its absence loosens what the base set.
 
-What Ruff, mypy and coverage look at is held to where the branch left the base, in the same two copies
-(`pyproject.toml`, `ruff.toml`, `.ruff.toml`, `ruff-ratchet.toml`, `mypy.ini`, `.mypy.ini`, `.coveragerc`). These fail:
-a Ruff rule no longer selected, preview turned off, a new ignore, per-file ignore or exclude, a changed `extend` or
-`include`, a raised `max-*` limit, mypy `files` or coverage `source` that covers less, a new mypy `exclude` or coverage
-`omit`, and a `mypy.ini` that replaces `[tool.mypy]`. Tightening passes, and so does a tool's first settings. There is
-no switch: a loosening that is wanted, including one from a newer standard, needs someone to merge past the red check.
-Comparing needs a `python3` or `python` of 3.11 or later, only when one of those files changed; without it the ratchet
-is not verified. Not compared: mypy's strictness and `overrides`, `# noqa` and `# pragma: no cover` comments, and Ruff
-configuration files below the run's directory.
+What Ruff, mypy and coverage look at is held to where the branch left the base, in the same two copies. For each tool
+the file it would actually read is compared (`ruff.toml` or `pyproject.toml`, `mypy.ini`, `.coveragerc`, `setup.cfg`,
+`tox.ini`, with what Ruff's `extend` names, and `ruff-ratchet.toml`). **A setting that differs from the base fails,
+unless it is one of these:**
+
+- a selected rule or enabled mypy error code added; an ignore, exclude or omit removed; a wider Ruff `include`;
+- a `max-*` limit or `line-length` lowered, `fail_under` raised, a mypy `strict`, `warn_*` or `disallow_*` flag or
+  coverage `branch` turned on;
+- mypy `files` or coverage `source` that covers as much or more. A path that is gone may leave the list when every
+  Python file added since is still covered;
+- a per-file ignore that follows a file renamed with nothing changed in it;
+- settings that only shape the output (`[format]`, Ruff `src` and `isort.known-first-party`, report display).
+
+A new or changed `.ignore` file, or a changed `.gitignore` that names a tracked Python file, fails too. A tool's first
+settings pass. There is no switch: any other change that is wanted (a new `target-version`, a mypy override, a newer
+standard) needs someone to merge past the red check. Under `explicit-preview-rules`, broaden a selector by adding the
+shorter code beside the old one. Comparing needs a `python3` or `python` of 3.11 or later, only when such a file
+changed; without it the ratchet is not verified.
+
+Not compared: `# noqa`, `# type: ignore` and `# pragma: no cover` comments; command-line flags (pytest `addopts`
+included); configuration and ignore files below or above the run's directory, and git's own exclude files; an `extend`
+target outside that directory, or one that changes and does not end in `.toml`.
 
 Every baseline is taken before the first command runs, in two copies: the working tree's and the one committed at
 `HEAD`. A repository's scripts (an install script included) can rewrite the file in the working tree, so neither copy
