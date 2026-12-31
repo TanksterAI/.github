@@ -233,7 +233,7 @@ def main(argv: list[str] | None = None) -> int:
             else FORMATS[args.format](text)
         )
         baseline = load_baseline(args.baseline)
-    except (ValueError, KeyError, TypeError) as exc:  # JSONDecodeError is a ValueError
+    except (OSError, ValueError, KeyError, TypeError) as exc:  # JSONDecodeError is a ValueError
         err(f"ratchet: cannot read input: {exc}")
         return 2
 

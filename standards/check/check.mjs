@@ -553,16 +553,16 @@ const missing = (tool, why) => ({
 let probeLimit = PROBE_TIMEOUT_MS;
 const probed = new Map();
 let silent = []; // probes that gave no answer in time since the list was last emptied: "not installed" is not known of them
-function probe(cwd, cmd, args = ["--version"]) {
+function probe(cwd, cmd, args = ["--version"], extra = {}) {
   const line = [...cmd, ...args].join(" ");
-  const key = `${cwd}\0${line}`;
+  const key = `${cwd}\0${line}\0${JSON.stringify(extra)}`;
   if (!probed.has(key))
     probed.set(
       key,
       spawnSync(cmd[0], [...cmd.slice(1), ...args], {
         cwd,
         encoding: "utf8",
-        env: childEnv(process.env),
+        env: childEnv(process.env, extra),
         timeout: probeLimit,
         // A tool that ignores SIGTERM must not outlast the limit.
         killSignal: "SIGKILL",
@@ -578,6 +578,17 @@ function pyTool(cwd, tool) {
   for (const c of [...uv, [tool], ["python3", "-m", tool], ["python", "-m", tool]])
     if (probe(cwd, c)) return c;
   return null;
+}
+
+/** Whether [tool.mypy] sets `files`: looked for up to the next table header, past any array before it. */
+function setsMypyFiles(toml) {
+  let inside = false;
+  for (const line of toml.split("\n")) {
+    const header = /^\[\[?\s*([^\]]*?)\s*\]\]?\s*(#.*)?$/.exec(line.trimEnd());
+    if (header) inside = header[1] === "tool.mypy";
+    else if (inside && /^\s*files\s*=/.test(line)) return true;
+  }
+  return false;
 }
 
 // ------------------------------------------------------------------ rust commands
@@ -801,7 +812,9 @@ function tomlPlan(lang, step, ctx) {
   // As the Clippy step in rust-ci.yml: a member that inherits no workspace lints is a Cargo warning, not a Clippy one.
   if (lang === "rust" && step === "lint" && ctx.enforce) env.CARGO_BUILD_WARNINGS = "deny";
   if (lang === "rust") {
-    if (!probe(cwd, ["cargo"])) return missing("cargo");
+    // A component is asked of the toolchain the step runs on, not whichever rustup would pick here.
+    const pinned = T.channel ? { RUSTUP_TOOLCHAIN: T.channel } : {};
+    if (!probe(cwd, ["cargo"], undefined, pinned)) return missing("cargo");
     const tool = {
       format: "fmt",
       lint: "clippy",
@@ -810,9 +823,9 @@ function tomlPlan(lang, step, ctx) {
       deps: "deny",
       mutation: "mutants",
     }[step];
-    const gone = tool && !probe(cwd, ["cargo", tool]) ? missing(`cargo ${tool}`) : null;
-    if (gone) return gone;
-    if (T.channel) env.RUSTUP_TOOLCHAIN = T.channel;
+    const found = !tool || probe(cwd, ["cargo", tool], undefined, pinned);
+    if (!found) return missing(`cargo ${tool}`);
+    Object.assign(env, pinned);
   }
   if (step === "ast") {
     const configs = astGrepConfigs(ctx, text("ast"));
@@ -832,8 +845,10 @@ function tomlPlan(lang, step, ctx) {
         status: "missing",
         detail: "no base ref to scope the mutation run against (use --base)",
       };
-    if (!git(cwd, "diff", ctx.mb, "--").stdout.trim())
-      return { status: "skip", detail: "no changes against base" };
+    const diff = git(cwd, "diff", ctx.mb, "--");
+    if (diff.status !== 0)
+      return { status: "missing", detail: "git could not compare this tree with the base" };
+    if (!diff.stdout.trim()) return { status: "skip", detail: "no changes against base" };
     env.BASE_REF = base;
   }
   const shell = keys.map((k) => ({ key: k, ...withTrustedScripts(text(k), ctx) }));
@@ -994,7 +1009,7 @@ function planStep(lang, step, ctx) {
       const toml = existsSync(join(cwd, "pyproject.toml"))
         ? readFileSync(join(cwd, "pyproject.toml"), "utf8")
         : "";
-      return { cmd: [...mypy, ...(/\[tool\.mypy\][^[]*\nfiles\s*=/.test(toml) ? [] : ["."])] };
+      return { cmd: [...mypy, ...(setsMypyFiles(toml) ? [] : ["."])] };
     }
     if (step === "test" || step === "coverage") {
       const found = pyTool(cwd, "pytest");
@@ -1028,7 +1043,7 @@ function planStep(lang, step, ctx) {
         return { cmd: [...locked(py), wrapper, "--base", base, "--run"], skipOnExit3: true };
       return {
         cmd: [...m, "run"],
-        note: "unscoped: no mutmut-diff.py wrapper found, so mutmut mutates everything",
+        note: `unscoped: ${wrapper ? "no Python answered to run mutmut-diff.py" : "no mutmut-diff.py wrapper found"}, so mutmut mutates everything`,
       };
     }
   }
@@ -2337,8 +2352,10 @@ function allHunks(top, mb, ignoreSpace) {
     } else if (!cur && ln.startsWith("--- "))
       old = ln === "--- /dev/null" ? null : patchName(ln.slice(4));
     else if (!cur && ln.startsWith("+++ ")) {
-      cur = [];
-      byPath.set(ln === "+++ /dev/null" ? old : patchName(ln.slice(4)), cur);
+      // A type change is two sections for one path: the old file deleted, then the new one added.
+      const name = ln === "+++ /dev/null" ? old : patchName(ln.slice(4));
+      cur = byPath.get(name) ?? [];
+      byPath.set(name, cur);
     } else {
       const m = HUNK.exec(ln);
       if (!m || !cur) continue;
@@ -2612,6 +2629,21 @@ function loadConfig(cwd) {
   return { present: true, raw, errors: validateQuality(raw) };
 }
 
+/** HEAD's quality.json: { raw } ({} when it has none), { fail } when it is no bar at all, { error } when unreadable. */
+function committedQuality(cwd) {
+  const copy = committedCopy(cwd, "HEAD", ".github/quality.json");
+  if (copy.error || (copy.there && copy.text === null)) return { error: true };
+  if (!copy.there) return { raw: {} };
+  if (copy.link) return { fail: ".github/quality.json must be a regular file, not a link" };
+  try {
+    const raw = JSON.parse(copy.text);
+    if (!validateQuality(raw).length) return { raw };
+  } catch {
+    /* said below */
+  }
+  return { fail: ".github/quality.json is invalid" };
+}
+
 // -------------------------------------------------------------------- preflight
 
 /** What an agent needs at the start of a session: problems, plus one line each of what is fine. Never throws. */
@@ -2715,17 +2747,21 @@ function preflightReport(cwd, baseArg, env) {
       else lacks("go golangci-lint", "golangci-lint");
       const G = loadLang(dirname(fileURLToPath(import.meta.url)), "go");
       if (G.error) out.push(`MISSING go ${G.file} ${G.error}`);
-    } else if (!ask(() => probe(cwd, ["cargo"]))) lacks("rust cargo", "cargo");
-    else {
-      ok.push("cargo");
+    } else {
       const R = loadLang(dirname(fileURLToPath(import.meta.url)), "rust");
-      if (R.error) out.push(`MISSING rust standards/rust/commands.toml ${R.error}`);
-      for (const t of ["fmt", "clippy", "nextest", "deny"]) {
-        if (ask(() => probe(cwd, ["cargo", t]))) ok.push(t);
-        else lacks(`rust cargo ${t}`, `cargo ${t}`);
+      const pinned = R.channel ? { RUSTUP_TOOLCHAIN: R.channel } : {};
+      const has = (...cmd) => probe(cwd, cmd, undefined, pinned);
+      if (!ask(() => has("cargo"))) lacks("rust cargo", "cargo");
+      else {
+        ok.push("cargo");
+        if (R.error) out.push(`MISSING rust standards/rust/commands.toml ${R.error}`);
+        for (const t of ["fmt", "clippy", "nextest", "deny"]) {
+          if (ask(() => has("cargo", t))) ok.push(t);
+          else lacks(`rust cargo ${t}`, `cargo ${t}`);
+        }
+        if (!has("cargo", "mutants"))
+          optional.push(`rust cargo mutants (${HINT["cargo mutants"]})`);
       }
-      if (!probe(cwd, ["cargo", "mutants"]))
-        optional.push(`rust cargo mutants (${HINT["cargo mutants"]})`);
     }
     if (ok.length) okTools.push(`${lang}: ${ok.join(", ")}`);
   }
@@ -3129,6 +3165,19 @@ function mainRun(o, cwd, env, cleanups) {
   const ratcheted = baseRaw
     ? ratchet(baseRaw, cfgFile.raw, o.enforce)
     : { violations: [], effective: withDefaults(cfgFile.raw, o.enforce) };
+  // A merge takes HEAD's quality.json, not the working tree's, so that one is held to the base too. Not at commit time:
+  // HEAD is then the commit before, and judging it would refuse the commit that repairs it.
+  if (baseRaw && mode !== "fast" && hasRef(cwd, "HEAD")) {
+    const head = committedQuality(cwd);
+    if (head.error) unverified ??= ".github/quality.json cannot be read at HEAD";
+    else if (head.fail) ratcheted.violations.push(`ratchet: ${head.fail} (as committed at HEAD)`);
+    else {
+      const first = head.raw.lint_scope ? { lint_scope: head.raw.lint_scope } : {};
+      for (const v of ratchet(adopting ? first : baseRaw, head.raw, o.enforce).violations)
+        if (!ratcheted.violations.includes(v))
+          ratcheted.violations.push(`${v} (as committed at HEAD)`);
+    }
+  }
   // Where the check is enforced, no quality.json may let a step that could not run pass.
   const cfg = {
     ...ratcheted.effective,
@@ -3169,11 +3218,13 @@ function mainRun(o, cwd, env, cleanups) {
     extra.QUALITY_COVERAGE_LINES = String(cfg.floors.coverage_lines);
   if (cfg.floors.mutation_score_min !== undefined)
     extra.QUALITY_MUTATION_SCORE_MIN = String(cfg.floors.mutation_score_min);
-  if (o.mutation && mb) {
+  // null: git could not list them, which is never handed on as "nothing changed".
+  const toMutate = stepsWanted.includes("mutation") && mb ? changedSince(cwd, mb) : undefined;
+  if (toMutate) {
     const dir = mkdtempSync(join(tmpdir(), "check-changed-"));
     cleanups.push(dir);
     changedFile = join(dir, "changed-files.txt");
-    writeFileSync(changedFile, `${(changedSince(cwd, mb) || []).join("\n")}\n`);
+    writeFileSync(changedFile, `${toMutate.join("\n")}\n`);
     extra.QUALITY_BASE_REF = base;
     extra.QUALITY_CHANGED_FILES_FILE = changedFile;
   }
@@ -3300,6 +3351,11 @@ function mainRun(o, cwd, env, cleanups) {
       if (step === "mutation" && !mb) {
         row.status = "missing";
         row.detail = `no ${base ? "merge base" : "base ref"} to scope the mutation run against (use --base)`;
+        continue;
+      }
+      if (step === "mutation" && toMutate === null) {
+        row.status = "missing";
+        row.detail = "git could not list the changed files";
         continue;
       }
       if (step === "mutation" && changedSince(cwd, mb)?.length === 0 && lang !== "rust") {
@@ -3513,7 +3569,10 @@ function mainRun(o, cwd, env, cleanups) {
         (r) =>
           `| ${label[r.status]} | ${r.language} | ${r.step} | ${(r.detail || "").replace(/\|/g, "/")} |`,
       ),
-      ...problems.map((v) => `| FAIL | | ratchet | ${v.replace(/\|/g, "/")} |`),
+      ...problems.map(
+        (v) =>
+          `| FAIL | | ${ratcheted.violations.includes(v) ? "ratchet" : "check"} | ${v.replace(/\|/g, "/")} |`,
+      ),
       ...(unverified
         ? [`| WARN | | ratchet | not verified: ${unverified.replace(/\|/g, "/")} |`]
         : []),

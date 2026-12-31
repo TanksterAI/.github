@@ -68,6 +68,9 @@ either TypeScript file is accepted with whatever counts it holds, so review
 them. And a file that is already unreadable on the base branch cannot be
 repaired by a pull request: the row is `MISSING`, which `--enforce` fails.
 
+`.github/quality.json` is held to the base in the working tree and, except at commit time (`--fast` and the hooks), as
+committed at `HEAD` too: a loosened, deleted, linked or invalid committed copy fails however the working tree reads.
+
 Every baseline is taken before the first command runs, in two copies: the working tree's and the one committed at
 `HEAD`. A repository's scripts (an install script included) can rewrite the file in the working tree, so neither copy
 may be above the base: an uncommitted raise fails, and so does a committed one until its fix is committed. A baseline

@@ -272,6 +272,8 @@ def changed_files(base: str, *, worktree: bool) -> list[str]:
     names = _nul_split(git("diff", *opts, f"{check_base(base)}...HEAD"))
     if worktree:
         names += _nul_split(git("diff", *opts, "HEAD"))
+        # A new file nobody has `git add`ed is in no diff. ls-files is relative to here, too.
+        names += _nul_split(git("ls-files", "--others", "--exclude-standard", "-z"))
     return names
 
 
