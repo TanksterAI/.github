@@ -145,13 +145,19 @@ const qualityJob = (ref: string) => `  # The organisation's shared check, run fr
 
 `;
 
-/** Where a job's own lines start and end: it ends at the next line indented two spaces or less. */
+/**
+ * Where a job's own lines start and end. It ends at the next content indented two spaces or less. A comment there
+ * ends it only if no content of the job follows: YAML would still give that content to the job's last key.
+ */
 function jobSpan(yaml: string, name: string): { start: number; end: number; text: string } | null {
   const head = new RegExp(`^ {2}${name}:[ \\t]*(?:#.*)?$`, "m").exec(yaml);
   if (!head) return null;
   const from = head.index + head[0].length;
-  const next = /\n {0,2}\S/.exec(yaml.slice(from));
-  const end = next ? from + next.index + 1 : yaml.length;
+  const next = /\n {0,2}[^\s#]/.exec(yaml.slice(from));
+  const until = next ? from + next.index + 1 : yaml.length;
+  // The comments at that depth which close the job's stretch introduce what comes after it.
+  const trailing = /(?<=\n) {0,2}#[^\n]*(?:\n(?: {0,2}#[^\n]*|[ \t]*))*$/.exec(yaml.slice(head.index, until));
+  const end = trailing ? head.index + trailing.index : until;
   return { start: head.index, end, text: yaml.slice(head.index, end) };
 }
 
@@ -196,10 +202,17 @@ function withGateStep(gate: string): string {
   const steps = keys.get("steps");
   const dash = steps && !steps.value ? /^( +)- /.exec(lines.slice(steps.at + 1, steps.end).find((l) => !isFiller(l)) ?? "")?.[1] : undefined;
   if (!steps || dash === undefined) throw new Error("ci-gate has no block list of steps to add to");
-  // Comments indented further than the steps belong to the step before them, as a script's last lines do.
+  // Comments indented further than the steps belong to the step before them, blank lines between included, as
+  // the last lines of a script do.
   let end = steps.end;
-  while (end < lines.length && lines[end]?.trim() && (lines[end]?.search(/\S/) ?? 0) > dash.length) end++;
-  const starts = lines.flatMap((line, at) => (at > steps.at && at < end && line.startsWith(`${dash}- `) ? [at] : []));
+  for (let at = end; at < lines.length && isFiller(lines[at] ?? ""); at++) {
+    const indent = lines[at]?.search(/\S/) ?? -1;
+    if (indent > dash.length) end = at + 1;
+    else if (indent >= 0) break;
+  }
+  // A dash may stand alone, with its step's keys on the lines below.
+  const item = new RegExp(`^${dash}-(?:\\s|$)`);
+  const starts = lines.flatMap((line, at) => (at > steps.at && at < end && item.test(line) ? [at] : []));
   const own = starts.find((at) => lines[at]?.trimEnd() === gateStep(dash)[0]);
   if (own === undefined) lines.splice(end, 0, ...gateStep(dash));
   else {
@@ -215,6 +228,8 @@ function withGateStep(gate: string): string {
  * wrote are brought up to date; any other use of the shared action is refused, because nothing says it enforces or gates.
  */
 export function addQualityJob(yaml: string, ref: string): string {
+  // Edited with one kind of line ending, so that what is written matches what is there on the next run.
+  if (yaml.includes("\r\n")) return addQualityJob(yaml.replaceAll("\r\n", "\n"), ref).replaceAll("\n", "\r\n");
   const gate = jobSpan(yaml, "ci-gate");
   if (!gate) throw new Error("no ci-gate job");
   const needs = /^( {4}needs: )(?:\[([^\]\n]*)\]|([\w-]+))[ \t]*$/m.exec(gate.text);

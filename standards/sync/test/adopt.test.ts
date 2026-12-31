@@ -389,6 +389,44 @@ test("a ci-gate that may be skipped, or whose failure may not count, is refused"
   assert.throws(() => addQualityJob(workflow.replace(/    steps:\n[^]*$/, "    steps: []\n"), "a".repeat(40)), /no block list of steps/);
 });
 
+test("a shallow comment does not cut content off the step or key it belongs to", () => {
+  const trailing = "  # Optional reporting.\n\n        continue-on-error: true\n";
+  const step = addQualityJob(`${workflow}${trailing}`, "a".repeat(40));
+  assert.ok(step.endsWith(`run: exit 1\n${trailing}${ownStep()}`), step);
+  assert.equal(addQualityJob(step, "a".repeat(40)), step);
+  const before = (line: string) => workflow.replace("    needs: [ci]\n", `    needs: [ci]\n# Later.\n${line}\n`);
+  assert.throws(() => addQualityJob(before("    continue-on-error: true"), "a".repeat(40)), /continue-on-error/);
+  assert.throws(() => addQualityJob(workflow.replace("if: always()\n", "if: always()\n  # c\n      && false\n"), "a".repeat(40)), /nothing more/);
+  const late = workflow.replace("    steps:\n", "    steps:\n  # First.\n");
+  assert.ok(addQualityJob(late, "a".repeat(40)).endsWith(ownStep()));
+});
+
+test("comments that introduce the next job stay out of the job above them", () => {
+  const next = "\n  # Next.\n# Still next.\n\n  other:\n    runs-on: x\n";
+  const once = addQualityJob(`${workflow}${next}`, "a".repeat(40));
+  assert.ok(once.endsWith(`${ownStep()}${next}`), once);
+  assert.equal(addQualityJob(once, "a".repeat(40)), once);
+});
+
+test("the last lines of a script stay in it, blank lines and all", () => {
+  const script = "- run: |\n          cat <<'END'\n\n          # a heading\n\n          # another\n";
+  const out = addQualityJob(workflow.replace(/- if: contains[^]*$/, script), "a".repeat(40));
+  assert.ok(out.endsWith(`${script}${ownStep()}`), out);
+});
+
+test("a step whose dash stands alone is not taken for part of the kit's step", () => {
+  const after = "      -\n        run: echo after\n";
+  const once = `${addQualityJob(workflow, "a".repeat(40))}${after}`;
+  assert.equal(addQualityJob(once, "a".repeat(40)), once);
+});
+
+test("a workflow with CRLF line endings keeps them, and can be adopted again", () => {
+  const crlf = (text: string) => text.replaceAll("\n", "\r\n");
+  const once = addQualityJob(crlf(workflow), "a".repeat(40));
+  assert.equal(once, crlf(addQualityJob(workflow, "a".repeat(40))));
+  assert.equal(addQualityJob(once, "a".repeat(40)), once);
+});
+
 for (const extension of ["js", "mjs", "cjs", "jsx"]) {
   test(`adopt() pins no floor while a .${extension} source is unmeasured`, (t) => {
     const repo = repository(t, { [`src/unmeasured.${extension}`]: "" }, coverage(["src | |", " a.ts | 100.00 |"]));
