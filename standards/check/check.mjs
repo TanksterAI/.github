@@ -208,6 +208,8 @@ function gitEnv() {
   for (const k of ["PATH", "HOME", "USERPROFILE", "TMPDIR", "LANG", "SystemRoot"])
     if (process.env[k] !== undefined) e[k] = process.env[k];
   e.GIT_OPTIONAL_LOCKS = "0";
+  // Objects are read as stored: a replace ref, which a repository's command can add, swaps none of them.
+  e.GIT_NO_REPLACE_OBJECTS = "1";
   return e;
 }
 const git = (cwd, ...a) => sh("git", a, cwd);
@@ -1186,6 +1188,7 @@ function baselineCheck(
     checkFirst = false,
     keyedByFile = false,
     commit = null,
+    trackedFiles = null,
   } = {},
 ) {
   const file = (/--baseline ([\w./-]+)/.exec(command || "") || [])[1] || "ratchet-baseline.json";
@@ -1231,8 +1234,9 @@ function baselineCheck(
   // Which files exist for the judged copy. A commit's own list is relative to cwd, whichever directory held the base's.
   let here = onDisk;
   if (was.absent && !(there && ifAbsent !== null)) {
-    // Where no command reads the file afterwards, a first baseline that cannot be read would be adopted as it is.
-    if (there && checkFirst && !(text !== null && parse(text, here)))
+    // Where no command reads the copy afterwards (none reads a committed one), a first baseline that cannot be read
+    // would be adopted as it is.
+    if (there && (checkFirst || commit) && !(text !== null && parse(text, here)))
       return judged({ fail: `${file} is not an object of rule to count` });
     return judged(
       there
@@ -1241,7 +1245,7 @@ function baselineCheck(
     );
   }
   if (!there) return judged({ fail: `${file} was deleted (the base commit has it)` });
-  const index = keyedByFile ? names(cwd, "ls-files", "-z") : [];
+  const index = keyedByFile ? trackedFiles : [];
   const baseTree = keyedByFile ? tree(ref) : new Set();
   if (!index || !baseTree)
     return judged({ unknown: `the files ${file} names could not be listed` });
@@ -1394,7 +1398,7 @@ const TS_BASELINES = [
  * The verdicts of the TypeScript baselines that exist here or at the base, or null when there is none. Once the base
  * records either file, one it lacks counts as empty: adding it would otherwise set any bar.
  */
-function typescriptDebt(cwd, ref, moved, tip, commit) {
+function typescriptDebt(cwd, ref, moved, tip, commit, trackedFiles) {
   // A project with no quality.json that was moved, leaving a link behind, is found by its baselines instead.
   const marker = /^(?:(.*)\/)?(?:lint-ratchet|eslint-suppressions)\.json$/;
   // A base that records a baseline here did not move: another directory's counts, linked to this one, are not its bar.
@@ -1414,6 +1418,7 @@ function typescriptDebt(cwd, ref, moved, tip, commit) {
       ifAbsent: recorded ? "{}" : null,
       checkFirst: true,
       keyedByFile: file === "eslint-suppressions.json",
+      trackedFiles,
     }),
   ).filter((v) => v.text !== null || v.fail || (ref && v.unknown));
   if (!verdicts.length) return null;
@@ -3106,7 +3111,9 @@ function mainRun(o, cwd, env, cleanups) {
   // names or commit over HEAD, and a verdict taken only afterwards would be on what they left.
   const headCommit =
     (repo && git(cwd, "rev-parse", "--verify", "--quiet", "HEAD^{commit}").stdout.trim()) || null;
-  const debtNow = () => typescriptDebt(cwd, mb || base, was, base, headCommit);
+  // The index too: a file a command adds to it would be in neither commit, and its counts in neither side.
+  const trackedFiles = names(git(cwd, "ls-files", "-z"));
+  const debtNow = () => typescriptDebt(cwd, mb || base, was, base, headCommit, trackedFiles);
   const judging = stepsWanted.includes("ratchet") && !cfg.skip.includes("ratchet");
   const verdicts = new Map(
     (judging ? langs.filter((l) => ONLY.ratchet.includes(l)) : []).map((l) => [

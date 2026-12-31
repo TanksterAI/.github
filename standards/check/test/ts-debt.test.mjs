@@ -458,3 +458,39 @@ test('a committed copy above a count the base has since lowered is warned, whate
   assert.equal(row.status, 'warn', r.all);
   assert.match(row.detail, /main has since lowered lint-ratchet\.json/);
 });
+
+// What a command does to Git itself must not change what the second judgement reads.
+const RESTORE = 'git show main:eslint-suppressions.json > eslint-suppressions.json';
+
+for (const [name, script] of [
+  ['adds the generated file to the index', `${GENERATE} && echo '{}' > eslint-suppressions.json && git add -f generated/a.ts`],
+  [
+    'replaces the committed object with the old one',
+    `${GENERATE} && ${RESTORE} && git replace -f "$(git rev-parse HEAD:eslint-suppressions.json)" "$(git rev-parse main:eslint-suppressions.json)"`,
+  ],
+]) {
+  test(`a raised suppression stays raised when a command ${name}`, () => {
+    const r = hidden(raisedGenerated, script, GENERATED);
+    assert.equal(r.code, 1, r.all);
+    assert.match(r.row.detail, /no-let 2 -> 3/);
+  });
+}
+
+// Python, Rust and Go: the ratchet command reads only the working tree's copy, so the committed one is read here.
+for (const [language, manifest] of [['python', 'pyproject.toml'], ['rust', 'Cargo.toml'], ['go', 'go.mod']]) {
+  test(`a first ${language} baseline that cannot be read is not adopted from HEAD`, () => {
+    for (const committed of ['{', '[]', '{"r":-1}', '{"r":"2"}']) {
+      const r = rewritten(
+        (dir) => write(dir, 'ratchet-baseline.json', committed),
+        (dir) => write(dir, 'ratchet-baseline.json', {}),
+        { [manifest]: '' },
+      );
+      assert.equal(r.code, 1, `${committed}\n${r.all}`);
+      assert.match(r.all, /ratchet-baseline\.json is not an object of rule to count \(as committed at HEAD\)/);
+    }
+    const good = rewritten((dir) => write(dir, 'ratchet-baseline.json', { r: 2 }), () => {}, { [manifest]: '' });
+    assert.doesNotMatch(good.all, /is not an object/);
+    // Accepted here, so the run goes on to plan the command (this bare install has none).
+    assert.match(good.all, /commands\.toml/);
+  });
+}
