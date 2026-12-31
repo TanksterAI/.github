@@ -1,0 +1,42 @@
+# Proves the Defensible Action Record schema against its valid and invalid examples.
+name: standards-action-record
+
+on:
+  pull_request:
+    paths:
+      - "standards/action-record/**"
+      - "standards/typescript/tsconfig.shared.json"
+      - ".github/actions/node-stable/**"
+      - ".github/workflows/standards-action-record.yml"
+  workflow_dispatch:
+
+concurrency:
+  group: standards-action-record-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  suite:
+    name: action record schema
+    runs-on: ${{ vars.CI_RUNNER || 'ubuntu-latest' }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: ./.github/actions/node-stable
+        id: node
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: ${{ steps.node.outputs.version }}
+          package-manager-cache: false
+
+      - name: Run the schema tests
+        working-directory: standards/action-record
+        run: |
+          npm ci --ignore-scripts
+          npm test
