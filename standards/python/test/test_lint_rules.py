@@ -233,6 +233,17 @@ class RunnerInARepository(unittest.TestCase):
         r = sh([tool("vulture"), "tankster_exec", "app.py", "--min-confidence", "60"], d)
         self.assertEqual((r.returncode, r.stdout), (0, ""))
 
+    def test_the_runner_passes_the_type_check_a_repository_holds_it_to(self) -> None:
+        d = TMP / "exec-mypy"
+        shutil.rmtree(d, ignore_errors=True)
+        (d / "tankster_exec").mkdir(parents=True)
+        shutil.copy(STD / "tankster_exec.py", d / "tankster_exec" / "__init__.py")
+        seed = (STD / "pyproject.repo.toml").read_text(encoding="utf-8")
+        fragment = (STD / "pyproject.fragment.toml").read_text(encoding="utf-8")
+        (d / "pyproject.toml").write_text(f'[project]\nname = "x"\n\n{seed}\n{fragment}', encoding="utf-8")
+        r = sh([tool("mypy"), "--cache-dir=/dev/null", "tankster_exec"], d)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+
 
 class RatchetRules(unittest.TestCase):
     def test_complexity_and_nesting_are_measured_not_blocked(self) -> None:

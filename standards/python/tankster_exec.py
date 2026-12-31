@@ -79,8 +79,9 @@ class ToolMissingError(RuntimeError):
 
 def find(tool: Tool) -> str:
     """The full path of `tool`, or ToolMissingError."""
-    # Every member is named so that dead-code tools see it used where only some are run.
-    if not isinstance(tool, Tool) or tool not in (Tool.FFMPEG, Tool.FFPROBE, Tool.YT_DLP):
+    # By identity: an object can claim to equal a member. Naming each one also keeps dead-code
+    # tools quiet in a repository that runs only some.
+    if not any(tool is t for t in (Tool.FFMPEG, Tool.FFPROBE, Tool.YT_DLP)):
         raise TypeError(f"not a permitted tool: {tool!r}")
     path = shutil.which(tool.value)
     # A relative entry on PATH would run whatever sits in the current directory.
