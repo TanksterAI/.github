@@ -110,11 +110,12 @@ all of them outside one module, `tankster_exec`, the only place that needs the e
 list with an argument list, no shell, closed stdin, captured output and a required timeout.
 
 A repository that starts a program opts in once, by running the sync with the `exec` profile, which puts
-`tankster_exec/__init__.py` at its root. Then add `tankster_exec` to the packages it builds and ships, and to the mypy,
-vulture and coverage paths. A new program is a new member of `Tool`, changed in the standards.
+`tankster_exec/__init__.py` at its root. Then add `tankster_exec` to the packages it builds and ships, and to the mypy
+and vulture paths, not to coverage: the standards test it. A new program is a new member of `Tool`, changed in the standards.
 
 Limits: this is a lint rule, so where a repository lints only what changed, an unchanged file keeps its old calls; it
-does not follow `importlib.import_module` or `loop.subprocess_exec`; and the module does not judge argument values.
+does not follow `importlib.import_module`, `loop.subprocess_exec` or `loop.subprocess_shell` (which runs a shell),
+nor anything deliberately roundabout; and what the module does not check is listed at its top.
 
 ## Mutation testing on the diff
 

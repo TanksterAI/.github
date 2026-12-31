@@ -14,6 +14,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
@@ -33,9 +34,9 @@ class Runner(unittest.TestCase):
         os.environ["PATH"] = str(self.bin)
         self.addCleanup(os.environ.__setitem__, "PATH", self.path)
 
-    def fake(self, body: str) -> None:
-        """An `ffmpeg` on PATH that runs `body` in this interpreter."""
-        script = self.bin / "ffmpeg"
+    def fake(self, body: str, name: str = "ffmpeg") -> None:
+        """A program on PATH that runs `body` in this interpreter."""
+        script = self.bin / name
         script.write_text(f"#!{sys.executable}\nimport sys, time\n{body}\n", encoding="utf-8")
         script.chmod(0o755)
 
@@ -95,6 +96,35 @@ class Runner(unittest.TestCase):
         self.assertIn("boom", logged.output[0])
         done = runner.run(runner.Tool.FFMPEG, [], timeout=30, check=False)
         self.assertEqual(done.returncode, 3)
+
+    def test_a_timeout_stops_what_the_program_started(self) -> None:
+        marker = self.bin / "late"
+        child = f"import time; time.sleep(2); open({str(marker)!r}, 'w')"
+        self.fake(
+            f"import subprocess; subprocess.Popen([sys.executable, '-c', {child!r}]); time.sleep(60)"
+        )
+        with self.assertRaises(runner.TimeoutExpired):
+            runner.run(runner.Tool.FFMPEG, [], timeout=1)
+        time.sleep(2.5)
+        self.assertFalse(marker.exists())
+
+    def test_a_program_found_by_a_relative_path_is_refused(self) -> None:
+        self.fake("pass")
+        os.environ["PATH"] = "."
+        cwd = Path.cwd()
+        os.chdir(self.bin)
+        self.addCleanup(os.chdir, cwd)
+        with self.assertRaises(runner.ToolMissingError):
+            runner.run(runner.Tool.FFMPEG, [], timeout=5)
+
+    def test_yt_dlp_reads_no_configuration_and_takes_the_address_after_a_separator(self) -> None:
+        self.fake("print(sys.argv[1:])", "yt-dlp")
+        url = "HTTPS://example.com/v"
+        done = runner.run(runner.Tool.YT_DLP, ["--no-playlist", "--", url], timeout=30)
+        self.assertEqual(done.stdout.strip(), str(["--ignore-config", "--no-playlist", "--", url]))
+        for bad in ([], [url], ["--", "--exec=x"], ["--exec=x", url], ["--", "file:///etc"]):
+            with self.subTest(args=bad), self.assertRaises(ValueError):
+                runner.run(runner.Tool.YT_DLP, bad, timeout=30)
 
 
 if __name__ == "__main__":
