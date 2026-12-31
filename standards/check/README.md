@@ -68,15 +68,16 @@ either TypeScript file is accepted with whatever counts it holds, so review
 them. And a file that is already unreadable on the base branch cannot be
 repaired by a pull request: the row is `MISSING`, which `--enforce` fails.
 
-Every baseline is judged before the first command runs, in two copies: the working tree's and the one committed at
+Every baseline is taken before the first command runs, in two copies: the working tree's and the one committed at
 `HEAD`. A repository's scripts (an install script included) can rewrite the file in the working tree, so neither copy
 may be above the base: an uncommitted raise fails, and so does a committed one until its fix is committed. A baseline
 committed as a link is refused. So is a first committed baseline that cannot be read, in any language. The list of
-tracked files is taken before the commands, and Git's replace refs are ignored. TypeScript's are judged once more
-after the commands, when the files they generate exist, and a failure from either time stands. The command is handed a
-copy of the file as it was checked. The copy compared with is the one where the branch left the base. A branch behind
-a base that has since lowered a count is warned, not failed: run the enforce lane on the pull request's merge commit
-(what `actions/checkout` gives a `pull_request` workflow by default), where that is the base's latest.
+tracked files is taken before the commands, and Git's replace refs are ignored. TypeScript's copies are judged after
+the commands, when the files they generate exist: a file counts if it was there before, or if git ignores it and it is
+there now. The copies there then are judged too, and a failure from either stands. The command is handed a copy of the
+file as it was checked. The copy compared with is the one where the branch left the base. A branch behind a base that
+has since lowered a count is warned, not failed: run the enforce lane on the pull request's merge commit (what
+`actions/checkout` gives a `pull_request` workflow by default), where that is the base's latest.
 
 ## Narrowed runs
 

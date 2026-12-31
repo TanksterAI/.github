@@ -494,3 +494,59 @@ for (const [language, manifest] of [['python', 'pyproject.toml'], ['rust', 'Carg
     assert.match(good.all, /commands\.toml/);
   });
 }
+
+// The copies taken before the commands are judged once the commands have run, when generated files exist.
+test('an allowance moved off a generated file is not a raise once the file is made', () => {
+  const r = hidden((dir) => write(dir, 'eslint-suppressions.json', { 'src/a.ts': { 'no-let': { count: 2 } } }), GENERATE, GENERATED);
+  assert.equal(r.code, 0, r.all);
+  assert.equal(r.row.status, 'pass', r.all);
+});
+
+test('a file that was there before the commands still counts when a command removes it', () => {
+  const made = (dir) => {
+    raisedGenerated(dir);
+    // Ignored, so in no commit: only the look taken before the commands can say it was there.
+    write(dir, 'generated/a.ts', 'export {};\n');
+  };
+  const r = hidden(made, `rm generated/a.ts && ${RESTORE}`, GENERATED);
+  assert.equal(r.code, 1, r.all);
+  assert.match(r.row.detail, /no-let 2 -> 3/);
+});
+
+test("a command cannot revive a deleted file's allowance by creating it again", () => {
+  // Deleted on the base without pruning: the entry stays behind, and another file must not take it over.
+  const dir = makeRepo({ 'package.json': TS_FULL, ...SOURCES, 'eslint-suppressions.json': suppressions });
+  git(dir, 'rm', '-q', 'src/a.ts');
+  git(dir, 'commit', '-qm', 'delete, not pruned');
+  git(dir, 'checkout', '-q', '-b', 'topic');
+  write(dir, 'eslint-suppressions.json', { 'src/b.ts': { 'no-let': { count: 2 } } });
+  git(dir, 'commit', '-qam', 'take over the allowance');
+  const bin = rewritingTools("echo 'export {};' > src/a.ts");
+  const r = run(dir, ['--base', 'main', '--only', 'lint,ratchet', '--enforce'], { bin });
+  assert.equal(r.code, 1, r.all);
+  assert.match(r.all, /no-let 0 -> 2/);
+});
+
+test('a command cannot move a base that shares no history with the branch', () => {
+  const dir = makeRepo({ 'package.json': TS_FULL, 'lint-ratchet.json': counts });
+  git(dir, 'checkout', '-q', '--orphan', 'topic');
+  write(dir, 'lint-ratchet.json', { 'ast-grep/comment-banner': 50 });
+  git(dir, 'add', '-A');
+  git(dir, 'commit', '-qm', 'raise');
+  const r = run(dir, ['--base', 'main', '--only', 'lint,ratchet', '--enforce'], { bin: rewritingTools('git branch -f main HEAD') });
+  // Exit 2: --enforce, and nothing to compare with. The raise is still reported.
+  assert.equal(r.code, 2, r.all);
+  assert.match(r.all, /2 -> 50/);
+});
+
+test("a command cannot silence the warning that the base has since lowered a count", () => {
+  const dir = makeRepo({ 'package.json': TS_FULL, 'lint-ratchet.json': counts });
+  git(dir, 'checkout', '-q', '-b', 'topic');
+  git(dir, 'checkout', '-q', 'main');
+  write(dir, 'lint-ratchet.json', {});
+  git(dir, 'commit', '-qam', 'lower');
+  git(dir, 'checkout', '-q', 'topic');
+  const bin = rewritingTools('git branch -f main HEAD');
+  const r = run(dir, ['--base', 'main', '--only', 'lint,ratchet', '--enforce'], { bin });
+  assert.match(r.all, /main has since lowered lint-ratchet\.json/);
+});
