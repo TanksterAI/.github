@@ -77,7 +77,7 @@ test("ci-gate's needs are never taken from a later job", () => {
 
 test("a workflow it cannot edit safely is refused", () => {
   assert.throws(() => addQualityJob("jobs:\n  ci:\n", "a"), /no ci-gate job/);
-  assert.throws(() => addQualityJob(workflow.replace("    if: always()\n", ""), "a"), /does not fail/);
+  assert.throws(() => addQualityJob(workflow.replace("    if: always()\n", ""), "a"), /nothing more/);
   const ours = addQualityJob(workflow, "a".repeat(40));
   for (const changed of [
     ours.replace("lane: enforce", "lane: advisory"),
@@ -239,20 +239,6 @@ test("an alias for a package in dependencies replaces it there, with no second e
   assert.equal(pkg.devDependencies["typescript"], undefined);
 });
 
-test("a ci-gate that only reports the results, or lets a cancelled job pass, is refused", () => {
-  const condition = "contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled')";
-  for (const gate of [
-    workflow.replace(`- if: ${condition}\n        run: exit 1`, "- if: needs.ci.result != 'success'\n        run: exit 1\n      - run: echo '${{ toJSON(needs) }}'"),
-    workflow.replace(condition, "contains(needs.*.result, 'failure')"),
-    workflow.replace("run: exit 1", "run: echo failed"),
-    workflow.replace("        run: exit 1", "        continue-on-error: true\n        run: exit 1"),
-  ]) {
-    assert.throws(() => addQualityJob(gate, "a".repeat(40)), /does not fail/);
-  }
-  const block = workflow.replace("run: exit 1", "run: |\n          echo failed\n          exit 1");
-  assert.match(addQualityJob(block, "a".repeat(40)), /needs: \[ci, quality\]/);
-});
-
 test("adopt() gives a node:test repository no Vitest configuration, and Stryker's command runner", (t) => {
   const repo = repository(t);
   repo.run();
@@ -347,4 +333,72 @@ test("adopt() sets no floor for a test:coverage of the repository's own that ign
   const repo = repository(t, { "package.json": own }, coverage(["src | |", " a.ts | 100.00 |"]));
   repo.run();
   assert.equal(repo.json(".github/quality.json").floors, undefined);
+});
+
+const condition = "contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled')";
+const ownStep = (dash = "      ") =>
+  `${dash}- name: A needed job failed or was cancelled (shared quality kit)\n${dash}  if: ${condition}\n${dash}  shell: bash\n${dash}  run: exit 1\n`;
+const gateOf = (yaml: string) => yaml.slice(yaml.indexOf("  ci-gate:"));
+
+test("ci-gate gets the kit's own failing step, whatever its own steps do", () => {
+  const step = `- if: ${condition}\n        run: exit 1`;
+  for (const own of [
+    "- run: echo '${{ toJSON(needs) }}'",
+    `- env:\n          if: ${condition}\n        run: exit 1`,
+    "- if: needs.ci.result != 'success'\n        run: exit 1",
+    `- if: ${condition}\n        run: |\n          exit 0\n          exit 1`,
+  ]) {
+    const gate = gateOf(addQualityJob(workflow.replace(step, own), "a".repeat(40)));
+    assert.ok(gate.includes(own), own);
+    assert.ok(gate.endsWith(`\n${ownStep()}`), gate);
+  }
+});
+
+test("the kit's step goes last in the steps, wherever they stand and however far they are indented", () => {
+  const shallow = workflow.replace(/    steps:\n[^]*$/, "    steps:\n    - run: |\n        true\n        # why\n    timeout-minutes: 2\n  # After.\n  other:\n    runs-on: x\n");
+  const out = addQualityJob(shallow, "a".repeat(40));
+  assert.ok(out.includes(`        # why\n${ownStep("    ")}    timeout-minutes: 2\n  # After.\n`), out);
+});
+
+test("the kit's step is brought up to date where it stands, and only once", () => {
+  const once = addQualityJob(workflow, "a".repeat(40));
+  assert.equal(addQualityJob(once, "a".repeat(40)), once);
+  const edited = `${once.replace("  shell: bash\n        run: exit 1\n", "  run: exit 0\n")}      # Mine.\n      - run: echo after\n`;
+  assert.equal(addQualityJob(edited, "a".repeat(40)), `${once}      # Mine.\n      - run: echo after\n`);
+});
+
+test("a ci-gate that may be skipped, or whose failure may not count, is refused", () => {
+  const gate = (value: string) => workflow.replace("if: always()", `if: ${value}`);
+  for (const value of [
+    "always() && github.event_name == 'push'",
+    "${{ always() && github.event_name == 'push' }}",
+    "always() || false",
+    "always()\n      && false",
+    "always()\n\n      && false",
+  ]) {
+    assert.throws(() => addQualityJob(gate(value), "a".repeat(40)), /nothing more/, value);
+  }
+  for (const value of ["always()", "${{ always() }}", "always() # required"]) {
+    assert.match(addQualityJob(gate(value), "a".repeat(40)), /needs: \[ci, quality\]/, value);
+  }
+  const key = (line: string) => workflow.replace("    needs: [ci]\n", `    needs: [ci]\n${line}\n`);
+  assert.throws(() => addQualityJob(key("    continue-on-error: true"), "a".repeat(40)), /continue-on-error/);
+  for (const line of ['    "continue-on-error": true', "    <<: *loose"]) {
+    assert.throws(() => addQualityJob(key(line), "a".repeat(40)), /cannot read/, line);
+  }
+  assert.throws(() => addQualityJob(workflow.replace(/    steps:\n[^]*$/, "    steps: []\n"), "a".repeat(40)), /no block list of steps/);
+});
+
+for (const extension of ["js", "mjs", "cjs", "jsx"]) {
+  test(`adopt() pins no floor while a .${extension} source is unmeasured`, (t) => {
+    const repo = repository(t, { [`src/unmeasured.${extension}`]: "" }, coverage(["src | |", " a.ts | 100.00 |"]));
+    repo.run();
+    assert.equal(repo.json(".github/quality.json").floors, undefined);
+  });
+}
+
+test("adopt() does not count a declaration file as an unmeasured source", (t) => {
+  const repo = repository(t, { "src/types.d.mts": "export {};\n" }, coverage(["src | |", " a.ts | 91.50 |"]));
+  repo.run();
+  assert.deepEqual(repo.json(".github/quality.json").floors, { coverage_lines: 91 });
 });

@@ -33,10 +33,15 @@ const WRITTEN = [
 const MAY_KEEP = [".editorconfig", "lefthook.yml"];
 // The test script this script writes passes the floor to Node; another may ignore it.
 const ENFORCES_FLOOR = /--test-coverage-lines=["']?\$\{?QUALITY_COVERAGE_LINES\b/;
-// What ci-gate's failing step has to be conditional on, in either order.
-const FAILED = "contains\\(needs\\.\\*\\.result, 'failure'\\)";
-const CANCELLED = "contains\\(needs\\.\\*\\.result, 'cancelled'\\)";
-const EITHER = new RegExp(`^ +(?:- )?if:[ \\t]*(?:\\$\\{\\{[ \\t]*)?(?:${FAILED} \\|\\| ${CANCELLED}|${CANCELLED} \\|\\| ${FAILED})(?:[ \\t]*\\}\\})?[ \\t]*$`, "m");
+// This script's own step in ci-gate, known again by its name. The gate's other steps are not judged.
+const GATE_STEP = "A needed job failed or was cancelled (shared quality kit)";
+const gateStep = (dash: string) => [
+  `${dash}- name: ${GATE_STEP}`,
+  `${dash}  if: contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled')`,
+  // Named, so that no default shell of the workflow's decides whether it fails.
+  `${dash}  shell: bash`,
+  `${dash}  run: exit 1`,
+];
 // The kit's tools pull in versions with known vulnerabilities, and no newer release of the tools moves off
 // them: the repository's security scan would fail on adoption. Drop an entry once its parent does.
 const OVERRIDES: Record<string, string | Entries> = {
@@ -153,26 +158,70 @@ function jobSpan(yaml: string, name: string): { start: number; end: number; text
 // What may differ between a job this script wrote earlier and the one it writes now.
 const shape = (job: string) => job.replace(/actions\/quality@\S+/, "actions/quality@REF").trimEnd();
 
+const isFiller = (line: string) => !line.trim() || line.trim().startsWith("#");
+
 /**
- * The workflow with a `quality` job that ci-gate needs. Run again, the job this script wrote is brought up to
- * date; any other use of the shared action is refused, because nothing says it enforces or gates.
+ * The keys of a job written in block style, each with its value and the lines it covers. Anything else at the
+ * job's level (a quoted or merged key, a flow collection carried over) is refused: it could say what is not seen.
+ */
+function jobKeys(lines: string[]): Map<string, { value: string; at: number; end: number }> {
+  const keys = new Map<string, { value: string; at: number; end: number }>();
+  let last: { name: string; value: string; at: number; end: number } | undefined;
+  for (const [at, line] of lines.entries()) {
+    if (at === 0 || isFiller(line)) continue;
+    const found = /^ {4}([\w-]+):(?:[ \t]+(.*))?$/.exec(line.trimEnd());
+    if (found) {
+      const name = found[1] ?? "";
+      if (keys.has(name)) throw new Error(`ci-gate has "${name}" twice`);
+      last = { name, value: (found[2] ?? "").replace(/(^|[ \t])#.*$/, "").trim(), at, end: at + 1 };
+      keys.set(name, last);
+    } else if (last && (line.search(/\S/) > 4 || (last.name === "steps" && line.startsWith("    - ")))) last.end = at + 1;
+    else throw new Error(`ci-gate has a line this script cannot read: ${line.trim()}`);
+  }
+  return keys;
+}
+
+/**
+ * ci-gate with this script's own step, added last or brought up to date, which fails the gate whenever a needed
+ * job failed or was cancelled. That holds only for a job that always runs and whose failure counts.
+ */
+function withGateStep(gate: string): string {
+  const lines = gate.split("\n");
+  const keys = jobKeys(lines);
+  const condition = keys.get("if");
+  if (!condition || condition.end !== condition.at + 1 || !/^(?:always\(\)|\$\{\{\s*always\(\)\s*\}\})$/.test(condition.value)) {
+    throw new Error("ci-gate has to run `if: always()` and nothing more: a skipped required check passes");
+  }
+  if (keys.has("continue-on-error")) throw new Error("ci-gate has continue-on-error: its failure would not count");
+  const steps = keys.get("steps");
+  const dash = steps && !steps.value ? /^( +)- /.exec(lines.slice(steps.at + 1, steps.end).find((l) => !isFiller(l)) ?? "")?.[1] : undefined;
+  if (!steps || dash === undefined) throw new Error("ci-gate has no block list of steps to add to");
+  // Comments indented further than the steps belong to the step before them, as a script's last lines do.
+  let end = steps.end;
+  while (end < lines.length && lines[end]?.trim() && (lines[end]?.search(/\S/) ?? 0) > dash.length) end++;
+  const starts = lines.flatMap((line, at) => (at > steps.at && at < end && line.startsWith(`${dash}- `) ? [at] : []));
+  const own = starts.find((at) => lines[at]?.trimEnd() === gateStep(dash)[0]);
+  if (own === undefined) lines.splice(end, 0, ...gateStep(dash));
+  else {
+    let next = starts.find((at) => at > own) ?? end;
+    while (isFiller(lines[next - 1] ?? "") && (lines[next - 1]?.search(/\S/) ?? -1) <= dash.length) next--;
+    lines.splice(own, next - own, ...gateStep(dash));
+  }
+  return lines.join("\n");
+}
+
+/**
+ * The workflow with a `quality` job that ci-gate needs and fails for. Run again, the job and the step this script
+ * wrote are brought up to date; any other use of the shared action is refused, because nothing says it enforces or gates.
  */
 export function addQualityJob(yaml: string, ref: string): string {
   const gate = jobSpan(yaml, "ci-gate");
   if (!gate) throw new Error("no ci-gate job");
-  const fails = gate.text
-    .split(/^(?= {4,6}- )/m)
-    .some((step) => EITHER.test(step) && /^ +(?:- )?(?:run: )?exit 1[ \t]*$/m.test(step) && !/continue-on-error/.test(step));
-  if (!/^ {4}if:.*\balways\(\)/m.test(gate.text) || !fails || /^ {4}continue-on-error:/m.test(gate.text)) {
-    throw new Error(
-      "ci-gate does not fail for every job it needs: it has to run always() and have a step that runs `exit 1` " +
-        "if: contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled')",
-    );
-  }
   const needs = /^( {4}needs: )(?:\[([^\]\n]*)\]|([\w-]+))[ \t]*$/m.exec(gate.text);
   if (!needs) throw new Error("ci-gate has no one-line needs: list to add to");
   const listed = (needs[2] ?? needs[3] ?? "").split(",").map((job) => job.trim()).filter(Boolean);
-  const gateText = listed.includes("quality") ? gate.text : gate.text.replace(needs[0], () => `${needs[1]}[${[...listed, "quality"].join(", ")}]`);
+  const needed = listed.includes("quality") ? gate.text : gate.text.replace(needs[0], () => `${needs[1]}[${[...listed, "quality"].join(", ")}]`);
+  const gateText = withGateStep(needed);
   const gated = yaml.slice(0, gate.start) + gateText + yaml.slice(gate.end);
 
   const fresh = qualityJob(ref);
@@ -437,7 +486,7 @@ export function adopt(options: Options): void {
       const measured = measuredFiles(out);
       const sources = existsSync(at("src"));
       const unseen = (sources ? readdirSync(at("src"), { recursive: true }) : [])
-        .map(String).filter((f) => /\.[cm]?tsx?$/.test(f) && !/\.d\.ts$/.test(f))
+        .map(String).filter((f) => /\.[cm]?[jt]sx?$/.test(f) && !/\.d\.[cm]?ts$/.test(f))
         .filter((f) => !measured.has(`src/${f}`));
       if (!sources) log("no coverage floor: there is no src folder, so what is measured cannot be told\n");
       else if (lines !== undefined && unseen.length === 0) quality.floors = { coverage_lines: Math.floor(Number(lines)) };
