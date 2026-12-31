@@ -122,7 +122,8 @@ class Runner(unittest.TestCase):
         url = "HTTPS://example.com/v"
         done = runner.run(runner.Tool.YT_DLP, ["--no-playlist", "--", url], timeout=30)
         self.assertEqual(done.stdout.strip(), str(["--ignore-config", "--no-playlist", "--", url]))
-        for bad in ([], [url], ["--", "--exec=x"], ["--exec=x", url], ["--", "file:///etc"]):
+        earlier = ["--", "file:///tmp/input", "--", url]
+        for bad in ([], [url], ["--", "--exec=x"], ["--exec=x", url], ["--", "file:///etc"], earlier):
             with self.subTest(args=bad), self.assertRaises(ValueError):
                 runner.run(runner.Tool.YT_DLP, bad, timeout=30)
 

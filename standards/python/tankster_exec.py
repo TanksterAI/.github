@@ -98,7 +98,9 @@ def run(
         raise ValueError(f"timeout must be a positive number of seconds, not {timeout!r}")
     options: list[str] = []
     if tool is Tool.YT_DLP:
-        if list(args[-2:-1]) != ["--"] or not args[-1].lower().startswith(("http://", "https://")):
+        # An earlier "--" would end the options there and make all that follows an input.
+        one = list(args[-2:-1]) == ["--"] and "--" not in args[:-2]
+        if not one or not args[-1].lower().startswith(("http://", "https://")):
             raise ValueError("yt-dlp arguments must end with '--' and one http(s) address")
         options = ["--ignore-config"]
     command = [find(tool), *options, *args]
