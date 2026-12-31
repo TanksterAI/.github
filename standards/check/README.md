@@ -90,11 +90,13 @@ these:**
 - settings that only shape the output (`[format]`, Ruff `src` and `isort.known-first-party`, report display).
 
 In a file that `extend`s another, followed or not, no key may come or go. Removing a `[lint]` key fails where the
-top-level spelling that takes over allows something the removed one did not. A table under `[lint.*]`
+top-level spelling that takes over allows something the removed one did not. A `[lint]` key replaces the top-level one
+in the same file, so a new `lint.extend-select` must hold every entry the top-level one added. A table under `[lint.*]`
 replaces the old top-level one as a whole, so limits are compared by the number in use. The same holds for every Ruff plugin table: a setting
 that only the top-level one had is reported as changed. Any change to
 `.coveragerc.toml`, or a new or changed `.ignore`, fails too, and so does a Ruff config (`ruff.toml`, `.ruff.toml`,
-`[tool.ruff]` in `pyproject.toml`) added or changed below the run's directory, where this one had Ruff settings. A
+`[tool.ruff]` in `pyproject.toml`) added or changed below the run's directory, where this one had Ruff settings (one
+that is a link is judged by what it leads to). A
 tool's first settings pass.
 
 git and Ruff read ignore files differently (braces, a linked `.gitignore`), so where a `.gitignore` or `.ignore` changed,

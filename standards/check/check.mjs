@@ -2886,6 +2886,14 @@ function loosenedTable(tool, config, was, now, inherits) {
     t[`lint.${k}`] ??
     t[k] ??
     (k === "pylint.max-positional-args" ? number(t, "pylint.max-args") : DEFAULTS[k]);
+  // A `lint.` key replaces the top-level spelling of it, so one that newly takes over must hold all that added.
+  if (tool === "ruff")
+    for (const [key, a] of Object.entries(was)) {
+      const b = now[`lint.${key}`];
+      if (b === undefined || was[`lint.${key}`] !== undefined || !MAY.more.test(key)) continue;
+      const there = new Set(asList(b));
+      for (const x of asList(a)) if (!there.has(x)) say(`no longer selects ${x}`);
+    }
   for (const key of new Set([...Object.keys(was), ...Object.keys(now)])) {
     const [a, b] = [was[key], now[key]];
     const rule = plain(key);
@@ -3125,6 +3133,31 @@ function hiddenFromRuff(cwd, ref, moved, committed) {
   return { hidden: [...hidden].sort() };
 }
 
+/**
+ * The nested Ruff configs that are links on the base and now read differently: what one says can change while it does
+ * not. Each as { path, side, before, after }, the path from the run's directory and the texts it led to.
+ */
+function relinkedConfigs(cwd, ref, moved, committed) {
+  const top = repoTop(cwd);
+  const prefix = git(cwd, "rev-parse", "--show-prefix").stdout.trim();
+  const from = moved === null ? prefix : moved && `${moved}/`;
+  const byPath = (entries) => new Map((entries ?? []).map((e) => [e.path, e]));
+  const base = byPath(treeEntries(top, ref));
+  const head = committed ? byPath(treeEntries(top, "HEAD")) : null;
+  const found = [];
+  for (const { mode, path } of base.values()) {
+    const rel = path.slice(from.length);
+    if (mode !== "120000" || !path.startsWith(from) || !NESTED_RUFF.test(`/${rel}`)) continue;
+    if (!rel.includes("/")) continue;
+    const before = readInTree(top, base, path);
+    const sides = [["tree", readInWork(top, prefix + rel)]];
+    if (head) sides.push(["head", readInTree(top, head, prefix + rel)]);
+    for (const [side, after] of sides)
+      if (after !== before) found.push({ path: rel, side, before, after });
+  }
+  return found;
+}
+
 /** Whether an ignore file is a link, on either side: what it says can then change while it does not. */
 function linkedIgnoreFile(cwd, ref, moved) {
   const top = repoTop(cwd);
@@ -3236,8 +3269,9 @@ function judgeSettings(cwd, ref, moved, committed) {
   // A file that `extend` names can have any name, so any TOML file that changed may be one.
   const differs = sides.some((s) => SETTINGS_FILES.some((f) => texts[s][f] !== texts.base[f]));
   const toml = touched.some((f) => f.endsWith(".toml"));
-  if (!differs && !toml && !ignores.length && !gitignored && !linked && !violations.length)
-    return { violations };
+  const relinked = relinkedConfigs(cwd, ref, moved, committed);
+  const quiet = !differs && !toml && !ignores.length && !gitignored && !linked && !relinked.length;
+  if (quiet && !violations.length) return { violations };
   const noPython = "the Python tool settings changed and no Python 3.11+ answered to compare them";
   const docs = {};
   // The base as each other side is judged against it: with the kit's settings where that side carries them.
@@ -3283,11 +3317,23 @@ function judgeSettings(cwd, ref, moved, committed) {
       : "an ignore file now hides a file from Ruff that the base's ignore files would not";
     for (const f of ruff.hidden ?? []) violations.push(`ratchet: ${why}: ${f}`);
     // Ruff takes a file's settings from the nearest config above it, so one further down can switch off anything.
+    const ruffOf = (f, doc) => (posix.basename(f) === "pyproject.toml" ? doc?.tool?.ruff : doc);
+    for (const { path, side, before, after } of relinked) {
+      // Judged by what it says, as a config that changed is. A text that is not there or will not parse is refused.
+      const docs = before !== null && after !== null && { was: [path, before], now: [path, after] };
+      const got = docs ? parseSettings(docs) : {};
+      if (!got) unverified ??= noPython;
+      else if (
+        !got.was ||
+        !got.now ||
+        JSON.stringify(ruffOf(path, got.was)) !== JSON.stringify(ruffOf(path, got.now))
+      )
+        violations.push(
+          `ratchet: ${path} adds or changes Ruff settings below this directory${side === "head" ? " (as committed at HEAD)" : ""}`,
+        );
+    }
     for (const f of touched.filter((n) => NESTED_RUFF.test(n))) {
-      const settings = (side) => {
-        const doc = reader(side)(f);
-        return posix.basename(f) === "pyproject.toml" ? doc?.tool?.ruff : doc;
-      };
+      const settings = (side) => ruffOf(f, reader(side)(f));
       for (const side of sides.slice(1)) {
         if (load(side, f).text === undefined) continue;
         if (JSON.stringify(settings(side)) !== JSON.stringify(settings("base")))

@@ -594,3 +594,37 @@ test('a `lint.` plugin table may not drop what only the top-level one set', () =
     refused(changed('ruff.toml', (s) => `${s}${table}\n`, base), lost);
   }
 });
+
+test('a new `lint.extend-select` may not drop what the top-level one added', () => {
+  const ruff = 'extend-select = ["T20"]\n[lint]\nselect = ["F"]\n';
+  const base = { ...BASE, 'ruff.toml': ruff };
+  refused(changed('ruff.toml', (s) => `${s}extend-select = ["B"]\n`, base), /ratchet: ruff no longer selects T20/);
+  refused(changed('ruff.toml', (s) => `${s}extend-select = []\n`, base), /ratchet: ruff no longer selects T20/);
+  accepted(changed('ruff.toml', (s) => `${s}extend-select = ["T20", "B"]\n`, base));
+  // The parent of an `extend` chain is held the same way.
+  const chain = { ...BASE, 'ruff.toml': 'extend = "parent.toml"\n', 'parent.toml': ruff };
+  refused(changed('parent.toml', (s) => `${s}extend-select = ["B"]\n`, chain), /ratchet: ruff no longer selects T20/);
+});
+
+test('any other list that a `lint.` key starts to replace stays refused', () => {
+  for (const key of ['extend-fixable', 'extend-unfixable', 'extend-safe-fixes', 'task-tags', 'typing-modules', 'logger-objects']) {
+    const base = { ...BASE, 'ruff.toml': `${key} = ["AAA1"]\n[lint]\nselect = ["F"]\n` };
+    refused(changed('ruff.toml', (s) => `${s}${key} = ["BBB1"]\n`, base), new RegExp(`ratchet: ruff ${key}.* changed`));
+  }
+});
+
+test('what a linked nested Ruff config points to may not change', () => {
+  const dir = makeRepo({ ...SOURCES, 'shared.cfg': '[lint]\nselect = ["F"]\n' });
+  symlinkSync('../shared.cfg', join(dir, 'src/ruff.toml'));
+  commit(dir);
+  git(dir, 'checkout', '-q', '-b', 'feature');
+  write(dir, 'a.py', 'x = 2\n');
+  commit(dir);
+  accepted(dir);
+  write(dir, 'shared.cfg', '# a note\n[lint]\nselect = ["F"]\n');
+  commit(dir);
+  accepted(dir);
+  write(dir, 'shared.cfg', 'exclude = ["a.py"]\n');
+  commit(dir);
+  refused(dir, /ratchet: src\/ruff\.toml adds or changes Ruff settings below this directory/);
+});
