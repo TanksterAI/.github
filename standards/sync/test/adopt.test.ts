@@ -70,6 +70,22 @@ test("the quality job goes above ci-gate's comment, once, and into its needs", (
   assert.equal(addQualityJob(once.replace("[ci, quality]", "[ci]"), "a".repeat(40)), once);
 });
 
+test("a run that is not a pull request is judged against the default branch, and an earlier job is brought up to date", () => {
+  const now = addQualityJob(workflow, "a".repeat(40));
+  assert.match(now, /base-ref: \$\{\{ github\.base_ref \|\| github\.event\.repository\.default_branch \}\}$/m);
+  assert.doesNotMatch(now, /ref_name/);
+  const earlier = now.replace(
+    /( +# A pull request is judged[^\n]*\n +# other branch[^\n]*\n +base-ref: )[^\n]*\n/,
+    "          # On a push there is no pull request to name the base, so the branch itself is compared.\n" +
+      "          base-ref: ${{ github.base_ref || github.ref_name }}\n",
+  );
+  assert.notEqual(earlier, now);
+  assert.equal(addQualityJob(earlier, "a".repeat(40)), now);
+  // A base the repository chose for itself is not this script's job to overwrite.
+  const own = now.replace("github.event.repository.default_branch", "'release'");
+  assert.throws(() => addQualityJob(own, "a".repeat(40)), /did not write/);
+});
+
 test("ci-gate's needs are never taken from a later job", () => {
   const blockList = workflow.replace("    needs: [ci]\n", "    needs:\n      - ci\n") + "  after:\n    needs: [ci]\n    runs-on: x\n";
   assert.throws(() => addQualityJob(blockList, "a"), /needs/);
