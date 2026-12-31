@@ -2,7 +2,7 @@
   "version": 1,
   "standards_version": "1",
   "detect": {"node": ["package.json"], "python": ["pyproject.toml", "requirements.txt", "setup.py", "setup.cfg"], "rust": ["Cargo.toml"]},
-  "profiles": {"node": {"default": "node", "profile_priority": ["astro", "workers"], "comment": "When more than one detect rule matches, the first name in profile_priority wins. An Astro site deployed to Workers is an Astro site: it gets the Astro stubs, and the bundler config that both profiles share.", "detect": [{"name": "astro", "dependency": "astro"}, {"name": "workers", "files": ["wrangler.jsonc", "wrangler.json", "wrangler.toml"]}]}},
+  "profiles": {"node": {"default": "node", "profile_priority": ["astro", "workers"], "comment": "When more than one detect rule matches, the first name in profile_priority wins. An Astro site deployed to Workers is an Astro site: it gets the Astro stubs, and the bundler config that both profiles share.", "detect": [{"name": "astro", "dependency": "astro"}, {"name": "workers", "files": ["wrangler.jsonc", "wrangler.json", "wrangler.toml"]}]}, "python": {"default": "plain", "profile_priority": ["exec"], "comment": "A repository that starts other programs opts in to the process runner, once with --profile exec; the lock then remembers it, and the file keeps it detected.", "detect": [{"name": "exec", "files": ["tankster_exec/__init__.py"]}]}},
   "files": [
     {"path": ".editorconfig", "source": "common/.editorconfig", "mode": "managed", "languages": "all"},
     {"path": ".claude/settings.json", "source": "common/.claude/settings.json", "mode": "managed", "languages": "all"},
@@ -56,6 +56,7 @@
     {"path": "scripts/mutmut-diff.py", "source": "python/mutmut-diff.py", "root": "standards", "mode": "managed", "languages": ["python"]},
     {"path": "standards/python/commands.toml", "source": "python/commands.toml", "root": "standards", "mode": "managed", "languages": ["python"]},
     {"path": "standards/python/versions.toml", "source": "python/versions.toml", "root": "standards", "mode": "managed", "languages": ["python"]},
+    {"path": "tankster_exec/__init__.py", "source": "python/tankster_exec.py", "root": "standards", "mode": "managed", "languages": ["python"], "profiles": ["exec"]},
     {"path": "ruff-ratchet.toml", "source": "python/ruff-ratchet.pyproject.toml", "root": "standards", "mode": "managed", "languages": ["python"]},
     {"path": "scripts/ratchet.py", "source": "lint/ratchet.py", "root": "standards", "mode": "managed", "languages": ["python", "rust"]},
     {"path": ".ast-grep/python/sgconfig.yml", "source": "lint/ast-grep/python/sgconfig.yml", "root": "standards", "mode": "managed", "languages": ["python"]},

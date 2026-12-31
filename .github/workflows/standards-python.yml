@@ -60,5 +60,6 @@ jobs:
         run: |
           set -euo pipefail
           python standards/python/test/test_static.py
+          python standards/python/test/test_tankster_exec.py -v
           python standards/lint/test/test_new_language.py -v
           python standards/lint/test/test_ratchet.py -v

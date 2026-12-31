@@ -65,7 +65,7 @@ import os
 import re
 import shutil
 import signal
-import subprocess
+import subprocess  # noqa: TID251  # reason: runs git and this interpreter, and cannot depend on tankster_exec
 import sys
 import tempfile
 import tomllib

@@ -1,4 +1,4 @@
-# ruff: noqa: F401, B018  # reason: a re-export module
+# ruff: noqa: F401, B018, TID251  # reason: a re-export module
 # The word noqa in a sentence is not a marker, and neither is type: ignore.
 # This checks that every pragma: no cover has a reason, and it is no nosecond clock.
 # type: ignored fields are listed below, and so are the noqasar ones.

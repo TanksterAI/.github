@@ -42,6 +42,7 @@ MUTMUT_DIFF = STD / "mutmut-diff.py"
 # Every Python file the sync puts into a repository, and the header that exempts it there.
 SYNCED_SCRIPTS = (
     MUTMUT_DIFF,
+    STD / "tankster_exec.py",
     STD.parent / "lint" / "ratchet.py",
     STD.parent / "rust" / "unsafe-allowlist.py",
 )
@@ -265,6 +266,7 @@ class FilesExist(unittest.TestCase):
             "hypothesis_example_test.py",
             "hypothesis_conftest.py",
             "mutmut-diff.py",
+            "tankster_exec.py",
             "commands.md",
             "README.md",
         ):
@@ -277,6 +279,7 @@ class FilesExist(unittest.TestCase):
         "tool.ruff.lint.mccabe",
         "tool.ruff.lint.flake8-bandit",
         "tool.ruff.lint.flake8-tidy-imports",
+        "tool.ruff.lint.flake8-tidy-imports.banned-api",
         "tool.ruff.format",
     )
     REPO_TABLES = (
