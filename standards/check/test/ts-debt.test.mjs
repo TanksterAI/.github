@@ -2,7 +2,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { rmSync, symlinkSync } from 'node:fs';
+import { rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { makeRepo, makeTools, run, git, write, TS_FULL } from './helpers.mjs';
 
@@ -308,3 +308,317 @@ test('files that cannot be listed do not hide a deleted baseline, or invent a ro
   const bare = run(none, ['--base', 'main', '--only', 'ratchet', '--enforce'], { bin: makeTools(ALL).bin });
   assert.doesNotMatch(bare.all, /could not be listed/);
 });
+
+// The repository's own commands run before the ratchet step, and in CI its install scripts run before the check.
+
+/** Tools whose `npm run lint` also runs `script`, as a pull request's own lint script could. */
+function rewritingTools(script) {
+  const { bin } = makeTools(ALL);
+  writeFileSync(join(bin, 'npm'), `#!/bin/sh\ncase "$*" in *run*lint*) ${script} ;; esac\nexit 0\n`);
+  return bin;
+}
+
+/** A branch that commits `change` on a base recording `files`, checked with its lint step ahead of the ratchet. */
+function hidden(change, script, files = { 'lint-ratchet.json': counts, 'eslint-suppressions.json': suppressions }) {
+  const dir = makeRepo({ 'package.json': TS_FULL, ...SOURCES, ...files });
+  git(dir, 'checkout', '-q', '-b', 'topic');
+  change(dir);
+  git(dir, 'add', '-A');
+  git(dir, 'commit', '-qm', 'raise', '--allow-empty');
+  const r = run(dir, ['--base', 'main', '--only', 'lint,ratchet', '--json', '--enforce'], { bin: rewritingTools(script) });
+  return { code: r.code, row: JSON.parse(r.out).steps.find((x) => x.step === 'ratchet'), all: r.all };
+}
+
+const raisedCounts = (dir) => write(dir, 'lint-ratchet.json', { 'ast-grep/comment-banner': 50 });
+const raisedSuppression = (dir) => write(dir, 'eslint-suppressions.json', { 'src/b.ts': { 'no-let': { count: 50 } } });
+
+for (const [name, change, script, said] of [
+  ['a command restores the counts', raisedCounts, 'git show main:lint-ratchet.json > lint-ratchet.json', /ast-grep\/comment-banner 2 -> 50/],
+  ['a command restores the suppressions', raisedSuppression, 'git show main:eslint-suppressions.json > eslint-suppressions.json', /no-let 2 -> 50/],
+  ['a command removes the suppressed file', raisedSuppression, 'rm src/b.ts', /no-let 2 -> 50/],
+  ['a command moves the base branch', raisedCounts, 'git branch -f main HEAD', /ast-grep\/comment-banner 2 -> 50/],
+]) {
+  test(`a raised baseline stays raised when ${name}`, () => {
+    const r = hidden(change, script);
+    assert.equal(r.code, 1, r.all);
+    assert.equal(r.row.status, 'fail', r.all);
+    assert.match(r.row.detail, said);
+  });
+}
+
+test("one language's command cannot rewrite another's baseline before it is judged", () => {
+  const r = hidden(
+    (dir) => write(dir, 'ratchet-baseline.json', { E501: 50 }),
+    'git show main:ratchet-baseline.json > ratchet-baseline.json',
+    { 'pyproject.toml': '', 'ratchet-baseline.json': { E501: 2 } },
+  );
+  assert.equal(r.code, 1, r.all);
+  assert.match(r.all, /ratchet-baseline\.json was raised: E501 2 -> 50/);
+});
+
+/** A branch that commits `change`; `before` then alters the working tree, as an install script would, and the check runs. */
+function rewritten(change, before, files = { 'lint-ratchet.json': counts, 'eslint-suppressions.json': suppressions }) {
+  const dir = makeRepo({ 'package.json': TS_FULL, ...SOURCES, ...files });
+  git(dir, 'checkout', '-q', '-b', 'topic');
+  change(dir);
+  git(dir, 'add', '-A');
+  git(dir, 'commit', '-qm', 'raise');
+  before(dir);
+  const r = run(dir, ['--base', 'main', '--only', 'ratchet', '--enforce'], { bin: makeTools(ALL).bin });
+  return { code: r.code, all: r.all };
+}
+
+const restore = (file) => (dir) => git(dir, 'checkout', '-q', 'main', '--', file);
+
+test('the copy committed at HEAD is judged, whatever the working tree says by then', () => {
+  for (const [change, before, said] of [
+    [raisedCounts, restore('lint-ratchet.json'), /2 -> 50 \(as committed at HEAD\)/],
+    [raisedSuppression, restore('eslint-suppressions.json'), /no-let 2 -> 50 \(as committed at HEAD\)/],
+    [raisedSuppression, (dir) => rmSync(join(dir, 'src/b.ts')), /no-let 2 -> 50/],
+    [(dir) => rmSync(join(dir, 'lint-ratchet.json')), restore('lint-ratchet.json'), /lint-ratchet\.json was deleted.*at HEAD/],
+    [(dir) => write(dir, 'lint-ratchet.json', '{'), restore('lint-ratchet.json'), /is not an object.*at HEAD/],
+  ]) {
+    const r = rewritten(change, before);
+    assert.equal(r.code, 1, r.all);
+    assert.match(r.all, said);
+  }
+});
+
+test('a baseline committed as a link is refused, even when a regular file has replaced it since', () => {
+  for (const [file, extra] of [['lint-ratchet.json', {}], ['ratchet-baseline.json', { 'pyproject.toml': '' }]]) {
+    const r = rewritten(
+      (dir) => {
+        rmSync(join(dir, file));
+        // A target that reads as an empty baseline, were the link's own text taken for the contents.
+        symlinkSync('{}', join(dir, file));
+      },
+      (dir) => {
+        rmSync(join(dir, file));
+        write(dir, file, { a: 1 });
+      },
+      { ...extra, [file]: { a: 1 } },
+    );
+    assert.equal(r.code, 1, r.all);
+    assert.match(r.all, /must be a regular file, not a link \(as committed at HEAD\)/);
+  }
+});
+
+test('an uncommitted raise still fails, and a committed one until its fix is committed', () => {
+  const dir = makeRepo({ 'package.json': TS_FULL, 'lint-ratchet.json': counts });
+  git(dir, 'checkout', '-q', '-b', 'topic');
+  const check = () => run(dir, ['--base', 'main', '--only', 'ratchet', '--enforce'], { bin: makeTools(ALL).bin });
+  write(dir, 'lint-ratchet.json', { 'ast-grep/comment-banner': 3 });
+  assert.equal(check().code, 1);
+  git(dir, 'commit', '-qam', 'raise');
+  write(dir, 'lint-ratchet.json', counts);
+  assert.equal(check().code, 1);
+  git(dir, 'commit', '-qam', 'fix');
+  const fixed = check();
+  assert.equal(fixed.code, 0, fixed.all);
+});
+
+// A file a command generates exists only after it has run: the debt is judged again then.
+const GENERATED = {
+  '.gitignore': 'generated/\n',
+  'eslint-suppressions.json': { 'generated/a.ts': { 'no-let': { count: 2 } } },
+};
+const GENERATE = "mkdir -p generated && echo 'export {};' > generated/a.ts";
+const raisedGenerated = (dir) => write(dir, 'eslint-suppressions.json', { 'generated/a.ts': { 'no-let': { count: 3 } } });
+
+for (const [name, script] of [
+  ['a command generates its file', GENERATE],
+  [
+    'the command also restores the counts and commits over HEAD',
+    `${GENERATE} && git show main:eslint-suppressions.json > eslint-suppressions.json && git -c user.name=t -c user.email=t@t commit -qam restore`,
+  ],
+]) {
+  test(`a raised suppression is counted when ${name}`, () => {
+    const r = hidden(raisedGenerated, script, GENERATED);
+    assert.equal(r.code, 1, r.all);
+    assert.match(r.row.detail, /no-let 2 -> 3/);
+  });
+}
+
+test('a generated file with unchanged counts still passes', () => {
+  const r = hidden(() => {}, GENERATE, GENERATED);
+  assert.equal(r.code, 0, r.all);
+  assert.equal(r.row.status, 'pass', r.all);
+});
+
+test('a committed copy above a count the base has since lowered is warned, whatever the working tree says', () => {
+  const dir = makeRepo({ 'package.json': TS_FULL, 'lint-ratchet.json': counts });
+  git(dir, 'checkout', '-q', '-b', 'topic');
+  git(dir, 'checkout', '-q', 'main');
+  write(dir, 'lint-ratchet.json', {});
+  git(dir, 'commit', '-qam', 'lower');
+  git(dir, 'checkout', '-q', 'topic');
+  write(dir, 'lint-ratchet.json', {});
+  const r = run(dir, ['--base', 'main', '--only', 'ratchet', '--json', '--enforce'], { bin: makeTools(ALL).bin });
+  const row = JSON.parse(r.out).steps.find((x) => x.step === 'ratchet');
+  assert.equal(row.status, 'warn', r.all);
+  assert.match(row.detail, /main has since lowered lint-ratchet\.json/);
+});
+
+// What a command does to Git itself must not change what the second judgement reads.
+const RESTORE = 'git show main:eslint-suppressions.json > eslint-suppressions.json';
+
+for (const [name, script] of [
+  ['adds the generated file to the index', `${GENERATE} && echo '{}' > eslint-suppressions.json && git add -f generated/a.ts`],
+  [
+    'replaces the committed object with the old one',
+    `${GENERATE} && ${RESTORE} && git replace -f "$(git rev-parse HEAD:eslint-suppressions.json)" "$(git rev-parse main:eslint-suppressions.json)"`,
+  ],
+]) {
+  test(`a raised suppression stays raised when a command ${name}`, () => {
+    const r = hidden(raisedGenerated, script, GENERATED);
+    assert.equal(r.code, 1, r.all);
+    assert.match(r.row.detail, /no-let 2 -> 3/);
+  });
+}
+
+// Python, Rust and Go: the ratchet command reads only the working tree's copy, so the committed one is read here.
+for (const [language, manifest] of [['python', 'pyproject.toml'], ['rust', 'Cargo.toml'], ['go', 'go.mod']]) {
+  test(`a first ${language} baseline that cannot be read is not adopted from HEAD`, () => {
+    for (const committed of ['{', '[]', '{"r":-1}', '{"r":"2"}']) {
+      const r = rewritten(
+        (dir) => write(dir, 'ratchet-baseline.json', committed),
+        (dir) => write(dir, 'ratchet-baseline.json', {}),
+        { [manifest]: '' },
+      );
+      assert.equal(r.code, 1, `${committed}\n${r.all}`);
+      assert.match(r.all, /ratchet-baseline\.json is not an object of rule to count \(as committed at HEAD\)/);
+    }
+    const good = rewritten((dir) => write(dir, 'ratchet-baseline.json', { r: 2 }), () => {}, { [manifest]: '' });
+    assert.doesNotMatch(good.all, /is not an object/);
+    // Accepted here, so the run goes on to plan the command (this bare install has none).
+    assert.match(good.all, /commands\.toml/);
+  });
+}
+
+// The copies taken before the commands are judged once the commands have run, when generated files exist.
+test('an allowance moved off a generated file is not a raise once the file is made', () => {
+  const r = hidden((dir) => write(dir, 'eslint-suppressions.json', { 'src/a.ts': { 'no-let': { count: 2 } } }), GENERATE, GENERATED);
+  assert.equal(r.code, 0, r.all);
+  assert.equal(r.row.status, 'pass', r.all);
+});
+
+test('a file that was there before the commands still counts when a command removes it', () => {
+  const made = (dir) => {
+    raisedGenerated(dir);
+    // Ignored, so in no commit: only the look taken before the commands can say it was there.
+    write(dir, 'generated/a.ts', 'export {};\n');
+  };
+  const r = hidden(made, `rm generated/a.ts && ${RESTORE}`, GENERATED);
+  assert.equal(r.code, 1, r.all);
+  assert.match(r.row.detail, /no-let 2 -> 3/);
+});
+
+test("a command cannot revive a deleted file's allowance by creating it again", () => {
+  // Deleted on the base without pruning: the entry stays behind, and another file must not take it over.
+  const dir = makeRepo({ 'package.json': TS_FULL, ...SOURCES, 'eslint-suppressions.json': suppressions });
+  git(dir, 'rm', '-q', 'src/a.ts');
+  git(dir, 'commit', '-qm', 'delete, not pruned');
+  git(dir, 'checkout', '-q', '-b', 'topic');
+  write(dir, 'eslint-suppressions.json', { 'src/b.ts': { 'no-let': { count: 2 } } });
+  git(dir, 'commit', '-qam', 'take over the allowance');
+  const bin = rewritingTools("echo 'export {};' > src/a.ts");
+  const r = run(dir, ['--base', 'main', '--only', 'lint,ratchet', '--enforce'], { bin });
+  assert.equal(r.code, 1, r.all);
+  assert.match(r.all, /no-let 0 -> 2/);
+});
+
+test('a command cannot move a base that shares no history with the branch', () => {
+  const dir = makeRepo({ 'package.json': TS_FULL, 'lint-ratchet.json': counts });
+  git(dir, 'checkout', '-q', '--orphan', 'topic');
+  write(dir, 'lint-ratchet.json', { 'ast-grep/comment-banner': 50 });
+  git(dir, 'add', '-A');
+  git(dir, 'commit', '-qm', 'raise');
+  const r = run(dir, ['--base', 'main', '--only', 'lint,ratchet', '--enforce'], { bin: rewritingTools('git branch -f main HEAD') });
+  // Exit 2: --enforce, and nothing to compare with. The raise is still reported.
+  assert.equal(r.code, 2, r.all);
+  assert.match(r.all, /2 -> 50/);
+});
+
+test("a command cannot silence the warning that the base has since lowered a count", () => {
+  const dir = makeRepo({ 'package.json': TS_FULL, 'lint-ratchet.json': counts });
+  git(dir, 'checkout', '-q', '-b', 'topic');
+  git(dir, 'checkout', '-q', 'main');
+  write(dir, 'lint-ratchet.json', {});
+  git(dir, 'commit', '-qam', 'lower');
+  git(dir, 'checkout', '-q', 'topic');
+  const bin = rewritingTools('git branch -f main HEAD');
+  const r = run(dir, ['--base', 'main', '--only', 'lint,ratchet', '--enforce'], { bin });
+  assert.match(r.all, /main has since lowered lint-ratchet\.json/);
+});
+
+// Only the base's ignore rules say which files are generated: the branch's own would let it choose.
+for (const rules of ['.gitignore', 'src/.gitignore']) {
+  test(`a ${rules} the branch adds cannot let a command revive a deleted file's allowance`, () => {
+    const dir = makeRepo({ 'package.json': TS_FULL, ...SOURCES, 'eslint-suppressions.json': suppressions });
+    git(dir, 'rm', '-q', 'src/a.ts');
+    git(dir, 'commit', '-qm', 'delete, not pruned');
+    git(dir, 'checkout', '-q', '-b', 'topic');
+    write(dir, rules, 'a.ts\n');
+    write(dir, 'eslint-suppressions.json', { 'src/b.ts': { 'no-let': { count: 2 } } });
+    git(dir, 'add', '-A');
+    git(dir, 'commit', '-qm', 'ignore it and take over the allowance');
+    const bin = rewritingTools("mkdir -p src && echo 'export {};' > src/a.ts");
+    const r = run(dir, ['--base', 'main', '--only', 'lint,ratchet', '--enforce'], { bin });
+    assert.equal(r.code, 1, r.all);
+    assert.match(r.all, /no-let 0 -> 2/);
+  });
+}
+
+// A key git refuses to judge must cost only itself, not every other file's answer.
+for (const [name, key, link] of [
+  ['reaches outside the repository', '../outside.ts', null],
+  ['is empty', '', null],
+  ['crosses a directory link', 'old/missing.ts', 'old'],
+]) {
+  test(`a stale entry that ${name} does not stop generated files counting`, () => {
+    const stale = { [key]: { 'no-let': { count: 0 } } };
+    const dir = makeRepo({
+      'package.json': TS_FULL,
+      ...SOURCES,
+      ...GENERATED,
+      'eslint-suppressions.json': { 'generated/a.ts': { 'no-let': { count: 2 } }, ...stale },
+    });
+    if (link) {
+      symlinkSync('src', join(dir, link));
+      git(dir, 'add', '-A');
+      git(dir, 'commit', '-qm', 'link');
+    }
+    git(dir, 'checkout', '-q', '-b', 'topic');
+    write(dir, 'eslint-suppressions.json', { 'src/a.ts': { 'no-let': { count: 2 } } });
+    git(dir, 'commit', '-qam', 'move the allowance');
+    const r = run(dir, ['--base', 'main', '--only', 'lint,ratchet', '--enforce'], { bin: rewritingTools(GENERATE) });
+    assert.equal(r.code, 0, r.all);
+  });
+}
+
+// The base's rules are found where the base had them.
+for (const [name, root, moved] of [
+  ['in a subdirectory', 'app', false],
+  ['that has moved', 'app', true],
+]) {
+  test(`a generated file counts for a project ${name}`, () => {
+    const dir = makeRepo({
+      [`${root}/.github/quality.json`]: { version: 1 },
+      [`${root}/package.json`]: TS_FULL,
+      [`${root}/src/a.ts`]: 'export {};\n',
+      [`${root}/.gitignore`]: 'generated/\n',
+      [`${root}/eslint-suppressions.json`]: { 'generated/a.ts': { 'no-let': { count: 2 } } },
+    });
+    git(dir, 'checkout', '-q', '-b', 'topic');
+    const at = moved ? 'moved' : root;
+    if (moved) {
+      git(dir, 'mv', root, at);
+      symlinkSync(at, join(dir, root));
+    }
+    write(dir, `${at}/eslint-suppressions.json`, { 'src/a.ts': { 'no-let': { count: 2 } } });
+    git(dir, 'add', '-A');
+    git(dir, 'commit', '-qm', 'move the allowance');
+    const r = run(join(dir, at), ['--base', 'main', '--only', 'lint,ratchet', '--enforce'], { bin: rewritingTools(GENERATE) });
+    assert.equal(r.code, 0, r.all);
+  });
+}
