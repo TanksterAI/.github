@@ -218,3 +218,26 @@ test('a quality.json deleted, linked or broken at HEAD is not a bar', () => {
   assert.equal(r.code, 1, r.all);
   assert.match(r.out, /must be a regular file, not a link \(as committed at HEAD\)/);
 });
+
+test('a RUSTUP_TOOLCHAIN the caller exports does not reach the probes of the default toolchain', () => {
+  const dir = makeRepo(CARGO);
+  const t = makeTools([]);
+  const channel = withoutToolchain(t, join(t.bin, 'cargo.log'));
+  const script = installCheck();
+  const env = { RUSTUP_TOOLCHAIN: channel };
+  const pre = run(dir, ['--preflight'], { bin: t.bin, script, env });
+  assert.match(pre.out, /tools ok: rust: cargo, fmt, clippy/, pre.all);
+  const r = run(dir, ['--only', 'lint', '--enforce', '--base', 'main'], { bin: t.bin, script, env });
+  assert.equal(r.code, 0, r.all);
+  assert.match(r.out, /PASS\s+rust\s+lint\s+Rust toolchain \S+ was not installed/);
+});
+
+test('mypy: an indented table header is a header', () => {
+  const typecheck = (toml) => {
+    const t = makeTools(['mypy']);
+    run(makeRepo({ ...PY, 'pyproject.toml': toml }), ['--only', 'typecheck'], { bin: t.bin });
+    return t.calls().map((c) => c.trim());
+  };
+  assert.deepEqual(typecheck('  [tool.mypy]\n  files = ["a.py"]\n'), ['mypy']);
+  assert.deepEqual(typecheck('[tool.mypy]\nstrict = true\n  [tool.other]\n  files = ["a.py"]\n'), ['mypy .']);
+});

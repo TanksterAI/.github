@@ -581,7 +581,9 @@ function probe(cwd, cmd, args = ["--version"], extra = {}) {
   if (r.error && r.error.code === "ETIMEDOUT") silent.push(line);
   return !r.error && r.status === 0 ? r : null;
 }
-const probeKey = (cwd, line, extra) => `${cwd}\0${line}\0${JSON.stringify(extra)}`;
+// A key set to undefined takes an inherited variable away, so it is not the same probe as one without the key.
+const probeKey = (cwd, line, extra) =>
+  `${cwd}\0${line}\0${JSON.stringify(extra, (_, v) => (v === undefined ? null : v))}`;
 /** Whether the `cargo --version` probe failed only because rustup does not have the pinned toolchain. */
 const absentToolchain = (cwd, pinned) =>
   /toolchain '[^']*' is not installed/.test(
@@ -599,7 +601,7 @@ function pyTool(cwd, tool) {
 function setsMypyFiles(toml) {
   let inside = false;
   for (const line of toml.split("\n")) {
-    const header = /^\[\[?\s*([^\]]*?)\s*\]\]?\s*(#.*)?$/.exec(line.trimEnd());
+    const header = /^\[\[?\s*([^\]]*?)\s*\]\]?\s*(#.*)?$/.exec(line.trim());
     if (header) inside = header[1] === "tool.mypy";
     else if (inside && /^\s*files\s*=/.test(line)) return true;
   }
@@ -832,7 +834,8 @@ function tomlPlan(lang, step, ctx) {
     const pinned = T.channel ? { RUSTUP_TOOLCHAIN: T.channel } : {};
     const absent = !probe(cwd, ["cargo"], undefined, pinned) && absentToolchain(cwd, pinned);
     // A pinned toolchain that is not there yet is installed by rustup as the step runs, so the default one is asked.
-    const asked = absent ? {} : pinned;
+    // Undefined, not left out: the caller's own RUSTUP_TOOLCHAIN may name the one that is missing.
+    const asked = absent ? { RUSTUP_TOOLCHAIN: undefined } : pinned;
     if (!probe(cwd, ["cargo"], undefined, asked))
       return absent
         ? {
@@ -2796,7 +2799,7 @@ function preflightReport(cwd, baseArg, env) {
         out.push(
           `MISSING rust toolchain ${R.channel}: not installed (${TOOLCHAIN_HINT} ${R.channel}); a check run's Rust steps ask rustup to download it`,
         );
-        delete pinned.RUSTUP_TOOLCHAIN;
+        pinned.RUSTUP_TOOLCHAIN = undefined;
       }
       if (!ask(() => has("cargo"))) lacks("rust cargo", "cargo");
       else {
