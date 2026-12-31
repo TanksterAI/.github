@@ -28,6 +28,7 @@ import {
   appendFileSync,
   existsSync,
   lstatSync,
+  mkdirSync,
   mkdtempSync,
   readdirSync,
   readFileSync,
@@ -1411,14 +1412,14 @@ function filesNow(cwd) {
 
 /**
  * The files counted for copies taken before the commands: those among `paths` that were there then, and those a command
- * has made since that git ignores, as generated files are. A command that creates any other file revives no allowance.
+ * has made since that the base ignores, as generated files are. A command that creates any other file revives no
+ * allowance.
  */
-function filesSince(cwd, paths) {
+function filesSince(cwd, ref, from, paths) {
   const now = filesNow(cwd);
   const there = new Set(paths.filter(now.there));
   const own = new Set(paths.filter(now.own));
-  // Asked before the commands, which may add ignore rules. Git answers for paths that do not exist too.
-  const ignored = ignoredAmong(cwd, paths);
+  const ignored = ignoredAtBase(cwd, ref, from, paths);
   return {
     there: (p) => there.has(p) || (ignored.has(p) && now.there(p)),
     own: (p) => own.has(p) || (ignored.has(p) && now.own(p)),
@@ -1426,18 +1427,48 @@ function filesSince(cwd, paths) {
   };
 }
 
-/** The paths git ignores. None when git cannot say: generated files then count only in the judgement of current copies. */
-function ignoredAmong(cwd, paths) {
-  if (!paths.length) return new Set();
-  const input = paths.map((p) => `${p}\0`).join("");
-  const r = spawnSync("git", ["check-ignore", "-z", "--stdin"], {
-    cwd,
-    input,
-    encoding: "utf8",
-    maxBuffer: GIT_MAX_BYTES,
-    env: gitEnv(),
-  });
-  return new Set(r.status === 0 ? r.stdout.split("\0").filter(Boolean) : []);
+/**
+ * The paths the base commit's ignore files ignore, along with the clone's own excludes. Git is asked in a tree that holds
+ * only those files, so neither the branch's rules nor its links have a say. A path git rejects costs only itself. `from`
+ * is where the base had this directory, when it has moved.
+ */
+function ignoredAtBase(cwd, ref, from, paths) {
+  if (!ref || !paths.length) return new Set();
+  const listing = git(repoTop(cwd), "ls-tree", "-r", "-z", ref);
+  const gitDir = git(cwd, "rev-parse", "--absolute-git-dir").stdout.trim();
+  if (listing.status !== 0 || !gitDir) return new Set();
+  const tree = mkdtempSync(join(tmpdir(), "check-ignore-"));
+  try {
+    for (const entry of listing.stdout.split("\0")) {
+      // Regular files only: git does not follow an ignore file that is a link.
+      const rules = /^100\d{3} blob \S+\t((?:.*\/)?\.gitignore)$/s.exec(entry)?.[1];
+      const text = rules ? readFromRef(cwd, ref, rules) : null;
+      if (text === null) continue;
+      mkdirSync(dirname(join(tree, rules)), { recursive: true });
+      writeFileSync(join(tree, rules), text);
+    }
+    const here = join(tree, from ?? git(cwd, "rev-parse", "--show-prefix").stdout.trim());
+    mkdirSync(here, { recursive: true });
+    const args = [`--git-dir=${gitDir}`, `--work-tree=${tree}`, "check-ignore", "--no-index"];
+    const ask = (list) => {
+      const r = spawnSync("git", [...args, "-z", "--stdin"], {
+        cwd: here,
+        input: list.map((p) => `${p}\0`).join(""),
+        encoding: "utf8",
+        maxBuffer: GIT_MAX_BYTES,
+        env: gitEnv(),
+      });
+      // One rejected path fails the whole question: halve until it stands alone.
+      if (r.status === 128 && list.length > 1) {
+        const half = Math.ceil(list.length / 2);
+        return [...ask(list.slice(0, half)), ...ask(list.slice(half))];
+      }
+      return r.status === 0 ? r.stdout.split("\0").filter(Boolean) : [];
+    };
+    return new Set(ask(paths));
+  } finally {
+    rmSync(tree, { recursive: true, force: true });
+  }
 }
 
 /** Where this directory's TypeScript baselines are at the base, and whether the base records any. */
@@ -1476,7 +1507,8 @@ function captureDebt(cwd, ref, moved, tip, commit) {
     baseBaseline(cwd, ref, layout.from, file),
     baseBaseline(cwd, tip, layout.from, file),
   ];
-  return { ...layout, copies, files: filesSince(cwd, [...new Set(texts.flatMap(namedIn))]) };
+  const paths = [...new Set(texts.flatMap(namedIn))];
+  return { ...layout, copies, files: filesSince(cwd, ref, layout.from, paths) };
 }
 
 /** The files a suppression file names; none when it is not an object, which the judgement itself reports. */

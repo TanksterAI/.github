@@ -550,3 +550,75 @@ test("a command cannot silence the warning that the base has since lowered a cou
   const r = run(dir, ['--base', 'main', '--only', 'lint,ratchet', '--enforce'], { bin });
   assert.match(r.all, /main has since lowered lint-ratchet\.json/);
 });
+
+// Only the base's ignore rules say which files are generated: the branch's own would let it choose.
+for (const rules of ['.gitignore', 'src/.gitignore']) {
+  test(`a ${rules} the branch adds cannot let a command revive a deleted file's allowance`, () => {
+    const dir = makeRepo({ 'package.json': TS_FULL, ...SOURCES, 'eslint-suppressions.json': suppressions });
+    git(dir, 'rm', '-q', 'src/a.ts');
+    git(dir, 'commit', '-qm', 'delete, not pruned');
+    git(dir, 'checkout', '-q', '-b', 'topic');
+    write(dir, rules, 'a.ts\n');
+    write(dir, 'eslint-suppressions.json', { 'src/b.ts': { 'no-let': { count: 2 } } });
+    git(dir, 'add', '-A');
+    git(dir, 'commit', '-qm', 'ignore it and take over the allowance');
+    const bin = rewritingTools("mkdir -p src && echo 'export {};' > src/a.ts");
+    const r = run(dir, ['--base', 'main', '--only', 'lint,ratchet', '--enforce'], { bin });
+    assert.equal(r.code, 1, r.all);
+    assert.match(r.all, /no-let 0 -> 2/);
+  });
+}
+
+// A key git refuses to judge must cost only itself, not every other file's answer.
+for (const [name, key, link] of [
+  ['reaches outside the repository', '../outside.ts', null],
+  ['is empty', '', null],
+  ['crosses a directory link', 'old/missing.ts', 'old'],
+]) {
+  test(`a stale entry that ${name} does not stop generated files counting`, () => {
+    const stale = { [key]: { 'no-let': { count: 0 } } };
+    const dir = makeRepo({
+      'package.json': TS_FULL,
+      ...SOURCES,
+      ...GENERATED,
+      'eslint-suppressions.json': { 'generated/a.ts': { 'no-let': { count: 2 } }, ...stale },
+    });
+    if (link) {
+      symlinkSync('src', join(dir, link));
+      git(dir, 'add', '-A');
+      git(dir, 'commit', '-qm', 'link');
+    }
+    git(dir, 'checkout', '-q', '-b', 'topic');
+    write(dir, 'eslint-suppressions.json', { 'src/a.ts': { 'no-let': { count: 2 } } });
+    git(dir, 'commit', '-qam', 'move the allowance');
+    const r = run(dir, ['--base', 'main', '--only', 'lint,ratchet', '--enforce'], { bin: rewritingTools(GENERATE) });
+    assert.equal(r.code, 0, r.all);
+  });
+}
+
+// The base's rules are found where the base had them.
+for (const [name, root, moved] of [
+  ['in a subdirectory', 'app', false],
+  ['that has moved', 'app', true],
+]) {
+  test(`a generated file counts for a project ${name}`, () => {
+    const dir = makeRepo({
+      [`${root}/.github/quality.json`]: { version: 1 },
+      [`${root}/package.json`]: TS_FULL,
+      [`${root}/src/a.ts`]: 'export {};\n',
+      [`${root}/.gitignore`]: 'generated/\n',
+      [`${root}/eslint-suppressions.json`]: { 'generated/a.ts': { 'no-let': { count: 2 } } },
+    });
+    git(dir, 'checkout', '-q', '-b', 'topic');
+    const at = moved ? 'moved' : root;
+    if (moved) {
+      git(dir, 'mv', root, at);
+      symlinkSync(at, join(dir, root));
+    }
+    write(dir, `${at}/eslint-suppressions.json`, { 'src/a.ts': { 'no-let': { count: 2 } } });
+    git(dir, 'add', '-A');
+    git(dir, 'commit', '-qm', 'move the allowance');
+    const r = run(join(dir, at), ['--base', 'main', '--only', 'lint,ratchet', '--enforce'], { bin: rewritingTools(GENERATE) });
+    assert.equal(r.code, 0, r.all);
+  });
+}
