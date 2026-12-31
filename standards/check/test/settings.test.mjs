@@ -5,7 +5,7 @@ import { cpSync, readFileSync, renameSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { git, makeRepo, makeTools, run, tempDir, write } from './helpers.mjs';
+import { CHECK, git, makeRepo, makeTools, run, tempDir, write } from './helpers.mjs';
 
 const PYTHON = new URL('../../python/', import.meta.url);
 const shipped = (name) => readFileSync(new URL(name, PYTHON), 'utf8');
@@ -333,6 +333,25 @@ test('an ignored notebook, and an exclusion committed at HEAD, are seen', () => 
   const dir = changed('.ignore', 'a.py\n');
   rmSync(join(dir, '.ignore'));
   refused(dir, /ratchet: \.ignore changed/);
+});
+
+// Only a check that sits next to the kit substitutes its files, so these run the real check.mjs, not the bare copy.
+const withKitBeside = (dir) =>
+  run(dir, ['--only', 'typecheck', '--base', 'main', '--enforce'], { bin: makeTools(['mypy', 'uv', 'python']).bin, script: CHECK });
+
+test('the kit ratchet file is not put in the base where the base extends another config', () => {
+  const base = { 'ruff.toml': shipped('ruff.toml'), 'ruff-ratchet.toml': shipped('ruff-ratchet.toml'), 'a.py': 'x = 1\n' };
+  const r = withKitBeside(changed('ruff-ratchet.toml', RATCHET, base));
+  assert.equal(r.code, 1, r.all);
+  assert.match(r.out, /ratchet: ruff extend changed/, r.all);
+  assert.match(r.out, /ratchet: ruff max-nested-blocks rose from 3 to 5/, r.all);
+});
+
+test('the kit ratchet file is put in the base where the base already extends pyproject.toml', () => {
+  const older = RATCHET.replace('"PLR1702"]', '"PLR1702", "PLR0904"]');
+  assert.notEqual(older, RATCHET);
+  const r = withKitBeside(changed('ruff-ratchet.toml', RATCHET, { ...BASE, 'ruff-ratchet.toml': older }));
+  assert.doesNotMatch(r.out, /ratchet:|NOT VERIFIED/, r.all);
 });
 
 // A standards update through the real sync: adopt with an older kit, then sync the current one on a branch. The check

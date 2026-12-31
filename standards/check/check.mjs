@@ -2971,7 +2971,14 @@ function withKit(base, side) {
   }
   const ratchet = kitFile("ruff-ratchet.pyproject.toml");
   const own = "ruff-ratchet.toml";
-  if (ratchet && base[own] !== undefined && side[own] !== undefined && lf(side[own]) === ratchet)
+  // Only where the base's already extends pyproject.toml: otherwise the kit's file leaves what the base's extends.
+  const top = lf(base[own] ?? "").split(/^[ \t]*\[/m, 1)[0];
+  if (
+    ratchet &&
+    /^extend[ \t]*=[ \t]*(["'])pyproject\.toml\1/m.test(top) &&
+    side[own] !== undefined &&
+    lf(side[own]) === ratchet
+  )
     out[own] = side[own];
   return out;
 }

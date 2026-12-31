@@ -93,7 +93,8 @@ In a file that `extend`s another, no key may come or go. Any change to `.coverag
 or a changed `.gitignore` that names a tracked Ruff file fails too. A tool's first settings pass.
 
 A standards update is not the repository's own change: where the marked block in `pyproject.toml`, or the whole of
-`ruff-ratchet.toml`, is exactly what the kit next to `check.mjs` ships, it replaces the base's before comparing. In CI
+`ruff-ratchet.toml`, is exactly what the kit next to `check.mjs` ships, it replaces the base's before comparing (the
+ratchet file only where the base's already extends `pyproject.toml`, so it cannot switch what is extended). In CI
 that kit is the action's own, so **the pull request that syncs a newer kit must also move the `actions/quality@` pin to
 the commit the kit came from** (the sync writes no workflow).
 
