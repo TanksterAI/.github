@@ -324,7 +324,7 @@ function hidden(change, script, files = { 'lint-ratchet.json': counts, 'eslint-s
   git(dir, 'checkout', '-q', '-b', 'topic');
   change(dir);
   git(dir, 'add', '-A');
-  git(dir, 'commit', '-qm', 'raise');
+  git(dir, 'commit', '-qm', 'raise', '--allow-empty');
   const r = run(dir, ['--base', 'main', '--only', 'lint,ratchet', '--json', '--enforce'], { bin: rewritingTools(script) });
   return { code: r.code, row: JSON.parse(r.out).steps.find((x) => x.step === 'ratchet'), all: r.all };
 }
@@ -415,4 +415,46 @@ test('an uncommitted raise still fails, and a committed one until its fix is com
   git(dir, 'commit', '-qam', 'fix');
   const fixed = check();
   assert.equal(fixed.code, 0, fixed.all);
+});
+
+// A file a command generates exists only after it has run: the debt is judged again then.
+const GENERATED = {
+  '.gitignore': 'generated/\n',
+  'eslint-suppressions.json': { 'generated/a.ts': { 'no-let': { count: 2 } } },
+};
+const GENERATE = "mkdir -p generated && echo 'export {};' > generated/a.ts";
+const raisedGenerated = (dir) => write(dir, 'eslint-suppressions.json', { 'generated/a.ts': { 'no-let': { count: 3 } } });
+
+for (const [name, script] of [
+  ['a command generates its file', GENERATE],
+  [
+    'the command also restores the counts and commits over HEAD',
+    `${GENERATE} && git show main:eslint-suppressions.json > eslint-suppressions.json && git -c user.name=t -c user.email=t@t commit -qam restore`,
+  ],
+]) {
+  test(`a raised suppression is counted when ${name}`, () => {
+    const r = hidden(raisedGenerated, script, GENERATED);
+    assert.equal(r.code, 1, r.all);
+    assert.match(r.row.detail, /no-let 2 -> 3/);
+  });
+}
+
+test('a generated file with unchanged counts still passes', () => {
+  const r = hidden(() => {}, GENERATE, GENERATED);
+  assert.equal(r.code, 0, r.all);
+  assert.equal(r.row.status, 'pass', r.all);
+});
+
+test('a committed copy above a count the base has since lowered is warned, whatever the working tree says', () => {
+  const dir = makeRepo({ 'package.json': TS_FULL, 'lint-ratchet.json': counts });
+  git(dir, 'checkout', '-q', '-b', 'topic');
+  git(dir, 'checkout', '-q', 'main');
+  write(dir, 'lint-ratchet.json', {});
+  git(dir, 'commit', '-qam', 'lower');
+  git(dir, 'checkout', '-q', 'topic');
+  write(dir, 'lint-ratchet.json', {});
+  const r = run(dir, ['--base', 'main', '--only', 'ratchet', '--json', '--enforce'], { bin: makeTools(ALL).bin });
+  const row = JSON.parse(r.out).steps.find((x) => x.step === 'ratchet');
+  assert.equal(row.status, 'warn', r.all);
+  assert.match(row.detail, /main has since lowered lint-ratchet\.json/);
 });

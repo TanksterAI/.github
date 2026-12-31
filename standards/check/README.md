@@ -71,10 +71,11 @@ repaired by a pull request: the row is `MISSING`, which `--enforce` fails.
 Every baseline is judged before the first command runs, in two copies: the working tree's and the one committed at
 `HEAD`. A repository's scripts (an install script included) can rewrite the file in the working tree, so neither copy
 may be above the base: an uncommitted raise fails, and so does a committed one until its fix is committed. A baseline
-committed as a link is refused. The command is handed a copy of the file as it was checked. The copy compared with is
-the one where the branch left the base. A branch behind a base that has since lowered a count is warned, not failed:
-run the enforce lane on the pull request's merge commit (what `actions/checkout` gives a `pull_request` workflow by
-default), where that is the base's latest.
+committed as a link is refused. TypeScript's are judged once more after the commands, when the files they generate
+exist, and a failure from either time stands. The command is handed a copy of the file as it was checked. The copy
+compared with is the one where the branch left the base. A branch behind a base that has since lowered a count is
+warned, not failed: run the enforce lane on the pull request's merge commit (what `actions/checkout` gives a
+`pull_request` workflow by default), where that is the base's latest.
 
 ## Narrowed runs
 

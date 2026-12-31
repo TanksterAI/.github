@@ -1206,7 +1206,7 @@ function baselineCheck(
   const { link, there, text, error } = commit
     ? committedCopy(cwd, commit, file)
     : workingCopy(cwd, file, checkFirst);
-  if (error) return { unknown: `${file} could not be read at ${commit}`, file, text: null };
+  if (error) return { unknown: `${file} could not be read at HEAD`, file, text: null };
   if ((checkFirst || commit) && link)
     return { fail: `${file} must be a regular file, not a link`, file, text: null };
   const judged = (verdict) => ({ ...verdict, file, text });
@@ -1320,14 +1320,19 @@ function committedCopy(cwd, commit, file) {
 
 /**
  * The working tree's copy and the one committed at HEAD are both judged: either can be changed without the other, and
- * HEAD's is the one a merge takes.
+ * HEAD's is the one a merge takes. `commit` is HEAD as it was before any command ran, or null when there is none.
  */
-function judgeBaseline(cwd, ref, command, from, tip, options) {
+function judgeBaseline(cwd, ref, command, from, tip, commit, options) {
   const tree = baselineCheck(cwd, ref, command, from, tip, options);
-  if (tree.fail || !hasRef(cwd, "HEAD")) return tree;
-  const head = baselineCheck(cwd, ref, command, from, tip, { ...options, commit: "HEAD" });
+  if (tree.fail || !commit) return tree;
+  const head = baselineCheck(cwd, ref, command, from, tip, { ...options, commit });
   if (head.fail) return { ...tree, fail: `${head.fail} (as committed at HEAD)` };
-  return { ...tree, unknown: tree.unknown ?? head.unknown, note: tree.note ?? head.note };
+  return {
+    ...tree,
+    unknown: tree.unknown ?? head.unknown,
+    note: tree.note ?? head.note,
+    behind: tree.behind ?? head.behind,
+  };
 }
 
 function listed(path) {
@@ -1389,7 +1394,7 @@ const TS_BASELINES = [
  * The verdicts of the TypeScript baselines that exist here or at the base, or null when there is none. Once the base
  * records either file, one it lacks counts as empty: adding it would otherwise set any bar.
  */
-function typescriptDebt(cwd, ref, moved, tip) {
+function typescriptDebt(cwd, ref, moved, tip, commit) {
   // A project with no quality.json that was moved, leaving a link behind, is found by its baselines instead.
   const marker = /^(?:(.*)\/)?(?:lint-ratchet|eslint-suppressions)\.json$/;
   // A base that records a baseline here did not move: another directory's counts, linked to this one, are not its bar.
@@ -1404,7 +1409,7 @@ function typescriptDebt(cwd, ref, moved, tip) {
   // A base that could not be read is kept too: the change may have deleted the file. With no base at all, there is
   // nothing to say about a file that is not here.
   const verdicts = TS_BASELINES.map(([file, toCounts]) =>
-    judgeBaseline(cwd, ref, `--baseline ${file}`, from, tip, {
+    judgeBaseline(cwd, ref, `--baseline ${file}`, from, tip, commit, {
       toCounts,
       ifAbsent: recorded ? "{}" : null,
       checkFirst: true,
@@ -1418,6 +1423,12 @@ function typescriptDebt(cwd, ref, moved, tip) {
       verdicts.flatMap((v) => v[key] ?? []).join("; "),
     ]),
   );
+}
+
+/** Two verdicts on the TypeScript debt, taken at different times: whatever either found stands. */
+function eitherDebt(early, late) {
+  if (!early || !late) return early ?? late;
+  return Object.fromEntries(Object.keys(early).map((key) => [key, early[key] || late[key]]));
 }
 
 /** A ratchet command reads the baseline long after it was judged, with the tools run in between: hand it a copy. */
@@ -3092,19 +3103,23 @@ function mainRun(o, cwd, env, cleanups) {
       });
 
   // Every baseline is judged before the first command: a repository's own scripts can rewrite one, remove the files it
-  // names or commit over HEAD, and a verdict taken afterwards would be on what they left.
+  // names or commit over HEAD, and a verdict taken only afterwards would be on what they left.
+  const headCommit =
+    (repo && git(cwd, "rev-parse", "--verify", "--quiet", "HEAD^{commit}").stdout.trim()) || null;
+  const debtNow = () => typescriptDebt(cwd, mb || base, was, base, headCommit);
   const judging = stepsWanted.includes("ratchet") && !cfg.skip.includes("ratchet");
   const verdicts = new Map(
     (judging ? langs.filter((l) => ONLY.ratchet.includes(l)) : []).map((l) => [
       l,
       l === "typescript"
-        ? typescriptDebt(cwd, mb || base, was, base)
+        ? debtNow()
         : judgeBaseline(
             cwd,
             mb || base,
             LANG_DIR[l] ? loadLang(scriptDir, l).commands?.ratchet : undefined,
             was,
             base,
+            headCommit,
           ),
     ]),
   );
@@ -3171,7 +3186,8 @@ function mainRun(o, cwd, env, cleanups) {
         continue;
       }
       if (step === "ratchet" && lang === "typescript") {
-        const debt = verdicts.get(lang);
+        // Judged again now: a suppression for a generated file counts only once a command has made the file.
+        const debt = eitherDebt(verdicts.get(lang), debtNow());
         if (!debt) {
           rows.pop();
           continue;
