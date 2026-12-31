@@ -27,9 +27,12 @@ kept elsewhere for a run to be replayed.
 JSON Schema cannot compare one value with another. A consumer that relies on a record also checks:
 
 - each signature verifies, with a key that belongs to `approval.signer`, and `signer` is a human;
-- what `signed_sha256` covers includes `action`. The canonical form that is signed is not yet decided;
+- what `signed_sha256` covers includes at least `record_id`, `tenant_id`, `permission_tier`, `action`,
+  `decision`, `decided_at` and `deadline`, so that an approval cannot be reused on another record or
+  changed afterwards. The canonical form that is signed is not yet decided;
 - `decided_at` is not after `deadline`: a late decision approves nothing;
-- an action runs only when `decision` is `approved`, within `permission_tier`;
+- an action runs only within `permission_tier`: for `hitl` and `bitl` only when `decision` is
+  `approved`, and for `autonomous` with `approval.status` `not_required`;
 - `tenant_id` is the one the server chose, and each of `parent_record_ids` is an existing record of
   that tenant, not this record;
 - `accountable_principal` is a human;

@@ -16,7 +16,13 @@
     {"name": "an action that changes no code", "base": "code-change", "remove": ["/code_change"]},
     {"name": "no gate passed", "base": "code-change", "set": {"/code_change/gates_passed": []}},
     {"name": "compute cost not known", "base": "code-change", "remove": ["/code_change/compute_cost_usd"]},
-    {"name": "no compute cost", "base": "code-change", "set": {"/code_change/compute_cost_usd": 0}}
+    {"name": "no compute cost", "base": "code-change", "set": {"/code_change/compute_cost_usd": 0}},
+    {"name": "an autonomous action needing no approval", "base": "code-change", "set": {"/approval": {"status": "not_required", "signatures": []}}},
+    {"name": "a rejection naming the missing input", "base": "bitl-rejected", "set": {"/approval/missing_input": "spec"}},
+    {"name": "the date 2028-02-29", "base": "code-change", "set": {"/recorded_at": "2028-02-29T10:20:00Z"}},
+    {"name": "the date 2000-02-29", "base": "code-change", "set": {"/recorded_at": "2000-02-29T10:20:00Z"}},
+    {"name": "the date 2030-04-30", "base": "code-change", "set": {"/recorded_at": "2030-04-30T10:20:00Z"}},
+    {"name": "the date 2030-12-31", "base": "code-change", "set": {"/recorded_at": "2030-12-31T10:20:00Z"}}
   ],
   "invalid": [
     {"name": "no record type", "base": "code-change", "remove": ["/record_type"], "error": {"path": "", "keyword": "required", "property": "record_type"}},
@@ -46,6 +52,14 @@
     {"name": "a gate named twice", "base": "code-change", "set": {"/code_change/gates_passed": ["gate:quality", "gate:quality"]}, "error": {"path": "/code_change/gates_passed", "keyword": "uniqueItems"}},
     {"name": "tool calls in place of their digest", "base": "code-change", "set": {"/code_change/tool_calls_sha256": "deploy"}, "error": {"path": "/code_change/tool_calls_sha256", "keyword": "pattern"}},
     {"name": "a negative compute cost", "base": "code-change", "set": {"/code_change/compute_cost_usd": -1}, "error": {"path": "/code_change/compute_cost_usd", "keyword": "minimum"}},
-    {"name": "an unknown code change field", "base": "code-change", "set": {"/code_change/author": "agent:builder-1"}, "error": {"path": "/code_change", "keyword": "additionalProperties", "property": "author"}}
+    {"name": "an unknown code change field", "base": "code-change", "set": {"/code_change/author": "agent:builder-1"}, "error": {"path": "/code_change", "keyword": "additionalProperties", "property": "author"}},
+    {"name": "an autonomous record awaiting approval", "base": "code-change", "set": {"/approval": {"status": "pending", "requested_at": "2030-01-01T10:00:00Z", "deadline": "2030-01-02T10:00:00Z", "safe_default": "hold", "re_notify": true, "signatures": []}}, "error": {"path": "/approval/status", "keyword": "const"}},
+    {"name": "an autonomous record claiming a signed approval", "base": "code-change", "set": {"/approval": {"status": "decided", "requested_at": "2030-01-01T10:00:00Z", "deadline": "2030-01-02T10:00:00Z", "safe_default": "hold", "re_notify": true, "signatures": [{"algorithm": "Ed25519", "key_id": "key:classical-1", "signed_sha256": "sha256:5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c", "value": "ZXhhbXBsZS1vbmx5LW5vdC1hLXNpZ25hdHVyZQ"}, {"algorithm": "ML-DSA-65", "key_id": "key:post-quantum-1", "signed_sha256": "sha256:5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c", "value": "ZXhhbXBsZS1vbmx5LW5vdC1hLXNpZ25hdHVyZQ"}], "decision": "approved", "decided_at": "2030-01-01T10:15:00Z", "signer": "principal:owner-1"}}, "error": {"path": "/approval/status", "keyword": "const"}},
+    {"name": "a missing input on an approval", "base": "bitl-approved", "set": {"/approval/missing_input": "spec"}, "error": {"path": "/approval/missing_input", "keyword": "false schema"}},
+    {"name": "content carried in a data: reference", "base": "code-change", "set": {"/action/ref": "data:text/plain,content"}, "error": {"path": "/action/ref", "keyword": "not"}},
+    {"name": "the date 2030-02-31, which does not exist", "base": "code-change", "set": {"/recorded_at": "2030-02-31T10:20:00Z"}, "error": {"path": "/recorded_at", "keyword": "pattern"}},
+    {"name": "the date 2030-02-29, which does not exist", "base": "code-change", "set": {"/recorded_at": "2030-02-29T10:20:00Z"}, "error": {"path": "/recorded_at", "keyword": "pattern"}},
+    {"name": "the date 2100-02-29, which does not exist", "base": "code-change", "set": {"/recorded_at": "2100-02-29T10:20:00Z"}, "error": {"path": "/recorded_at", "keyword": "pattern"}},
+    {"name": "the date 2030-04-31, which does not exist", "base": "code-change", "set": {"/recorded_at": "2030-04-31T10:20:00Z"}, "error": {"path": "/recorded_at", "keyword": "pattern"}}
   ]
 }

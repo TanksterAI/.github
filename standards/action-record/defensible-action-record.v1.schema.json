@@ -154,7 +154,8 @@
         },
         {
           "if": { "properties": { "decision": { "const": "reject" } }, "required": ["decision"] },
-          "then": { "required": ["missing_input"] }
+          "then": { "required": ["missing_input"] },
+          "else": { "properties": { "missing_input": false } }
         }
       ]
     }
@@ -162,7 +163,7 @@
   "allOf": [
     {
       "if": { "properties": { "permission_tier": { "const": "autonomous" } }, "required": ["permission_tier"] },
-      "then": { "properties": { "control_mode": { "enum": ["hootl", "hotl"] } } }
+      "then": { "properties": { "control_mode": { "enum": ["hootl", "hotl"] }, "approval": { "properties": { "status": { "const": "not_required" } } } } }
     },
     {
       "if": { "properties": { "permission_tier": { "const": "hitl" } }, "required": ["permission_tier"] },
@@ -196,9 +197,9 @@
   ],
   "$defs": {
     "id": { "description": "An opaque identifier: no spaces and no '@', so not a name or an address.", "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$" },
-    "ref": { "description": "A scheme and an opaque locator, with no spaces, user info, query or fragment.", "type": "string", "pattern": "^[a-z][a-z0-9+.-]*:[^\\s@?#]+$", "maxLength": 512 },
+    "ref": { "description": "A scheme and an opaque locator, with no spaces, user info, query or fragment. Never a data: URI, which would carry content.", "type": "string", "not": { "pattern": "^data:" }, "pattern": "^[a-z][a-z0-9+.-]*:[^\\s@?#]+$", "maxLength": 512 },
     "sha256": { "type": "string", "pattern": "^sha256:[0-9a-f]{64}$" },
-    "time": { "description": "RFC 3339, UTC.", "type": "string", "pattern": "^[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])T([01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9](\\.[0-9]+)?Z$" },
+    "time": { "description": "RFC 3339, UTC, on a date that exists.", "type": "string", "pattern": "^([0-9]{4}-((0[13578]|1[02])-(0[1-9]|[12][0-9]|3[01])|(0[469]|11)-(0[1-9]|[12][0-9]|30)|02-(0[1-9]|1[0-9]|2[0-8]))|([0-9]{2}(0[48]|[2468][048]|[13579][26])|([02468][048]|[13579][26])00)-02-29)T([01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9](\\.[0-9]+)?Z$" },
     "artifact": {
       "type": "object",
       "additionalProperties": false,

@@ -4,7 +4,7 @@
   "record_id": "example-hitl-timed-out",
   "parent_record_ids": [],
   "tenant_id": "tenant:example-1",
-  "recorded_at": "2030-01-01T10:20:00Z",
+  "recorded_at": "2030-01-02T10:20:00Z",
   "goal": {
     "goal": {
       "ref": "example:goal/release-7",

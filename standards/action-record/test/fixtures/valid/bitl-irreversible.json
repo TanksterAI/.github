@@ -98,13 +98,13 @@
       {
         "algorithm": "Ed25519",
         "key_id": "key:classical-1",
-        "signed_sha256": "sha256:a9c4eb2bd74f3470b9cb084976c5dc19f3ea6cc63eb9dddbf6baef9d6c0d891f",
+        "signed_sha256": "sha256:5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c",
         "value": "ZXhhbXBsZS1vbmx5LW5vdC1hLXNpZ25hdHVyZQ"
       },
       {
         "algorithm": "ML-DSA-65",
         "key_id": "key:post-quantum-1",
-        "signed_sha256": "sha256:a9c4eb2bd74f3470b9cb084976c5dc19f3ea6cc63eb9dddbf6baef9d6c0d891f",
+        "signed_sha256": "sha256:5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c",
         "value": "ZXhhbXBsZS1vbmx5LW5vdC1hLXNpZ25hdHVyZQ"
       }
     ]
