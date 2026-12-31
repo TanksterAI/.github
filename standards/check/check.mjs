@@ -592,8 +592,11 @@ const absentToolchain = (cwd, pinned) =>
 /** The command that starts a Python tool. A uv repository's tools live in the environment uv manages, so that is asked first. */
 function pyTool(cwd, tool) {
   const uv = existsSync(join(cwd, "uv.lock")) ? [["uv", "run", "--frozen", tool]] : [];
-  for (const c of [...uv, [tool], ["python3", "-m", tool], ["python", "-m", tool]])
-    if (probe(cwd, c)) return c;
+  // -I: a module of the repository's own named after the tool must not stand in for it. pytest and mutmut run the
+  // repository's code anyway, and need it importable.
+  const isolated = tool === "pytest" || tool === "mutmut" ? [] : ["-I"];
+  const modules = ["python3", "python"].map((py) => [py, ...isolated, "-m", tool]);
+  for (const c of [...uv, [tool], ...modules]) if (probe(cwd, c)) return c;
   return null;
 }
 
@@ -2785,7 +2788,8 @@ function ruffFlat(table) {
       const value = /^(lint\.)?(extend-)?per-file-ignores$/.test(key)
         ? Object.entries(v).flatMap(([pattern, codes]) => asList(codes).map((c) => [pattern, c]))
         : v;
-      if (isTable(value)) walk(value, `${key}.`);
+      // An empty table is kept: under `lint.` it still replaces the top-level one.
+      if (isTable(value) && Object.keys(value).length) walk(value, `${key}.`);
       else out[key] = value;
     }
   };
@@ -2875,7 +2879,8 @@ function loosenedTable(tool, config, was, now, inherits) {
   const plain = (key) => (tool === "ruff" ? key.replace(/^lint\./, "") : key);
   // The number a tool would use. A Ruff table under `lint.` replaces the old top-level one as a whole.
   const number = (t, k) => {
-    const moved = Object.keys(t).some((x) => x.startsWith(`lint.${k.split(".")[0]}.`));
+    const table = `lint.${k.split(".")[0]}`;
+    const moved = Object.keys(t).some((x) => x === table || x.startsWith(`${table}.`));
     return (
       t[moved ? `lint.${k}` : k] ??
       (k === "pylint.max-positional-args" ? number(t, "pylint.max-args") : DEFAULTS[k])
@@ -2954,6 +2959,8 @@ function loosened(was, now) {
 
 // -------------------------------------------------------- the files Ruff checks
 
+// A Ruff config below the run's directory.
+const NESTED_RUFF = /\/(\.?ruff|pyproject)\.toml$/;
 // The files Ruff's walker takes ignore rules from. It does not match them as git does (braces, a linked file), so
 // git cannot say what Ruff leaves out: Ruff is asked.
 const IGNORE_FILE = /(^|\/)\.(git)?ignore$/;
@@ -3260,11 +3267,24 @@ function judgeSettings(cwd, ref, moved, committed) {
       gitignored || linked || ignores.length
         ? hiddenFromRuff(cwd, ref, moved, committed)
         : { hidden: [] };
-    if (ruff.unverified) return { violations, unverified: ruff.unverified };
+    // Not a reason to stop: what the settings themselves lost is still to be said.
+    if (ruff.unverified) unverified ??= ruff.unverified;
     const why = gitignored
       ? ".gitignore changed and names a tracked file, which Ruff then skips"
       : "an ignore file now hides a file from Ruff that the base's ignore files would not";
-    for (const f of ruff.hidden) violations.push(`ratchet: ${why}: ${f}`);
+    for (const f of ruff.hidden ?? []) violations.push(`ratchet: ${why}: ${f}`);
+    // Ruff takes a file's settings from the nearest config above it, so one further down can switch off anything.
+    for (const f of touched.filter((n) => NESTED_RUFF.test(n))) {
+      const settings = (side) => {
+        const doc = reader(side)(f);
+        return posix.basename(f) === "pyproject.toml" ? doc?.tool?.ruff : doc;
+      };
+      for (const side of sides.slice(1)) {
+        if (load(side, f).text === undefined) continue;
+        if (JSON.stringify(settings(side)) !== JSON.stringify(settings("base")))
+          violations.push(`ratchet: ${f} adds or changes Ruff settings below this directory`);
+      }
+    }
   }
   const alone = ".coveragerc.toml";
   for (const side of sides.slice(1)) {

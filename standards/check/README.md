@@ -92,7 +92,9 @@ these:**
 In a file that `extend`s another, followed or not, no key may come or go. Removing a `[lint]` key fails where the
 top-level spelling that takes over allows something the removed one did not. A `[lint.pylint]` or `[lint.mccabe]` table
 replaces the old top-level one as a whole, so limits are compared by the number in use. Any change to
-`.coveragerc.toml`, or a new or changed `.ignore`, fails too. A tool's first settings pass.
+`.coveragerc.toml`, or a new or changed `.ignore`, fails too, and so does a Ruff config (`ruff.toml`, `.ruff.toml`,
+`[tool.ruff]` in `pyproject.toml`) added or changed below the run's directory, where this one had Ruff settings. A
+tool's first settings pass.
 
 git and Ruff read ignore files differently (braces, a linked `.gitignore`), so where a `.gitignore` or `.ignore` changed,
 or one is a link, Ruff itself is asked (`ruff check --show-files`, with `ruff-ratchet.toml` too) which files it would
@@ -110,8 +112,9 @@ check. Comparing needs a `python3` or `python` of 3.11 or later, only when a set
 ignore files needs the repository's Ruff; without them the ratchet is not verified.
 
 Not compared: `# noqa`, `# type: ignore` and `# pragma: no cover` comments; command-line flags (pytest `addopts`
-included); configuration and ignore files below or above the run's directory, and git's own exclude files; an `extend`
-target outside that directory, or one that changes and does not end in `.toml`.
+included); configuration and ignore files above the run's directory, and git's own exclude files; an `extend` target
+outside that directory, or one that changes and does not end in `.toml`; a Ruff config below the run's directory that is
+deleted, or whose own `extend` target changes.
 
 Every baseline is taken before the first command runs, in two copies: the working tree's and the one committed at
 `HEAD`. A repository's scripts (an install script included) can rewrite the file in the working tree, so neither copy

@@ -1,7 +1,7 @@
 // What Ruff, mypy and coverage look at is held to the base: a change may tighten those settings, never loosen them.
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { cpSync, readFileSync, renameSync, rmSync, symlinkSync } from 'node:fs';
+import { cpSync, existsSync, readFileSync, renameSync, rmSync, symlinkSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
@@ -490,4 +490,61 @@ test('removing a `lint.` override that only tightens passes', () => {
   accepted(changed('ruff.toml', swap('exclude = ["a.py"]\n', ''), excludes));
   const both = { ...BASE, 'ruff.toml': 'exclude = ["b.py"]\n[lint]\nselect = ["F"]\nexclude = ["a.py"]\n' };
   accepted(changed('ruff.toml', swap('exclude = ["a.py"]\n', ''), both));
+});
+
+test('an empty table under `lint.` may not drop what the old top-level one set', () => {
+  const ruff =
+    '[lint]\nselect = ["PLR0915"]\n[pylint]\nmax-statements = 20\n[mccabe]\nmax-complexity = 5\n' +
+    '[flake8-tidy-imports]\nban-relative-imports = "all"\n';
+  const base = { ...BASE, 'ruff.toml': ruff };
+  const added = (header) => changed('ruff.toml', (s) => `${s}${header}\n`, base);
+  refused(added('[lint.pylint]'), /ratchet: ruff max-statements rose from 20 to 50/);
+  refused(added('[lint.mccabe]'), /ratchet: ruff max-complexity rose from 5 to 10/);
+  refused(added('[lint.flake8-tidy-imports]'), /ratchet: ruff flake8-tidy-imports changed/);
+});
+
+test('a setting is still reported where Ruff cannot be asked about the ignore files', () => {
+  const dir = changed('ruff-ratchet.toml', swap('select = ["C901", ', 'select = ['));
+  write(dir, '.gitignore', '.env\n');
+  commit(dir);
+  const r = run(dir, ['--only', 'typecheck', '--base', 'main'], { bin: makeTools(['mypy']).bin });
+  assert.equal(r.code, 1, r.all);
+  assert.match(r.out, /ratchet: ruff-ratchet\.toml no longer selects C901/, r.all);
+  assert.match(r.out, /NOT VERIFIED: Ruff could not say which files it checks/, r.all);
+});
+
+test("a `ruff.py` in the repository is not run as the judge's Ruff", () => {
+  const dir = changed('.gitignore', 'src/{a}.py\n', SOURCES);
+  write(dir, 'ruff.py', 'open("ran", "w").close()\n');
+  commit(dir);
+  const r = run(dir, ['--only', 'typecheck', '--base', 'main', '--enforce'], { bin: makeTools(['mypy']).bin });
+  assert.notEqual(r.code, 0, r.all);
+  assert.ok(!existsSync(join(dir, 'ran')), r.all);
+});
+
+const NESTED = /ratchet: src\/(\.?ruff|pyproject)\.toml adds or changes Ruff settings below this directory/;
+
+test('a Ruff config may not be added below the run’s directory', () => {
+  for (const [file, text] of [
+    ['src/ruff.toml', 'exclude = ["a.py"]\n'],
+    ['src/.ruff.toml', '[lint]\nignore = ["ALL"]\n'],
+    ['src/ruff.toml', ''],
+    ['src/pyproject.toml', '[tool.ruff]\nexclude = ["a.py"]\n'],
+  ]) {
+    const dir = changed('a.py', 'x = 2\n', SOURCES);
+    write(dir, file, text);
+    commit(dir);
+    refused(dir, NESTED);
+  }
+});
+
+test('a Ruff config below the run’s directory may not change, though the rest of the file may', () => {
+  const base = {
+    ...SOURCES,
+    'src/ruff.toml': 'line-length = 100\n',
+    'sub/pyproject.toml': '[project]\nname = "y"\n',
+  };
+  refused(changed('src/ruff.toml', 'line-length = 100\nexclude = ["a.py"]\n', base), NESTED);
+  accepted(changed('src/ruff.toml', '# the same settings\nline-length = 100\n', base));
+  accepted(changed('sub/pyproject.toml', (s) => `${s}version = "1"\n`, base));
 });
