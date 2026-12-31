@@ -408,6 +408,15 @@ test("comments that introduce the next job stay out of the job above them", () =
   assert.equal(addQualityJob(once, "a".repeat(40)), once);
 });
 
+test("a deeper comment among a job's intro comments stays with them, and the workflow can be adopted again", () => {
+  const intro = "  # The required check.\n      # Its detail.\n  # More.\n  ci-gate:";
+  const once = addQualityJob(workflow.replace("  # The required check.\n  ci-gate:", () => intro), "a".repeat(40));
+  assert.ok(once.includes(`\n${intro}`), once);
+  assert.equal(addQualityJob(once, "a".repeat(40)), once);
+  const detailLast = once.replace("  # More.\n", "      # More.\n");
+  assert.equal(addQualityJob(detailLast, "a".repeat(40)), detailLast);
+});
+
 test("the last lines of a script stay in it, blank lines and all", () => {
   const script = "- run: |\n          cat <<'END'\n\n          # a heading\n\n          # another\n";
   const out = addQualityJob(workflow.replace(/- if: contains[^]*$/, script), "a".repeat(40));

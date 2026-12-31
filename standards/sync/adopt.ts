@@ -155,8 +155,9 @@ function jobSpan(yaml: string, name: string): { start: number; end: number; text
   const from = head.index + head[0].length;
   const next = /\n {0,2}[^\s#]/.exec(yaml.slice(from));
   const until = next ? from + next.index + 1 : yaml.length;
-  // The comments at that depth which close the job's stretch introduce what comes after it.
-  const trailing = /(?<=\n) {0,2}#[^\n]*(?:\n(?: {0,2}#[^\n]*|[ \t]*))*$/.exec(yaml.slice(head.index, until));
+  // From the first comment at that depth with no content after it, the lines introduce what comes next,
+  // whatever their own depth.
+  const trailing = /(?<=\n) {0,2}#[^\n]*(?:\n[ \t]*(?:#[^\n]*)?)*$/.exec(yaml.slice(head.index, until));
   const end = trailing ? head.index + trailing.index : until;
   return { start: head.index, end, text: yaml.slice(head.index, end) };
 }
@@ -249,7 +250,7 @@ export function addQualityJob(yaml: string, ref: string): string {
   }
   if (job) throw new Error('the workflow already has another job called "quality"');
   // The comment lines above ci-gate belong to it, so the new job goes before them.
-  const before = gated.slice(0, gate.start).replace(/(?<=^|\n)(?: {2}#[^\n]*\n)+$/, "");
+  const before = gated.slice(0, gate.start).replace(/(?<=^|\n) {2}#[^\n]*\n(?:[ \t]*#[^\n]*\n)*$/, "");
   return before + fresh + gated.slice(before.length);
 }
 
