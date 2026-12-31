@@ -20,7 +20,9 @@ text from a pull request or an agent interpolated into them: the base ref
 reaches them as `BASE_REF`, after a safe-name check. The Rust toolchain channel
 and the pinned ast-grep version come from `versions.toml` there. ast-grep is
 checked against that pin and reported MISSING on a mismatch; this script makes
-no network call, so it never installs it. Go's `arch` step runs only for a
+no network call, so it never installs it. Its tool probes set `RUSTUP_AUTO_INSTALL=0`, so asking downloads no
+toolchain: `--preflight` reports the pinned one as MISSING, and in a check run `cargo` in the first Rust step
+installs it through rustup. Go's `arch` step runs only for a
 repository that has a `.go-arch-lint.yml`. In a repository with a `uv.lock`,
 Python's own commands are looked for through `uv run --frozen` first, and run through it (`--locked` under `--enforce`). Under `--enforce`, every Python step there first needs `uv lock --check` to pass, so an outdated, unreadable or unmanaged (`[tool.uv] managed = false`) project fails (a step refused that way never passes: if the check succeeds when run again, the step still fails); deleting `uv.lock` is not caught; only the `UV_` variables that say where to fetch, cache and find Python, or what not to build, are passed on (one that `CHECK_PASS_ENV` names and is dropped gets a note); and it runs the Rust lint with `CARGO_BUILD_WARNINGS=deny`, as CI does: from Cargo 1.100, a workspace member that inherits no `[workspace.lints]` then fails. Older Cargo passes it. `CARGO_BUILD_WARNINGS=deny` fails on every warning, rustc and Clippy ones included: a caller of `rust-ci.yml` whose `clippy-args` lack `-D warnings` now fails on those too.
 

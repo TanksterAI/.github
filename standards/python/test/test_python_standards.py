@@ -2045,6 +2045,20 @@ class MutmutDiffCli(NeedsUv):
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertEqual(tomllib.loads(r.stdout)["only_mutate"], ["src/pkg/fresh.py"])
 
+    def test_a_link_that_became_a_module_is_a_change(self) -> None:
+        d = self.make_repo()
+        git(d, "checkout", "-q", "main")
+        (d / "src/pkg/b.py").unlink()
+        (d / "src/pkg/b.py").symlink_to("a.py")
+        git(d, "commit", "-q", "-am", "link")
+        git(d, "checkout", "-q", "-B", "feature")
+        (d / "src/pkg/b.py").unlink()
+        (d / "src/pkg/b.py").write_text("def f() -> int:\n    return 1\n")
+        git(d, "commit", "-q", "-am", "module")
+        r = self.script(d, "--base", "main")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(tomllib.loads(r.stdout)["only_mutate"], ["src/pkg/b.py"])
+
     def test_quoted_names_are_kept_and_not_reported_as_nothing(self) -> None:
         """Git quotes non-ASCII and quote characters unless -z is used."""
         d = self.make_repo()

@@ -246,7 +246,7 @@ const stagedFiles = (cwd) => {
   return names(
     sh(
       "git",
-      ["diff", "--cached", "--relative", "--name-only", "--diff-filter=ACMR", "-z", "--"],
+      ["diff", "--cached", "--relative", "--name-only", "--diff-filter=ACMRT", "-z", "--"],
       cwd,
       env,
     ),
@@ -260,12 +260,19 @@ const changedSince = (cwd, mb) =>
       "--relative",
       "--name-only",
       "--no-renames",
-      "--diff-filter=ACMR",
+      "--diff-filter=ACMRT",
       "-z",
       mb,
       "--",
     ),
   );
+
+/** What changed since `mb` and what was never added, or null when git could not answer. */
+function withUntracked(cwd, mb) {
+  const changed = changedSince(cwd, mb);
+  const untracked = names(git(cwd, "ls-files", "--others", "--exclude-standard", "-z", "--"));
+  return changed && untracked && [...new Set([...changed, ...untracked])];
+}
 
 /** A file at a commit, or null. `path` is from the repository root unless it starts with "./": then it is from cwd. */
 function readFromRef(cwd, ref, path) {
@@ -510,6 +517,7 @@ const HINT = {
   go: "install Go (https://go.dev/dl/)",
   "golangci-lint": "install golangci-lint at the version in standards/go/versions.toml",
 };
+const TOOLCHAIN_HINT = "rustup toolchain install";
 const BIOME_COMMANDS = new Set(["check", "ci", "format", "lint"]);
 const UNMATCHED_OK = "--no-errors-on-unmatched";
 /** Whether a script names "." as something to check: adding file names to it then narrows nothing. */
@@ -555,14 +563,15 @@ const probed = new Map();
 let silent = []; // probes that gave no answer in time since the list was last emptied: "not installed" is not known of them
 function probe(cwd, cmd, args = ["--version"], extra = {}) {
   const line = [...cmd, ...args].join(" ");
-  const key = `${cwd}\0${line}\0${JSON.stringify(extra)}`;
+  const key = probeKey(cwd, line, extra);
   if (!probed.has(key))
     probed.set(
       key,
       spawnSync(cmd[0], [...cmd.slice(1), ...args], {
         cwd,
         encoding: "utf8",
-        env: childEnv(process.env, extra),
+        // A probe only asks: rustup must not download a toolchain to answer it.
+        env: childEnv(process.env, { ...extra, RUSTUP_AUTO_INSTALL: "0" }),
         timeout: probeLimit,
         // A tool that ignores SIGTERM must not outlast the limit.
         killSignal: "SIGKILL",
@@ -572,6 +581,12 @@ function probe(cwd, cmd, args = ["--version"], extra = {}) {
   if (r.error && r.error.code === "ETIMEDOUT") silent.push(line);
   return !r.error && r.status === 0 ? r : null;
 }
+const probeKey = (cwd, line, extra) => `${cwd}\0${line}\0${JSON.stringify(extra)}`;
+/** Whether the `cargo --version` probe failed only because rustup does not have the pinned toolchain. */
+const absentToolchain = (cwd, pinned) =>
+  /toolchain '[^']*' is not installed/.test(
+    probed.get(probeKey(cwd, "cargo --version", pinned))?.stderr ?? "",
+  );
 /** The command that starts a Python tool. A uv repository's tools live in the environment uv manages, so that is asked first. */
 function pyTool(cwd, tool) {
   const uv = existsSync(join(cwd, "uv.lock")) ? [["uv", "run", "--frozen", tool]] : [];
@@ -793,6 +808,7 @@ function tomlPlan(lang, step, ctx) {
     return { status: "skip", detail: "no .go-arch-lint.yml: layer boundaries are not configured" };
   }
   const env = {};
+  let installs = null;
   let runner = [];
   let text = (k) => T.commands[k];
   if (lang === "python") {
@@ -814,7 +830,18 @@ function tomlPlan(lang, step, ctx) {
   if (lang === "rust") {
     // A component is asked of the toolchain the step runs on, not whichever rustup would pick here.
     const pinned = T.channel ? { RUSTUP_TOOLCHAIN: T.channel } : {};
-    if (!probe(cwd, ["cargo"], undefined, pinned)) return missing("cargo");
+    const absent = !probe(cwd, ["cargo"], undefined, pinned) && absentToolchain(cwd, pinned);
+    // A pinned toolchain that is not there yet is installed by rustup as the step runs, so the default one is asked.
+    const asked = absent ? {} : pinned;
+    if (!probe(cwd, ["cargo"], undefined, asked))
+      return absent
+        ? {
+            status: "missing",
+            detail: `Rust toolchain ${T.channel} is not installed (${TOOLCHAIN_HINT} ${T.channel})`,
+          }
+        : missing("cargo");
+    if (absent)
+      installs = `Rust toolchain ${T.channel} was not installed: the step asks rustup to download it`;
     const tool = {
       format: "fmt",
       lint: "clippy",
@@ -823,7 +850,7 @@ function tomlPlan(lang, step, ctx) {
       deps: "deny",
       mutation: "mutants",
     }[step];
-    const found = !tool || probe(cwd, ["cargo", tool], undefined, pinned);
+    const found = !tool || probe(cwd, ["cargo", tool], undefined, asked);
     if (!found) return missing(`cargo ${tool}`);
     Object.assign(env, pinned);
   }
@@ -848,7 +875,15 @@ function tomlPlan(lang, step, ctx) {
     const diff = git(cwd, "diff", ctx.mb, "--");
     if (diff.status !== 0)
       return { status: "missing", detail: "git could not compare this tree with the base" };
-    if (!diff.stdout.trim()) return { status: "skip", detail: "no changes against base" };
+    if (!diff.stdout.trim()) {
+      // A file never added is in no diff; the mutation command takes it in all the same.
+      const untracked = names(
+        git(repoTop(cwd), "ls-files", "--others", "--exclude-standard", "-z"),
+      );
+      if (!untracked)
+        return { status: "missing", detail: "git could not list the untracked files" };
+      if (!untracked.length) return { status: "skip", detail: "no changes against base" };
+    }
     env.BASE_REF = base;
   }
   const shell = keys.map((k) => ({ key: k, ...withTrustedScripts(text(k), ctx) }));
@@ -856,11 +891,13 @@ function tomlPlan(lang, step, ctx) {
   return {
     shell,
     env,
-    note: own.length
-      ? [T.versionsNote, `ran the repository's own ${own.join(", ")}: no pinned or base copy`]
-          .filter(Boolean)
-          .join("; ")
-      : T.versionsNote,
+    note: [
+      T.versionsNote,
+      installs,
+      own.length && `ran the repository's own ${own.join(", ")}: no pinned or base copy`,
+    ]
+      .filter(Boolean)
+      .join("; "),
     ratchet: step === "ratchet",
   };
 }
@@ -1040,7 +1077,10 @@ function planStep(lang, step, ctx) {
       const uv = existsSync(join(cwd, "uv.lock")) ? [["uv", "run", "--frozen", "python"]] : [];
       const py = wrapper && [...uv, ["python3"], ["python"]].find((c) => probe(cwd, c));
       if (wrapper && py && base)
-        return { cmd: [...locked(py), wrapper, "--base", base, "--run"], skipOnExit3: true };
+        return {
+          cmd: [...locked(py), wrapper, "--base", base, "--worktree", "--run"],
+          skipOnExit3: true,
+        };
       return {
         cmd: [...m, "run"],
         note: `unscoped: ${wrapper ? "no Python answered to run mutmut-diff.py" : "no mutmut-diff.py wrapper found"}, so mutmut mutates everything`,
@@ -2751,6 +2791,13 @@ function preflightReport(cwd, baseArg, env) {
       const R = loadLang(dirname(fileURLToPath(import.meta.url)), "rust");
       const pinned = R.channel ? { RUSTUP_TOOLCHAIN: R.channel } : {};
       const has = (...cmd) => probe(cwd, cmd, undefined, pinned);
+      const absent = !ask(() => has("cargo")) && absentToolchain(cwd, pinned);
+      if (absent) {
+        out.push(
+          `MISSING rust toolchain ${R.channel}: not installed (${TOOLCHAIN_HINT} ${R.channel}); a check run's Rust steps ask rustup to download it`,
+        );
+        delete pinned.RUSTUP_TOOLCHAIN;
+      }
       if (!ask(() => has("cargo"))) lacks("rust cargo", "cargo");
       else {
         ok.push("cargo");
@@ -3219,7 +3266,8 @@ function mainRun(o, cwd, env, cleanups) {
   if (cfg.floors.mutation_score_min !== undefined)
     extra.QUALITY_MUTATION_SCORE_MIN = String(cfg.floors.mutation_score_min);
   // null: git could not list them, which is never handed on as "nothing changed".
-  const toMutate = stepsWanted.includes("mutation") && mb ? changedSince(cwd, mb) : undefined;
+  // Untracked files are in no diff, and are as new as anything that is.
+  const toMutate = stepsWanted.includes("mutation") && mb ? withUntracked(cwd, mb) : undefined;
   if (toMutate) {
     const dir = mkdtempSync(join(tmpdir(), "check-changed-"));
     cleanups.push(dir);
@@ -3358,7 +3406,7 @@ function mainRun(o, cwd, env, cleanups) {
         row.detail = "git could not list the changed files";
         continue;
       }
-      if (step === "mutation" && changedSince(cwd, mb)?.length === 0 && lang !== "rust") {
+      if (step === "mutation" && toMutate?.length === 0 && lang !== "rust") {
         row.detail = "no changes against base";
         continue;
       }

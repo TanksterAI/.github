@@ -213,7 +213,7 @@ test('python mutation goes through the mutmut-diff.py wrapper (the base commit\'
   const t = makeTools(ALL);
   const r = run(dir, ['--mutation', '--base', 'main'], { bin: t.bin });
   assert.equal(r.code, 0, r.all);
-  assert.match(t.calls().join('\n'), /python3 \S*check-wrapper-\S*mutmut-diff\.py --base main --run/);
+  assert.match(t.calls().join('\n'), /python3 \S*check-wrapper-\S*mutmut-diff\.py --base main --worktree --run/);
   assert.doesNotMatch(r.out, /unscoped/);
 });
 

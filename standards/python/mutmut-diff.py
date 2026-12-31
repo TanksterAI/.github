@@ -264,11 +264,11 @@ def _exists(name: str) -> bool:
 
 
 def changed_files(base: str, *, worktree: bool) -> list[str]:
-    # ACMR: added, copied, modified, renamed. Deleted files have nothing to mutate.
+    # ACMRT: added, copied, modified, renamed, type changed. Deleted files have nothing to mutate.
     # -z: NUL-separated, never quoted, so non-ASCII, quote and newline names survive.
     # --relative: names are relative to the working directory (and limited to it), the
     # same base `source_paths` uses, whether or not pyproject.toml is at the repo root.
-    opts = ("--name-only", "-z", "--relative", "--diff-filter=ACMR")
+    opts = ("--name-only", "-z", "--relative", "--diff-filter=ACMRT")
     names = _nul_split(git("diff", *opts, f"{check_base(base)}...HEAD"))
     if worktree:
         names += _nul_split(git("diff", *opts, "HEAD"))

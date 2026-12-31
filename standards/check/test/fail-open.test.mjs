@@ -94,6 +94,90 @@ test('the summary file labels only ratchet violations "ratchet"', () => {
   assert.doesNotMatch(summary, /\| ratchet \| --enforce/);
 });
 
+// ------------------------------------------------- type changes and untracked files
+
+/** a.py is a link on main and a regular file afterwards. */
+function typeChanged() {
+  const dir = makeRepo(PY);
+  rmSync(join(dir, 'a.py'));
+  symlinkSync('elsewhere', join(dir, 'a.py'));
+  git(dir, 'commit', '-q', '-am', 'link');
+  git(dir, 'checkout', '-q', '-b', 'feature');
+  rmSync(join(dir, 'a.py'));
+  write(dir, 'a.py', 'x = 2\n');
+  git(dir, 'add', '-A');
+  return dir;
+}
+
+test('a link that became a file is linted: staged and against the base', () => {
+  const dir = typeChanged();
+  const linted = (...args) => {
+    const t = makeTools(['ruff']);
+    const r = run(dir, ['--only', 'lint', '--base', 'main', ...args], { bin: t.bin });
+    assert.equal(r.code, 0, r.all);
+    assert.match(t.calls().join('\n'), /check .*a\.py/, r.all);
+  };
+  linted('--fast');
+  git(dir, 'commit', '-q', '-m', 'file');
+  write(dir, '.github/quality.json', { version: 1, lint_scope: 'diff' });
+  linted();
+});
+
+test('--mutation: a module never added is a change, and the wrapper is asked for it', () => {
+  const dir = branch(PY);
+  write(dir, 'fresh.py', 'y = 1\n');
+  const t = makeTools(['mutmut', 'python3']);
+  const script = installCheck({ python: { wrapper: '' } });
+  const r = run(dir, ['--only', 'mutation', '--mutation', '--base', 'main'], { bin: t.bin, script });
+  assert.match(t.calls().join('\n'), /mutmut-diff\.py --base main --worktree --run/, r.all);
+});
+
+test('--mutation: a Rust file never added is not "no changes"', () => {
+  const dir = branch(CARGO);
+  write(dir, 'src/fresh.rs', '// new');
+  const t = makeTools(['cargo']);
+  const r = run(dir, ['--only', 'mutation', '--mutation', '--base', 'main'], { bin: t.bin, script: installCheck() });
+  assert.doesNotMatch(r.out, /no changes against base/, r.all);
+});
+
+// ------------------------------------------------------------- the Rust toolchain
+
+/** A rustup that lacks the pinned toolchain (and, with `none`, any other), logging each call. */
+function withoutToolchain(t, log, { none = false } = {}) {
+  const channel = /channel\s*=\s*"([^"]+)"/.exec(realRust().versions.text)[1];
+  const lacks = none ? '"$1" != none' : `"$RUSTUP_TOOLCHAIN" = "${channel}"`;
+  const body = `#!/bin/sh
+echo "auto=$RUSTUP_AUTO_INSTALL tc=$RUSTUP_TOOLCHAIN $*" >> "${log}"
+case "$*" in *--version) if [ ${lacks} ]; then echo "error: toolchain '${channel}-x' is not installed" >&2; exit 1; fi;; esac
+`;
+  chmodSync(write(t.bin, 'cargo', body), 0o755);
+  return channel;
+}
+
+test('a probe never installs a toolchain: preflight says it is missing, a check run lets its step install it', () => {
+  const dir = makeRepo(CARGO);
+  const t = makeTools([]);
+  const log = join(t.bin, 'cargo.log');
+  const channel = withoutToolchain(t, log);
+  const script = installCheck();
+  const pre = run(dir, ['--preflight'], { bin: t.bin, script });
+  assert.ok(pre.out.includes(`MISSING rust toolchain ${channel}: not installed`), pre.all);
+  const probes = readFileSync(log, 'utf8').trim().split('\n');
+  assert.ok(probes.every((l) => l.startsWith('auto=0 ')), probes.join('\n'));
+  const r = run(dir, ['--only', 'lint', '--enforce', '--base', 'main'], { bin: t.bin, script });
+  assert.equal(r.code, 0, r.all);
+  assert.match(r.out, /PASS\s+rust\s+lint\s+Rust toolchain \S+ was not installed/);
+  assert.match(readFileSync(log, 'utf8'), new RegExp(`^auto= tc=${channel} clippy `, 'm'));
+});
+
+test('with no toolchain at all the row names the pinned one', () => {
+  const t = makeTools([]);
+  const channel = withoutToolchain(t, join(t.bin, 'cargo.log'), { none: true });
+  const r = run(makeRepo(CARGO), ['--only', 'lint', '--enforce', '--base', 'main'], { bin: t.bin, script: installCheck() });
+  assert.equal(r.code, 1, r.all);
+  assert.ok(r.out.includes(`Rust toolchain ${channel} is not installed`), r.all);
+});
+
 // ---------------------------------------------------- quality.json as committed
 
 const BAR = { version: 1, floors: { coverage_lines: 80 } };
