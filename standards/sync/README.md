@@ -40,16 +40,26 @@ node standards/sync/adopt.ts --target ../some-repo --commit --verbatim path/to/a
 ```
 
 It runs this sync without the agent configuration, merges `package.json`, records the debt baseline once, and adds a
-`quality` job (pinned to this checkout's commit) that `ci-gate` needs. The shared check it runs holds the recorded
+`quality` job that `ci-gate` needs. The job is pinned to the commit on `main` that the standards checkout grew from. The shared check it runs holds the recorded
 debt: a pull request that raises a count fails. The header of `adopt.ts` lists its options and exit codes. Node repositories with a `package.json` at
 the root and a `ci-gate` job only.
 
 The script also adds npm `overrides` for versions the kit's tools pull in that the security scan rejects (the list and
 why are in `adopt.ts`). A repository's own override is kept. Adopting by hand with `package-fragment.mjs` needs them too.
 
-It refuses, before changing anything, a workflow where `ci-gate` does not run `always()` and read `needs.*.result`,
-has no one-line `needs:`, or already calls the quality action in a way the script did not write. It keeps the
-repository's Biome overrides and rule options and any coverage floor it already set.
+It refuses, before changing anything:
+
+- a workflow where `ci-gate` does not run `always()`, has no step that runs `exit 1` if
+  `contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled')`, has no one-line `needs:`, or
+  already calls the quality action in a way the script did not write;
+- a repository that pins no Node version for CI, or whose own hooks already extend another file;
+- a file of the repository's own where the sync needs to put the checker or a shared config;
+- another format of the Biome or knip configuration where the script has to edit it;
+- a symlink where the script would write.
+
+It keeps the repository's Biome overrides and rule options, its Stryker and typed ESLint configurations, the bytes
+of `.claude/settings.json` and any coverage floor it already set. It sets a floor only for the `test:coverage` it
+writes itself, for a `node --test` repository with a `src` folder.
 
 ## What it manages
 

@@ -1,7 +1,7 @@
 // The adoption script's own decisions: what it merges, what it leaves alone, and the job it installs.
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, dirname, join, resolve } from "node:path";
 import { test, type TestContext } from "node:test";
@@ -54,7 +54,7 @@ const workflow = `jobs:
     needs: [ci]
     runs-on: x
     steps:
-      - if: contains(needs.*.result, 'failure')
+      - if: contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled')
         run: exit 1
 `;
 
@@ -113,6 +113,7 @@ function repository(t: TestContext, files: Record<string, unknown> = {}, npm = "
   program(join(dir, "node_modules/.bin/knip"), "exit 0");
   const all = {
     ".gitignore": "node_modules\n",
+    ".nvmrc": "26\n",
     "package.json": { name: "x", private: true, scripts: { test: "node --test" } },
     ".github/workflows/ci.yml": workflow,
     "src/a.ts": "export const a = 1;\n",
@@ -178,13 +179,19 @@ function coverage(rows: string[]) {
 esac`;
 }
 
-test("adopt() pins no floor while a file that shares a measured one's name is unmeasured", (t) => {
-  const files = { "src/b/same.ts": "export const b = 1;\n", "src/other.ts": "export const o = 1;\n" };
-  const rows = ["src | |", " a.ts | 100.00 |", " a | |", "  a-other.ts | 100.00 |", "  same.ts | 100.00 |"];
-  const repo = repository(t, { ...files, "src/a/same.ts": "export const s = 1;\n", "src/a/a-other.ts": "export const x = 1;\n" }, coverage(rows));
-  repo.run();
-  assert.equal(repo.json(".github/quality.json").floors, undefined);
-});
+// One unmeasured file in each, so that only the way names are compared decides the result.
+for (const [shares, unmeasured, measured] of [
+  ["a measured file's name", "src/b/same.ts", ["src/a/same.ts"]],
+  ["the end of a measured file's name", "src/a/other.ts", ["src/a/a-other.ts"]],
+] as const) {
+  test(`adopt() pins no floor while the one unmeasured file shares ${shares}`, (t) => {
+    const files = Object.fromEntries([unmeasured, ...measured].map((path) => [path, "export const x = 1;\n"]));
+    const rows = ["src | |", " a.ts | 100.00 |", " a | |", ...measured.map((path) => `  ${path.split("/").at(-1)} | 100.00 |`)];
+    const repo = repository(t, files, coverage(rows));
+    repo.run();
+    assert.equal(repo.json(".github/quality.json").floors, undefined);
+  });
+}
 
 test("adopt() run again after its coverage run failed still sets the measured floor", (t) => {
   const repo = repository(t, {}, coverage(["src | |", " a.ts | 91.50 |"]));
@@ -218,4 +225,126 @@ test("adopt() leaves the target untouched when the standards cannot give a commi
   const repo = repository(t);
   assert.throws(() => unpinned.adopt(repo.options), /no commit of main to pin/);
   assert.equal(repo.status(), "");
+});
+
+test("only the whole --test option marks a node:test script, and the other test options stay", () => {
+  const filtered = { scripts: { test: "node --test-name-pattern=selected --test a.test.mjs" } };
+  assert.match(mergePackage(filtered, fragment).pkg.scripts["test:coverage"] ?? "", /^node --test-name-pattern=selected --test --experimental-test-coverage .* a\.test\.mjs$/);
+  assert.equal(mergePackage({ scripts: { test: "node --test-reporter=spec a.mjs" } }, fragment).nodeTest, false);
+});
+
+test("an alias for a package in dependencies replaces it there, with no second entry", () => {
+  const { pkg } = mergePackage({ dependencies: { typescript: "7.0.0" } }, fragment);
+  assert.equal(pkg.dependencies["typescript"], "npm:@typescript/typescript6@6.0.0");
+  assert.equal(pkg.devDependencies["typescript"], undefined);
+});
+
+test("a ci-gate that only reports the results, or lets a cancelled job pass, is refused", () => {
+  const condition = "contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled')";
+  for (const gate of [
+    workflow.replace(`- if: ${condition}\n        run: exit 1`, "- if: needs.ci.result != 'success'\n        run: exit 1\n      - run: echo '${{ toJSON(needs) }}'"),
+    workflow.replace(condition, "contains(needs.*.result, 'failure')"),
+    workflow.replace("run: exit 1", "run: echo failed"),
+    workflow.replace("        run: exit 1", "        continue-on-error: true\n        run: exit 1"),
+  ]) {
+    assert.throws(() => addQualityJob(gate, "a".repeat(40)), /does not fail/);
+  }
+  const block = workflow.replace("run: exit 1", "run: |\n          echo failed\n          exit 1");
+  assert.match(addQualityJob(block, "a".repeat(40)), /needs: \[ci, quality\]/);
+});
+
+test("adopt() gives a node:test repository no Vitest configuration, and Stryker's command runner", (t) => {
+  const repo = repository(t);
+  repo.run();
+  assert.equal(existsSync(join(repo.dir, "vitest.config.ts")), false);
+  assert.equal(repo.json("stryker.config.json").commandRunner.command, "npm test");
+});
+
+test("adopt() keeps the repository's Stryker and typed lint configurations", (t) => {
+  const stryker = { testRunner: "command", commandRunner: { command: "make test" }, mutate: ["lib/**/*.ts"], thresholds: { break: 95 } };
+  const typed = "export default [{ ignores: ['own/**'] }];\n";
+  const repo = repository(t, { "stryker.config.json": stryker, "eslint.typed.config.mjs": typed, "tsconfig.a.json": "{}", "tsconfig.b.json": "{}" });
+  repo.run();
+  assert.deepEqual(repo.json("stryker.config.json"), stryker);
+  assert.equal(repo.text("eslint.typed.config.mjs"), typed);
+});
+
+test("adopt() lists every project in the typed lint configuration it seeded", (t) => {
+  const repo = repository(t, { "tsconfig.a.json": "{}" });
+  repo.run();
+  assert.match(repo.text("eslint.typed.config.mjs"), /'tsconfig\.a\.json','tsconfig\.json'/);
+});
+
+test("adopt() leaves agent settings out of the formatter", (t) => {
+  const repo = repository(t, { ".claude/settings.json": '{"a":1}' });
+  repo.run();
+  assert.deepEqual(repo.json("biome.json").overrides.at(-1).includes, ["src/a.ts", ".claude/settings.json"]);
+  assert.equal(repo.text(".claude/settings.json"), '{"a":1}');
+});
+
+/** adopt() must refuse with this message and leave the checkout as it was. */
+function refuses(t: TestContext, files: Record<string, unknown>, message: RegExp) {
+  const repo = repository(t, files);
+  assert.throws(() => repo.run(), message);
+  assert.equal(repo.status(), "");
+  return repo;
+}
+
+test("adopt() refuses a repository without .nvmrc before it writes", (t) => {
+  const repo = repository(t);
+  rmSync(join(repo.dir, ".nvmrc"));
+  repo.commit();
+  assert.throws(() => repo.run(), /no \.nvmrc/);
+  assert.equal(repo.status(), "");
+});
+
+test("adopt() refuses a lefthook.yml with its own extends before it writes", (t) => {
+  refuses(t, { "lefthook.yml": "extends:\n  - own.yml\n" }, /already has extends/);
+});
+
+test("adopt() refuses another format of a configuration it has to edit, before it writes", (t) => {
+  refuses(t, { "biome.jsonc": "{}" }, /biome\.jsonc/);
+  refuses(t, { "knip.ts": "export default {};\n" }, /knip\.ts/);
+});
+
+test("adopt() refuses, before it writes, a repository's own file where a control has to go", (t) => {
+  refuses(t, { "standards/check/check.mjs": "process.exit(0);\n" }, /standards\/check\/check\.mjs/);
+  refuses(t, { "lefthook.yaml": "pre-commit: {}\n" }, /lefthook\.yml/);
+});
+
+test("adopt() keeps a repository's own .editorconfig and hooks", (t) => {
+  const repo = repository(t, { ".editorconfig": "root = true\n", "lefthook.yml": "pre-commit: {}\n" });
+  repo.run();
+  assert.equal(repo.text(".editorconfig"), "root = true\n");
+  assert.match(repo.text("lefthook.yml"), /standards\/check\/lefthook\.yml/);
+});
+
+test("adopt() never writes through a symlink", (t) => {
+  for (const linked of [".github/workflows/ci.yml", "package.json", ".github"]) {
+    const repo = repository(t);
+    const outside = join(repo.dir, "..", "outside");
+    renameSync(join(repo.dir, linked), outside);
+    symlinkSync(outside, join(repo.dir, linked));
+    repo.commit();
+    const file = linked === ".github" ? join(outside, "workflows/ci.yml") : outside;
+    const before = readFileSync(file, "utf8");
+    assert.throws(() => repo.run(), /symlink/);
+    assert.equal(readFileSync(file, "utf8"), before);
+    assert.equal(repo.status(), "");
+  }
+});
+
+test("adopt() sets no floor, and does not abort, without a src folder", (t) => {
+  const repo = repository(t, {}, coverage(["lib | |", " a.ts | 100.00 |"]));
+  rmSync(join(repo.dir, "src"), { recursive: true });
+  repo.commit();
+  repo.run();
+  assert.equal(repo.json(".github/quality.json").floors, undefined);
+});
+
+test("adopt() sets no floor for a test:coverage of the repository's own that ignores it", (t) => {
+  const own = { name: "x", private: true, scripts: { test: "node --test", "test:coverage": "c8 npm test" } };
+  const repo = repository(t, { "package.json": own }, coverage(["src | |", " a.ts | 100.00 |"]));
+  repo.run();
+  assert.equal(repo.json(".github/quality.json").floors, undefined);
 });

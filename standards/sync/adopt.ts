@@ -11,7 +11,7 @@
 // It never writes agent configuration (.claude/settings.json, AGENTS.md, CLAUDE.md); run sync.mjs for those.
 // Exit: 0 adopted and the shared check passes, 1 the check or a step failed, 2 usage error.
 import { spawnSync } from "node:child_process";
-import { cpSync, existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, lstatSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -23,6 +23,20 @@ const NPM = "npm@12.2.3";
 const VITEST_ONLY = ["@cloudflare/vitest-plugin", "@fast-check/vitest", "@stryker-mutator/vitest-runner", "@vitest/coverage-v8", "vitest"];
 const BASELINES = { eslint: "eslint-suppressions.json", counts: "lint-ratchet.json" };
 const HOOKS = "standards/check/lefthook.yml";
+const TYPED_LINT = "eslint.typed.config.mjs";
+// The files this script writes itself, the workflow aside: none may lead out of the checkout through a link.
+const WRITTEN = [
+  "package.json", "biome.json", "knip.json", "stryker.config.json", "lefthook.yml", HOOKS, TYPED_LINT,
+  ".github/quality.json", BASELINES.eslint, BASELINES.counts,
+];
+// A repository's own copy of one of these changes nothing the shared check enforces. lefthook.yml is extended.
+const MAY_KEEP = [".editorconfig", "lefthook.yml"];
+// The test script this script writes passes the floor to Node; another may ignore it.
+const ENFORCES_FLOOR = /--test-coverage-lines=["']?\$\{?QUALITY_COVERAGE_LINES\b/;
+// What ci-gate's failing step has to be conditional on, in either order.
+const FAILED = "contains\\(needs\\.\\*\\.result, 'failure'\\)";
+const CANCELLED = "contains\\(needs\\.\\*\\.result, 'cancelled'\\)";
+const EITHER = new RegExp(`^ +(?:- )?if:[ \\t]*(?:\\$\\{\\{[ \\t]*)?(?:${FAILED} \\|\\| ${CANCELLED}|${CANCELLED} \\|\\| ${FAILED})(?:[ \\t]*\\}\\})?[ \\t]*$`, "m");
 // The kit's tools pull in versions with known vulnerabilities, and no newer release of the tools moves off
 // them: the repository's security scan would fail on adoption. Drop an entry once its parent does.
 const OVERRIDES: Record<string, string | Entries> = {
@@ -47,9 +61,11 @@ export type Options = {
   log?: (text: string) => void;
 };
 
+const isNodeTest = (pkg: Package) => /\bnode\b[^&|]*\s--test(?![\w-])/.test(pkg.scripts?.["test"] ?? "");
+
 /** The package.json with what the kit needs added. A script or version the repository already has is kept. */
 export function mergePackage(pkg: Package, fragment: Fragment): { nodeTest: boolean; pkg: Package & Fragment } {
-  const nodeTest = /\bnode\b[^&|]*\s--test\b/.test(pkg.scripts?.["test"] ?? "");
+  const nodeTest = isNodeTest(pkg);
   // Its own scripts stay first and in order, so the diff shows only what is new.
   const missing = Object.entries(fragment.scripts).filter(([name]) => !Object.hasOwn(pkg.scripts ?? {}, name));
   const scripts = { ...pkg.scripts, ...Object.fromEntries(missing) };
@@ -58,20 +74,24 @@ export function mergePackage(pkg: Package, fragment: Fragment): { nodeTest: bool
   if (types && !pkg.scripts?.["types"]) scripts["types"] = types;
   if (nodeTest && pkg.scripts?.["test"] && !pkg.scripts["test:coverage"]) {
     scripts["test:coverage"] = pkg.scripts["test"].replace(
-      /(\bnode\b[^&|]*?\s--test\b)/,
+      /(\bnode\b[^&|]*?\s--test(?![\w-]))/,
       "$1 --experimental-test-coverage --test-coverage-include='src/**' --test-coverage-lines=${QUALITY_COVERAGE_LINES:-0}",
     );
   }
   const have: Entries = { ...pkg.dependencies, ...pkg.devDependencies };
-  const added = (wanted: Entries, existing: Entries = {}): Entries => {
+  // A package the repository lists is changed where it is listed: npm would let a second entry override the first.
+  const added = (wanted: Entries, existing: Entries = {}, elsewhere: Entries = {}): Entries => {
     const out = { ...existing };
     for (const [name, version] of Object.entries(wanted)) {
       if (nodeTest && VITEST_ONLY.includes(name)) continue;
+      if (Object.hasOwn(elsewhere, name)) continue;
       // An alias (typescript 6 under the old name, the native compiler beside it) replaces what is there.
       if (!(name in have) || (version.startsWith("npm:") && have[name] !== version)) out[name] = version;
     }
     return Object.fromEntries(Object.entries(out).sort(([a], [b]) => a.localeCompare(b)));
   };
+  const aliasesFor = (wanted: Entries, listed: Entries = {}): Entries =>
+    Object.fromEntries(Object.entries(wanted).filter(([name, version]) => version.startsWith("npm:") && Object.hasOwn(listed, name)));
   // The repository's own override wins, and npm refuses one that contradicts a direct dependency.
   const overrides: Record<string, unknown> = { ...(pkg["overrides"] as object | undefined) };
   for (const [name, wanted] of Object.entries(OVERRIDES)) {
@@ -84,8 +104,12 @@ export function mergePackage(pkg: Package, fragment: Fragment): { nodeTest: bool
       ...pkg,
       scripts,
       overrides,
-      dependencies: added(fragment.dependencies, pkg.dependencies),
-      devDependencies: added(fragment.devDependencies, pkg.devDependencies),
+      dependencies: added(
+        { ...fragment.dependencies, ...aliasesFor(fragment.devDependencies, pkg.dependencies) },
+        pkg.dependencies,
+        pkg.devDependencies,
+      ),
+      devDependencies: added(fragment.devDependencies, pkg.devDependencies, pkg.dependencies),
     },
   };
 }
@@ -136,8 +160,14 @@ const shape = (job: string) => job.replace(/actions\/quality@\S+/, "actions/qual
 export function addQualityJob(yaml: string, ref: string): string {
   const gate = jobSpan(yaml, "ci-gate");
   if (!gate) throw new Error("no ci-gate job");
-  if (!/^ {4}if:.*\balways\(\)/m.test(gate.text) || !/needs\.\*\.result|toJSON\(needs\)/.test(gate.text)) {
-    throw new Error("ci-gate does not fail for every job it needs: it has to run always() and read needs.*.result");
+  const fails = gate.text
+    .split(/^(?= {4,6}- )/m)
+    .some((step) => EITHER.test(step) && /^ +(?:- )?(?:run: )?exit 1[ \t]*$/m.test(step) && !/continue-on-error/.test(step));
+  if (!/^ {4}if:.*\balways\(\)/m.test(gate.text) || !fails || /^ {4}continue-on-error:/m.test(gate.text)) {
+    throw new Error(
+      "ci-gate does not fail for every job it needs: it has to run always() and have a step that runs `exit 1` " +
+        "if: contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled')",
+    );
   }
   const needs = /^( {4}needs: )(?:\[([^\]\n]*)\]|([\w-]+))[ \t]*$/m.exec(gate.text);
   if (!needs) throw new Error("ci-gate has no one-line needs: list to add to");
@@ -204,6 +234,29 @@ function measuredFiles(report: string): Set<string> {
   return files;
 }
 
+/** Throws if the path, or a folder on the way to it, is a symlink: a write would land wherever it points. */
+function refuseLink(root: string, path: string): void {
+  let current = root;
+  for (const part of path.split("/")) {
+    current = join(current, part);
+    if (lstatSync(current, { throwIfNoEntry: false })?.isSymbolicLink()) {
+      throw new Error(`${path} is reached through a symlink: replace it with a file of the repository's own, then run again`);
+    }
+  }
+}
+
+type Entry = { path: string; source?: string; equivalents?: string[]; equivalent_keys?: Record<string, string[]> };
+
+/** Refuses a repository that configures a tool in a file this script cannot edit, when it has to edit it. */
+function refuseOtherConfig(at: (path: string) => string, entry: Entry): void {
+  if (existsSync(at(entry.path))) return;
+  const keys = Object.entries(entry.equivalent_keys ?? {}).flatMap(([file, names]) =>
+    existsSync(at(file)) ? names.filter((name) => Object.hasOwn(readJson(at(file)), name)).map((name) => `"${name}" in ${file}`) : [],
+  );
+  const own = [...(entry.equivalents ?? []).filter((name) => existsSync(at(name))), ...keys];
+  if (own.length) throw new Error(`this adoption edits ${entry.path}, and the repository has ${own.join(", ")} instead: move it to ${entry.path}, then run again`);
+}
+
 /** The commit on main the standards checkout grew from: CI must run the check that is copied into the repository. */
 function pinnedCommit(standards: string): string {
   const inStandards = (...args: string[]) => spawnSync("git", args, { cwd: standards, encoding: "utf8" });
@@ -242,6 +295,9 @@ export function adopt(options: Options): void {
     if (spawnSync("git", ["diff", "--cached", "--quiet"], { cwd: target }).status !== 0) git("commit", "-q", "-m", message);
   };
   const first = !existsSync(at(BASELINES.counts));
+  // Before anything is read through them.
+  for (const path of [...WRITTEN, ".github/workflows"]) refuseLink(target, path);
+  const nodeTest = isNodeTest(readJson(at("package.json")));
   // A floor the repository set itself stays; only the one the kit's own quality.json brings is replaced.
   const hadQuality = existsSync(at(".github/quality.json"));
   const ownFloors = hadQuality ? readJson(at(".github/quality.json")).floors : undefined;
@@ -250,19 +306,52 @@ export function adopt(options: Options): void {
   const folder = at(".github/workflows");
   const workflow = existsSync(folder) ? readdirSync(folder).find((n) => jobSpan(readFileSync(join(folder, n), "utf8"), "ci-gate")) : undefined;
   if (!workflow) throw new Error("no workflow has a ci-gate job: add one first");
+  refuseLink(target, `.github/workflows/${workflow}`);
+  if (!existsSync(at(".nvmrc"))) throw new Error("no .nvmrc: the quality job takes its Node version from it, so add one");
   // The pin too: a standards checkout that cannot give one is found before anything is written.
   const ref = options.ref ?? pinnedCommit(standards);
   addQualityJob(readFileSync(join(folder, workflow), "utf8"), ref);
+  if (existsSync(at("lefthook.yml"))) {
+    const own = readFileSync(at("lefthook.yml"), "utf8");
+    if (!own.includes(HOOKS) && !own.includes("standards/check/check.mjs") && /^extends:/m.test(own)) {
+      throw new Error(`lefthook.yml already has extends: add ${HOOKS} to it by hand`);
+    }
+  }
+  // Biome would reformat these, so they are kept like any other file that must stay as it is.
+  const keep = [...verbatim, ...AGENT_FILES.filter((path) => path.endsWith(".json") && existsSync(at(path)))];
+  const entries: Entry[] = readJson(join(standards, "sync", "manifest.json")).files;
+  const entry = (path: string) => entries.find((e) => e.path === path) ?? { path };
+  if (first || keep.length) refuseOtherConfig(at, entry("biome.json"));
+  if (verbatim.length) refuseOtherConfig(at, entry("knip.json"));
 
   // 1. The kit's files, without the agent configuration.
   const copy = mkdtempSync(join(tmpdir(), "adopt-"));
   try {
     cpSync(standards, copy, { recursive: true });
     const manifest = readJson(join(copy, "sync", "manifest.json"));
-    manifest.files = manifest.files.filter((file: { path: string }) => !AGENT_FILES.includes(file.path));
+    const left = nodeTest ? [...AGENT_FILES, "vitest.config.ts"] : AGENT_FILES;
+    manifest.files = manifest.files.filter((file: Entry) => !left.includes(file.path));
+    if (nodeTest) {
+      // A repository without a Stryker configuration gets the command runner's, which runs its own test script:
+      // that may build first, which a bare `node --test` would not.
+      const example = "typescript/stryker.config.command-runner.example.json";
+      for (const file of manifest.files) if (file.path === "stryker.config.json") file.source = example;
+      const seed = readJson(join(copy, example));
+      seed.commandRunner.command = "npm test";
+      writeJson(join(copy, example), seed);
+    }
     writeJson(join(copy, "sync", "manifest.json"), manifest);
-    // Exit 3 is "a file of the repository's own was left alone", which lefthook.yml usually is.
-    run(process.execPath, [join(copy, "sync", "sync.mjs"), "--target", target, "--standards", copy, "--write"], { allow: [0, 3] });
+    const sync = [join(copy, "sync", "sync.mjs"), "--target", target, "--standards", copy];
+    // A dry run first: a file of the repository's own in the checker's or a shared config's place is refused
+    // before anything is written, or hooks and CI would judge by different rules.
+    const plan = run(process.execPath, [...sync, "--json"], { quiet: true });
+    const blocked: string[] = JSON.parse(plan.slice(plan.indexOf("{"), plan.lastIndexOf("}") + 1)).blocked;
+    const unresolved = blocked.filter((path) => !MAY_KEEP.includes(path) || (path === "lefthook.yml" && !existsSync(at(path))));
+    if (unresolved.length) {
+      throw new Error(`the sync cannot put these in place: ${unresolved.join(", ")}. Run sync.mjs on the target to see why`);
+    }
+    // Exit 3 is "a file of the repository's own was left alone", which by now is only one it may keep.
+    run(process.execPath, [...sync, "--write"], { allow: [0, 3] });
   } finally {
     rmSync(copy, { recursive: true, force: true });
   }
@@ -277,7 +366,6 @@ export function adopt(options: Options): void {
     cpSync(join(standards, "check", "lefthook.yml"), at(HOOKS));
     const own = readFileSync(at("lefthook.yml"), "utf8");
     if (!own.includes(HOOKS) && !own.includes("standards/check/check.mjs")) {
-      if (/^extends:/m.test(own)) throw new Error(`lefthook.yml already has extends: add ${HOOKS} to it by hand`);
       writeFileSync(at("lefthook.yml"), `# The shared pre-commit and pre-push checks.\nextends:\n  - ${HOOKS}\n\n${own}`);
     }
   }
@@ -287,10 +375,9 @@ export function adopt(options: Options): void {
   const fragment = JSON.parse(run(process.execPath, [join(standards, "typescript", "package-fragment.mjs"), profile], { quiet: true }));
   const merged = mergePackage(readJson(at("package.json")), fragment);
   writeJson(at("package.json"), merged.pkg);
-  if (merged.nodeTest) {
-    // The repository's own test script may build first, which a bare `node --test` would not.
-    if (first) cpSync(join(standards, "typescript", "stryker.config.command-runner.example.json"), at("stryker.config.json"));
-    const stryker = existsSync(at("stryker.config.json")) ? readJson(at("stryker.config.json")) : {};
+  if (merged.nodeTest && existsSync(at("stryker.config.json"))) {
+    // A bare `node --test` would skip the build the repository's own test script may start with.
+    const stryker = readJson(at("stryker.config.json"));
     if (stryker.commandRunner?.command === "node --test") {
       stryker.commandRunner.command = "npm test";
       writeJson(at("stryker.config.json"), stryker);
@@ -299,13 +386,16 @@ export function adopt(options: Options): void {
 
   // 4. Typed lint must see every tsconfig; the project service only finds tsconfig.json.
   const projects = readdirSync(target).filter((n) => /^tsconfig\.(?!.*(shared|base))[\w.-]*json$/.test(n)).sort();
+  // Only the seed is replaced: a configuration of the repository's own keeps its rules.
+  const seeded = () => readFileSync(at(TYPED_LINT), "utf8") === readFileSync(join(standards, "lint", "stubs", TYPED_LINT), "utf8");
   if (first && projects.length > 1) {
-    writeFileSync(at("eslint.typed.config.mjs"), `import { createTyped } from './eslint.shared.mjs';\n\nexport default createTyped({ project: ${JSON.stringify(projects).replaceAll('"', "'")} });\n`);
+    if (existsSync(at(TYPED_LINT)) && !seeded()) log(`${TYPED_LINT} is the repository's own: give it these projects by hand: ${projects.join(", ")}\n`);
+    else writeFileSync(at(TYPED_LINT), `import { createTyped } from './eslint.shared.mjs';\n\nexport default createTyped({ project: ${JSON.stringify(projects).replaceAll('"', "'")} });\n`);
   }
 
   // 5. Files that stay byte for byte.
+  if (keep.length) writeJson(at("biome.json"), keepVerbatim(readJson(at("biome.json")), keep));
   if (verbatim.length) {
-    writeJson(at("biome.json"), keepVerbatim(readJson(at("biome.json")), verbatim));
     const knip = readJson(at("knip.json"));
     for (const path of verbatim) {
       knip.ignoreIssues = { ...knip.ignoreIssues, [path]: [...new Set([...(knip.ignoreIssues?.[path] ?? []), "exports", "types"])] };
@@ -337,16 +427,20 @@ export function adopt(options: Options): void {
   if (first && ownFloors === undefined) {
     const quality = readJson(at(".github/quality.json"));
     delete quality.floors;
-    if (merged.nodeTest) {
+    if (merged.nodeTest && !ENFORCES_FLOOR.test(merged.pkg.scripts?.["test:coverage"] ?? "")) {
+      log("no coverage floor: the repository's own test:coverage does not pass QUALITY_COVERAGE_LINES to Node\n");
+    } else if (merged.nodeTest) {
       const out = run("npm", ["run", "--silent", "test:coverage"], { quiet: true });
       const lines = /all files\s*\|\s*([\d.]+)/.exec(out)?.[1];
       // Node measures only what the test process itself loads. A floor on a handful of files would say
       // nothing about the rest (code run in workerd or a child process), so none is set then.
       const measured = measuredFiles(out);
-      const unseen = readdirSync(at("src"), { recursive: true })
+      const sources = existsSync(at("src"));
+      const unseen = (sources ? readdirSync(at("src"), { recursive: true }) : [])
         .map(String).filter((f) => /\.[cm]?tsx?$/.test(f) && !/\.d\.ts$/.test(f))
         .filter((f) => !measured.has(`src/${f}`));
-      if (lines !== undefined && unseen.length === 0) quality.floors = { coverage_lines: Math.floor(Number(lines)) };
+      if (!sources) log("no coverage floor: there is no src folder, so what is measured cannot be told\n");
+      else if (lines !== undefined && unseen.length === 0) quality.floors = { coverage_lines: Math.floor(Number(lines)) };
       else log(`no coverage floor: ${unseen.length} source files are not measured (total ${lines ?? "unread"}%)\n`);
     } else {
       log("set floors.coverage_lines in .github/quality.json to what test:coverage reports\n");
