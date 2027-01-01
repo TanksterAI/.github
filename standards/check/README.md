@@ -115,8 +115,16 @@ it comes, this repository's CI runs `../python/kit-ratchet.mjs` on a pull reques
 settings differs from the base, it is judged as a repository's settings are. A loosening fails unless the same change
 adds an entry for it to `standards/python/loosenings.json`: `{"loosening": ..., "sha256": ..., "reason": ...}`. The
 failing run prints the entries, ready for their reasons. An entry covers that one loosening of that exact kit content:
-one already at the base covers nothing, and a further edit of the kit needs it written again. Only these TOML files are
-judged, not the command lines, pins or lint rule files beside them.
+one already at the base covers nothing, and a further edit of the kit needs it written again.
+
+Both what a new repository starts from and what a sync brings to one that has the kit are judged. A sync replaces the
+block and never brings the seed again, so a table moved from `pyproject.fragment.toml` to `pyproject.repo.toml` is lost
+unless the sync carries it over (`synced:` entries). CI judges with the base's copy of the script and of `check.mjs`;
+the workflow file is the change's own.
+
+**Not judged:** `[tool.pytest]`, `[tool.mutmut]`, `[tool.vulture]` and `[tool.importlinter]` in the same files (only
+Ruff, mypy and coverage are compared), the command lines, the pins and the lint rule files. The check is **advisory**
+until a ruleset requires it: a failure shows red and does not block a merge.
 
 There is no switch: any other change that is wanted (a new `target-version` or `line-length`, coverage `source`, a
 renamed file with a per-file ignore, a moved source directory, a mypy override) needs someone to merge past the red

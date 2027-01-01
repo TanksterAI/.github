@@ -5,18 +5,25 @@
 // Usage: node standards/python/kit-ratchet.mjs <base-ref>
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, realpathSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 import { loosened, parseSettings, toolSettings } from "../check/check.mjs";
 
 const KIT = "standards/python";
 const RECORD = `${KIT}/loosenings.json`;
-// The two layouts the kit is used in: the name each file has in a repository, and the kit files that make it.
+// What reaches a repository: the name each file has there, and the kit files that make it. `pyproject` and `ruff.toml`
+// are the two layouts a new one starts from. `synced` is what a sync brings to one that has the kit already: it never
+// sees the seed again, but for the tables the sync carries over.
 const LAYOUTS = {
   pyproject: {
     "pyproject.toml": ["pyproject.repo.toml", "pyproject.fragment.toml"],
     "ruff-ratchet.toml": ["ruff-ratchet.pyproject.toml"],
   },
   "ruff.toml": { "ruff.toml": ["ruff.toml"], "ruff-ratchet.toml": ["ruff-ratchet.toml"] },
+  synced: {
+    "pyproject.toml": ["pyproject.fragment.toml"],
+    "ruff-ratchet.toml": ["ruff-ratchet.pyproject.toml"],
+  },
 };
 
 const git = (...args) => spawnSync("git", args, { encoding: "utf8" });
@@ -29,6 +36,24 @@ function texts(layout, read) {
     if (found.length) out[name] = found.join("\n");
   }
   return out;
+}
+
+/**
+ * `after`, what a sync brings, with the tables it carries over: one the old block held, the new one does not, and the
+ * sync copies from the seed into a repository that lacks it. The sync's own list is read, not run; without it, none.
+ */
+function carried(before, after, read) {
+  const list = /^const MOVED_TO_REPO = \[([^\]]*)\];/m.exec(read("standards/sync/sync.mjs") ?? "");
+  const seed = (read(`${KIT}/pyproject.repo.toml`) ?? "")
+    .replaceAll("\r\n", "\n")
+    .split(/^(?=\[)/m);
+  const has = (files, name) =>
+    files["pyproject.toml"]?.split("\n").some((l) => l.startsWith(`[${name}]`));
+  const tables = [...(list?.[1] ?? "").matchAll(/"([^"]+)"/g)]
+    .filter(([, name]) => has(before, name) && !has(after, name))
+    .map(([, name]) => seed.find((part) => part.startsWith(`[${name}]`)) ?? "");
+  if (!tables.length) return after;
+  return { ...after, "pyproject.toml": [after["pyproject.toml"] ?? "", ...tables].join("\n") };
 }
 
 function settings(files) {
@@ -69,14 +94,20 @@ export function unrecorded(ref) {
   };
   const now = (path) => (existsSync(path) ? readFileSync(path, "utf8") : null);
   const found = [];
+  const seen = new Set();
   let reasons;
   for (const [layout, files] of Object.entries(LAYOUTS)) {
-    const [before, after] = [texts(files, was), texts(files, now)];
+    const before = texts(files, was);
+    let after = texts(files, now);
+    if (layout === "synced") after = carried(before, after, now);
     if (JSON.stringify(before) === JSON.stringify(after)) continue;
     // The hash ties a reason to this content: a further edit of the kit needs the reason looked at again.
     const sha256 = createHash("sha256").update(JSON.stringify(after)).digest("hex").slice(0, 16);
     reasons ??= added(record(was(RECORD)), record(now(RECORD)));
     for (const lost of new Set(loosened(settings(before), settings(after)))) {
+      // One that new repositories get too is named once, under `pyproject`.
+      if (layout === "synced" && seen.has(lost)) continue;
+      if (layout === "pyproject") seen.add(lost);
       const loosening = `${layout}: ${lost}`;
       const said = reasons.some(
         (e) => e?.loosening === loosening && e.sha256 === sha256 && String(e.reason ?? "").trim(),
@@ -87,7 +118,8 @@ export function unrecorded(ref) {
   return found;
 }
 
-if (import.meta.main) {
+// Not `import.meta.main`: an older Node has no such thing, and would pass without judging.
+if (process.argv[1] && realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)) {
   try {
     const found = unrecorded(process.argv[2] ?? "origin/main");
     if (found.length) {

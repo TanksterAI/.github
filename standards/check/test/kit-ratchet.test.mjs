@@ -11,8 +11,9 @@ const SCRIPT = fileURLToPath(new URL('../../python/kit-ratchet.mjs', import.meta
 const FILES = ['pyproject.repo.toml', 'pyproject.fragment.toml', 'ruff-ratchet.pyproject.toml', 'ruff.toml', 'ruff-ratchet.toml'];
 const FRAGMENT = 'standards/python/pyproject.fragment.toml';
 const RECORD = 'standards/python/loosenings.json';
+const shipped = (path) => readFileSync(new URL(`../../${path}`, import.meta.url), 'utf8');
 const KIT = Object.fromEntries(
-  FILES.map((f) => [`standards/python/${f}`, readFileSync(new URL(`../../python/${f}`, import.meta.url), 'utf8')]),
+  [...FILES.map((f) => `python/${f}`), 'sync/sync.mjs'].map((f) => [`standards/${f}`, shipped(f)]),
 );
 
 const commit = (dir) => {
@@ -106,7 +107,66 @@ test('removing a kit file is a loosening, and a kit or record that cannot be rea
   assert.match(r.out, /is not a list/);
 });
 
-test('the standards workflow runs it on every pull request that reaches it', () => {
-  const workflow = readFileSync(new URL('../../../.github/workflows/standards-check.yml', import.meta.url), 'utf8');
-  assert.match(workflow, /if: github\.event_name == 'pull_request'\n\s+run: node standards\/python\/kit-ratchet\.mjs HEAD\^1\n/);
+const SEED = 'standards/python/pyproject.repo.toml';
+const read = (dir, file) => readFileSync(join(dir, file), 'utf8');
+
+test('a table moved from the block to the seed is lost to every synced repository', () => {
+  const dir = repo();
+  const fragment = read(dir, FRAGMENT);
+  const from = fragment.indexOf('\n[tool.ruff.lint]\n');
+  const to = fragment.indexOf('\n[tool.ruff.format]\n');
+  assert.ok(from > 0 && to > from);
+  write(dir, FRAGMENT, fragment.slice(0, from) + fragment.slice(to));
+  // The seed already has `[tool.ruff.lint.isort]`, so the two together still read as before to a new repository.
+  write(dir, SEED, `${read(dir, SEED)}\n${fragment.slice(from, to)}`);
+  const r = ratchet(dir);
+  assert.equal(r.code, 1, r.out);
+  const lost = r.asked.map((e) => e.loosening);
+  assert.ok(lost.includes('synced: ruff no longer selects T20'), r.out);
+  assert.deepEqual(lost.filter((l) => !l.startsWith('synced: ')), []);
+});
+
+test('a table the sync carries over may move to the seed, and is still judged', () => {
+  const report = '[tool.coverage.report]\nfail_under = 80\n';
+  const own = KIT[SEED].slice(0, KIT[SEED].indexOf('[tool.coverage.report]'));
+  const held = { [SEED]: own, [FRAGMENT]: `${KIT[FRAGMENT]}\n${report}` };
+  for (const [floor, code] of [[80, 0], [10, 1]]) {
+    const dir = repo(held);
+    write(dir, FRAGMENT, KIT[FRAGMENT]);
+    write(dir, SEED, `${own}${report.replace('80', String(floor))}`);
+    const r = ratchet(dir);
+    assert.equal(r.code, code, r.out);
+    if (code) assert.match(r.out, /coverage fail_under fell from 80 to 10/);
+  }
+  // Without the sync's list, nothing is carried.
+  const dir = repo(held);
+  write(dir, FRAGMENT, KIT[FRAGMENT]);
+  write(dir, SEED, `${own}${report}`);
+  edit(dir, 'standards/sync/sync.mjs', 'const MOVED_TO_REPO = ["tool.coverage.report"];', 'const MOVED_TO_REPO = [];');
+  assert.match(ratchet(dir).out, /synced: coverage fail_under fell from 80 to 0/);
+});
+
+// The step's own shell, as the workflow has it.
+const step = () => {
+  const workflow = shipped('../.github/workflows/standards-check.yml');
+  const m = /- name: Refuse a looser Python kit[^\n]*\n\s+if: github\.event_name == 'pull_request'\n\s+run: \|\n((?: {10}.*\n)+)/.exec(workflow);
+  assert.ok(m, 'the standards workflow has no kit step on pull requests');
+  return m[1];
+};
+
+test('the workflow judges with the base\'s copy, which the change cannot switch off', () => {
+  const judge = {
+    'standards/check/check.mjs': shipped('check/check.mjs'),
+    'standards/python/kit-ratchet.mjs': shipped('python/kit-ratchet.mjs'),
+  };
+  for (const atBase of [true, false]) {
+    const dir = repo(atBase ? judge : {});
+    for (const [file, text] of Object.entries(judge)) write(dir, file, text);
+    if (atBase) write(dir, 'standards/python/kit-ratchet.mjs', 'process.exit(0);\n');
+    raise(dir);
+    commit(dir);
+    const r = spawnSync('bash', ['-c', step()], { cwd: dir, encoding: 'utf8' });
+    assert.equal(r.status, 1, r.stdout + r.stderr);
+    assert.match(r.stdout, /ruff max-complexity rose from 10 to 11/);
+  }
 });

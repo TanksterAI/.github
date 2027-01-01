@@ -68,7 +68,16 @@ jobs:
       # Other repositories take a kit sync as it comes, so a looser kit is refused here unless the change says why.
       - name: Refuse a looser Python kit without a recorded reason
         if: github.event_name == 'pull_request'
-        run: node standards/python/kit-ratchet.mjs HEAD^1
+        run: |
+          set -euo pipefail
+          # The base's copy judges, so a change cannot switch its own judge off. The change's copy runs only
+          # while the base has none.
+          judge=.
+          if git cat-file -e HEAD^1:standards/python/kit-ratchet.mjs; then
+            judge=$(mktemp -d)
+            git archive HEAD^1 standards/check standards/python | tar -x -C "$judge"
+          fi
+          node "$judge/standards/python/kit-ratchet.mjs" HEAD^1
 
       - name: Type-check the TypeScript tests
         run: |
