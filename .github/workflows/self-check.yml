@@ -9,7 +9,7 @@
 #     (squash merges only, and the ruleset requires the branch be up to date);
 #   - presets and the runner-guard fixtures were separate VMs for a few
 #     seconds of work each, billed a whole minute apiece.
-# Only CodeRabbit is a required check here, so the path filter cannot leave a
+# No check from this workflow is required, so the path filter cannot leave a
 # docs-only pull request waiting on a check that never runs.
 name: self-check
 

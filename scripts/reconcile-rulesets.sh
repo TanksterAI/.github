@@ -17,6 +17,9 @@
 #   - required_approving_review_count (always), and
 #   - dismiss_stale_reviews_on_push (only when settings.yml sets it; absent
 #     means "leave each repository as it is").
+#   - the status checks named in drop_status_checks, which it REMOVES from the
+#     required_status_checks rule (a rule left with none is removed, since GitHub
+#     refuses an empty list). It never adds one.
 # Every other rule (the review status check, review-thread resolution,
 # squash-only, no deletion, no force-push), the bypass list, the conditions
 # and the enforcement are copied back unchanged.
@@ -90,6 +93,12 @@ case "${stale_type}" in
   *) fail_usage "rulesets.review_gate.dismiss_stale_reviews_on_push must be the YAML boolean true or false, got a ${stale_type}" ;;
 esac
 
+# Optional. A present key must be a list of non-empty strings; the reviewer's own
+# check and the CI gate can never be dropped by this policy.
+drop=$(printf '%s' "${policy_json}" | jq -c '.rulesets.review_gate // {} | if has("drop_status_checks") then .drop_status_checks else [] end')
+printf '%s' "${drop}" | jq -e 'type == "array" and all(.[]; type == "string" and . != "" and . != "Tankster Cerberus Review" and . != "ci-gate")' > /dev/null \
+  || fail_usage "rulesets.review_gate.drop_status_checks must be a list of check names other than the review status and ci-gate, got ${drop}"
+
 summary="${GITHUB_STEP_SUMMARY:-/dev/stdout}"
 echo "reconcile-rulesets: org ${org}, ruleset '${name}', approvals -> ${want}, stale-review dismissal -> ${want_stale:-unmanaged}, mode ${mode}"
 echo
@@ -104,6 +113,16 @@ read_approvals() {
 read_stale() {
   jq -r '[.rules[] | select(.type == "pull_request") | .parameters.dismiss_stale_reviews_on_push] | first | if . == null then "none" else tostring end' "$1"
 }
+
+# The required checks that the policy drops and this ruleset still has.
+read_dropped() {
+  jq -r --argjson drop "${drop}" '[.rules[] | select(.type == "required_status_checks") | .parameters.required_status_checks[].context | select(. as $c | $drop | index($c))] | join(",")' "$1"
+}
+# The rules with the dropped checks gone (and a rule left empty removed).
+strip='def strip($drop): [.[] | if .type == "required_status_checks"
+        then (.parameters.required_status_checks |= map(select(.context as $c | $drop | index($c) | not)))
+        else . end
+      | select(.type != "required_status_checks" or (.parameters.required_status_checks | length) > 0)];'
 
 if [ -n "${one}" ]; then
   # The owner is checked: GitHub follows a renamed or transferred repository's
@@ -170,7 +189,9 @@ while IFS= read -r repo <&3; do
   stale_ok=true
   if [ -n "${want_stale}" ] && [ "${have_stale}" != "${want_stale}" ]; then stale_ok=false; fi
 
-  if [ "${have}" = "${want}" ] && [ "${stale_ok}" = true ]; then
+  dropped=$(read_dropped "${work}/rs.json")
+
+  if [ "${have}" = "${want}" ] && [ "${stale_ok}" = true ] && [ -z "${dropped}" ]; then
     echo "ok        ${repo} (${have})"
     ok=$((ok + 1))
     rows="${rows}| ${repo} | ${have} | ok |\n"
@@ -179,6 +200,7 @@ while IFS= read -r repo <&3; do
 
   what="approvals ${have} -> ${want}"
   if [ "${stale_ok}" = false ]; then what="${what}, stale dismissal ${have_stale} -> ${want_stale}"; fi
+  if [ -n "${dropped}" ]; then what="${what}, drop required check ${dropped}"; fi
 
   if [ "${mode}" != apply ]; then
     echo "would set ${repo} ruleset ${id}: ${what}"
@@ -189,14 +211,14 @@ while IFS= read -r repo <&3; do
 
   # The PUT body is the ruleset as read, with the managed values changed. Only
   # the writable fields are sent; everything else GitHub returns is read-only.
-  jq --argjson want "${want}" --arg stale "${want_stale}" '{
+  jq --argjson want "${want}" --arg stale "${want_stale}" --argjson drop "${drop}" "${strip}"'{
       name, target, enforcement,
       bypass_actors: (.bypass_actors // []),
       conditions: (.conditions // {}),
       rules: [.rules[] | if .type == "pull_request"
                          then (.parameters.required_approving_review_count = $want
                                | if $stale != "" then .parameters.dismiss_stale_reviews_on_push = ($stale == "true") else . end)
-                         else . end]
+                         else . end] | strip($drop)
     }' "${work}/rs.json" > "${work}/body.json"
 
   if ! gh api -X PUT "repos/${repo}/rulesets/${id}" --input "${work}/body.json" --silent 2> "${work}/err"; then
@@ -214,19 +236,20 @@ while IFS= read -r repo <&3; do
   if [ -n "${want_stale}" ] && [ "${after_stale}" != "${want_stale}" ]; then stale_after_ok=false; fi
   # The stale-dismissal value is left out of the comparison only when the policy
   # manages it (checked above); unmanaged, a change there is a real difference.
-  same_rest=$(jq -n --slurpfile a "${work}/rs.json" --slurpfile b "${work}/after.json" --arg stale "${want_stale}" '
+  same_rest=$(jq -n --slurpfile a "${work}/rs.json" --slurpfile b "${work}/after.json" --arg stale "${want_stale}" --argjson drop "${drop}" "${strip}"'
       def norm: {enforcement, bypass_actors, conditions,
                  rules: [.rules[] | if .type == "pull_request"
                                     then (del(.parameters.required_approving_review_count)
                                           | if $stale != "" then del(.parameters.dismiss_stale_reviews_on_push) else . end)
                                     else . end] | sort_by(.type)};
-      ($a[0] | norm) == ($b[0] | norm)')
-  if [ "${after}" = "${want}" ] && [ "${stale_after_ok}" = true ] && [ "${same_rest}" = true ]; then
-    echo "applied   ${repo} ruleset ${id}: approvals ${have} -> ${after}$( [ "${stale_ok}" = false ] && echo ", stale dismissal ${have_stale} -> ${after_stale}" )"
+      ($a[0] | .rules |= strip($drop) | norm) == ($b[0] | norm)')
+  after_dropped=$(read_dropped "${work}/after.json")
+  if [ "${after}" = "${want}" ] && [ "${stale_after_ok}" = true ] && [ "${same_rest}" = true ] && [ -z "${after_dropped}" ]; then
+    echo "applied   ${repo} ruleset ${id}: approvals ${have} -> ${after}$( [ "${stale_ok}" = false ] && echo ", stale dismissal ${have_stale} -> ${after_stale}" )$( [ -n "${dropped}" ] && echo ", dropped ${dropped}" )"
     changed=$((changed + 1))
     rows="${rows}| ${repo} | ${what} | applied |\n"
   else
-    echo "::warning title=reconcile-rulesets::${repo}: read back approvals=${after}, stale dismissal=${after_stale}, other rules unchanged=${same_rest}"
+    echo "::warning title=reconcile-rulesets::${repo}: read back approvals=${after}, stale dismissal=${after_stale}, other rules unchanged=${same_rest}, still required=${after_dropped:-none of the dropped}"
     failed=$((failed + 1))
     rows="${rows}| ${repo} | ${what} | read-back mismatch |\n"
   fi
@@ -237,7 +260,7 @@ echo "${total} repositories: ${ok} already as wanted, ${changed} $( [ "${mode}" 
 {
   echo "### Ruleset reconcile (${mode})"
   echo
-  echo "Ruleset \`${name}\`: required approvals -> **${want}**, stale-review dismissal -> **${want_stale:-unmanaged}**. Every other rule is left as it is."
+  echo "Ruleset \`${name}\`: required approvals -> **${want}**, stale-review dismissal -> **${want_stale:-unmanaged}**, dropped checks: ${drop}. Every other rule is left as it is."
   echo
   echo "| Repository | Change | Result |"
   echo "|---|---|---|"
