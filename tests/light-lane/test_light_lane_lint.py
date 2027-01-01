@@ -166,7 +166,7 @@ class Summaries(lint.Resolver):
         ],
         # One bash step (curl and jq), no container tool.
         "TanksterAI/.github/.github/actions/node-stable@1753da53be6f4ba937fc95090e8239ed60723108": [],
-        "anthropics/claude-code-action@2dca132ff0e0c4094ce6048b422c6915a071210b": [
+        "anthropics/claude-code-action@bbf0250c9672175517039bce8e01e0ec1dfc7b23": [
             "oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6"
         ],
         # One sh step that runs main.sh (prebuilt binaries over curl) and a
