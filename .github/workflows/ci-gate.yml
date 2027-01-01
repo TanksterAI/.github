@@ -1,0 +1,74 @@
+# The gate every pull request to this repository passes, whatever it touches.
+# No path filter: a JavaScript file can be added anywhere.
+#
+# This workflow is the pull request's own copy: only a rule held outside the
+# repository can stop a change to this file.
+name: ci-gate
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, edited]
+
+# No concurrency group: a cancelled run leaves a failed ci-gate on the commit,
+# and these jobs take seconds.
+
+permissions:
+  contents: read
+
+jobs:
+  no-new-javascript:
+    name: No new JavaScript
+    runs-on: ${{ vars.CI_RUNNER || 'ubuntu-latest' }}
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # The pull request's merge commit and both its parents.
+          fetch-depth: 2
+          persist-credentials: false
+
+      # New code is TypeScript. --no-renames makes a renamed or copied file an
+      # added one; git exits 1 for a difference and higher when it cannot tell.
+      - name: Fail on an added JavaScript file
+        run: |
+          set -euo pipefail
+          git rev-parse --verify --quiet 'HEAD^2' > /dev/null || {
+            echo "::error::not a pull request's merge commit, so nothing was judged"
+            exit 1
+          }
+          diff=(git diff --no-renames --diff-filter=A HEAD^1 HEAD)
+          paths=(':(icase,glob)**/*.js' ':(icase,glob)**/*.mjs' ':(icase,glob)**/*.cjs' ':(icase,glob)**/*.jsx')
+          status=0
+          "${diff[@]}" --quiet -- "${paths[@]}" || status=$?
+          case "${status}" in
+            0) echo "No added JavaScript file." ;;
+            1)
+              echo "::error::This pull request adds JavaScript. New code is TypeScript (.ts)."
+              # Prefixed, so that a file name cannot start a workflow command.
+              "${diff[@]}" --name-only -- "${paths[@]}" | sed 's/^/added: /'
+              exit 1
+              ;;
+            *)
+              echo "::error::git could not compare with the base (exit ${status})"
+              exit "${status}"
+              ;;
+          esac
+
+  # One name for a ruleset to require. It runs even when a job above failed, was
+  # cancelled or was skipped, because a skipped required check counts as passed.
+  ci-gate:
+    name: ci-gate
+    needs: [no-new-javascript]
+    if: ${{ always() }}
+    runs-on: ${{ vars.CI_RUNNER || 'ubuntu-latest' }}
+    timeout-minutes: 5
+    steps:
+      - name: Every job succeeded
+        env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: |
+          set -euo pipefail
+          echo "${RESULTS}"
+          for result in ${RESULTS}; do
+            [ "${result}" = success ] || exit 1
+          done
