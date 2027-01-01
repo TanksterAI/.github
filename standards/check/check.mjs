@@ -2988,14 +2988,37 @@ function treeEntries(top, ref) {
 }
 
 /** What is read through `path` in a commit, a link followed within it; null when that leads anywhere else. */
-function readInTree(top, entries, path, hops = 0) {
-  const entry = entries.get(path);
-  if (!entry) return null;
-  const r = git(top, "cat-file", "blob", entry.blob);
-  if (r.status !== 0) return null;
-  if (entry.mode !== "120000") return r.stdout;
-  const to = posix.normalize(posix.join(posix.dirname(path), r.stdout));
-  return isAbsolute(r.stdout) || hops > 8 ? null : readInTree(top, entries, to, hops + 1);
+function readInTree(top, entries, path) {
+  const blob = (entry) => {
+    const r = git(top, "cat-file", "blob", entry.blob);
+    return r.status === 0 ? r.stdout : null;
+  };
+  // One part of the path at a time, as a directory on the way can be a link too.
+  const parts = path.split("/");
+  const at = [];
+  let hops = 0;
+  while (parts.length) {
+    const part = parts.shift();
+    if (part === "..") {
+      if (at.pop() === undefined) return null;
+    } else if (part && part !== ".") {
+      at.push(part);
+      const entry = entries.get(at.join("/"));
+      if (entry?.mode !== "120000") continue;
+      let to = blob(entry);
+      if (to === null || ++hops > 40) return null;
+      at.pop();
+      if (isAbsolute(to)) {
+        // An absolute link into the checkout leads to a file the commit holds.
+        to = relative(realpathSync(top), to);
+        if (to.startsWith("..")) return null;
+        at.length = 0;
+      }
+      parts.unshift(...to.split("/"));
+    }
+  }
+  const entry = entries.get(at.join("/"));
+  return entry ? blob(entry) : null;
 }
 
 /** The text of a working-tree file, a link followed within the repository; null when there is no such file. */

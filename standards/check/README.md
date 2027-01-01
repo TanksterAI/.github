@@ -96,7 +96,7 @@ replaces the old top-level one as a whole, so limits are compared by the number 
 that only the top-level one had is reported as changed. Any change to
 `.coveragerc.toml`, or a new or changed `.ignore`, fails too, and so does a Ruff config (`ruff.toml`, `.ruff.toml`,
 `[tool.ruff]` in `pyproject.toml`) added or changed below the run's directory, where this one had Ruff settings (one
-that is a link is judged by what it leads to). A
+that is a link is judged by what it leads to, and deleting the link is refused). A
 tool's first settings pass.
 
 git and Ruff read ignore files differently (braces, a linked `.gitignore`), so where a `.gitignore` or `.ignore` changed,
@@ -117,7 +117,7 @@ ignore files needs the repository's Ruff; without them the ratchet is not verifi
 Not compared: `# noqa`, `# type: ignore` and `# pragma: no cover` comments; command-line flags (pytest `addopts`
 included); configuration and ignore files above the run's directory, and git's own exclude files; an `extend` target
 outside that directory, or one that changes and does not end in `.toml`; a Ruff config below the run's directory that is
-deleted, or whose own `extend` target changes.
+deleted (unless it is a link), or whose own `extend` target changes.
 
 Every baseline is taken before the first command runs, in two copies: the working tree's and the one committed at
 `HEAD`. A repository's scripts (an install script included) can rewrite the file in the working tree, so neither copy

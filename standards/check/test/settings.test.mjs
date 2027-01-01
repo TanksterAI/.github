@@ -1,7 +1,7 @@
 // What Ruff, mypy and coverage look at is held to the base: a change may tighten those settings, never loosen them.
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { cpSync, existsSync, readFileSync, renameSync, rmSync, symlinkSync } from 'node:fs';
+import { cpSync, existsSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
@@ -625,6 +625,32 @@ test('what a linked nested Ruff config points to may not change', () => {
   commit(dir);
   accepted(dir);
   write(dir, 'shared.cfg', 'exclude = ["a.py"]\n');
+  commit(dir);
+  refused(dir, /ratchet: src\/ruff\.toml adds or changes Ruff settings below this directory/);
+});
+
+test('a nested Ruff config linked through a linked directory, or by an absolute path, is read at the base', () => {
+  for (const absolute of [false, true]) {
+    const dir = makeRepo({ ...SOURCES, 'real/r.cfg': '[lint]\nselect = ["F"]\n' });
+    symlinkSync('real', join(dir, 'l'));
+    symlinkSync(absolute ? join(realpathSync(dir), 'l/r.cfg') : '../l/r.cfg', join(dir, 'src/ruff.toml'));
+    commit(dir);
+    git(dir, 'checkout', '-q', '-b', 'feature');
+    write(dir, 'README.md', 'words\n');
+    commit(dir);
+    accepted(dir);
+    write(dir, 'real/r.cfg', 'exclude = ["a.py"]\n');
+    commit(dir);
+    refused(dir, /ratchet: src\/ruff\.toml adds or changes Ruff settings below this directory/);
+  }
+});
+
+test('a deleted linked nested Ruff config is refused', () => {
+  const dir = makeRepo({ ...SOURCES, 'shared.cfg': '[lint]\nselect = ["F"]\n' });
+  symlinkSync('../shared.cfg', join(dir, 'src/ruff.toml'));
+  commit(dir);
+  git(dir, 'checkout', '-q', '-b', 'feature');
+  rmSync(join(dir, 'src/ruff.toml'));
   commit(dir);
   refused(dir, /ratchet: src\/ruff\.toml adds or changes Ruff settings below this directory/);
 });
