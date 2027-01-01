@@ -628,8 +628,10 @@ Renovate on green CI inside the window) and `non-major (review)` (everything
 else non-major, Docker digests included). The scientific stack keeps its own
 group. Majors, GitHub Actions majors included, open no pull request until they
 are ticked on the Dependency Dashboard. Lockfile maintenance is quarterly.
-Renovate rebases a branch only when it conflicts (`rebaseWhen: conflicted`):
-merging other pull requests does not rebuild it and run its CI again. Where a
+Renovate rebases a reviewed branch only when it conflicts (`rebaseWhen:
+conflicted`), so merging other pull requests does not rebuild it and run its CI
+again. Automerge branches keep `auto`: Renovate only automerges a branch that is
+up to date. Where a
 ruleset requires an up-to-date branch, use "Update branch" before merging. Security fixes are
 unaffected: `vulnerabilityAlerts` ignores the schedule and grouping and opens
 a pull request at once. Every Renovate pull

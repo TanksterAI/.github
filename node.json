@@ -85,7 +85,8 @@
       "matchUpdateTypes": ["minor", "patch"],
       "groupName": "non-major (automerge)",
       "groupSlug": "non-major-automerge",
-      "automerge": true
+      "automerge": true,
+      "rebaseWhen": "auto"
     }
   ],
   "customManagers": [
