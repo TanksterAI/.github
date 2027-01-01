@@ -12,14 +12,17 @@
 # org-level one), so changing the policy by hand means editing every repo.
 # This makes the policy one line in settings.yml.
 #
-# WHAT IT MANAGES, and only this, inside the `pull_request` rule of the
-# ruleset named by rulesets.review_gate.name:
+# WHAT IT MANAGES, and only this, in the ruleset named by
+# rulesets.review_gate.name:
 #   - required_approving_review_count (always), and
 #   - dismiss_stale_reviews_on_push (only when settings.yml sets it; absent
 #     means "leave each repository as it is").
 #   - the status checks named in drop_status_checks, which it REMOVES from the
-#     required_status_checks rule (a rule left with none is removed, since GitHub
-#     refuses an empty list). It never adds one.
+#     required_status_checks rule. A rule left with none is removed, since GitHub
+#     refuses an empty list, UNLESS it requires branches to be up to date
+#     (strict): removing it would lose that, so keep_strict_check takes the
+#     dropped check's place. Without keep_strict_check such a ruleset is left
+#     as it is and reported as failed.
 # Every other rule (the review status check, review-thread resolution,
 # squash-only, no deletion, no force-push), the bypass list, the conditions
 # and the enforcement are copied back unchanged.
@@ -99,6 +102,12 @@ drop=$(printf '%s' "${policy_json}" | jq -c '.rulesets.review_gate // {} | if ha
 printf '%s' "${drop}" | jq -e 'type == "array" and all(.[]; type == "string" and . != "" and . != "Tankster Cerberus Review" and . != "ci-gate")' > /dev/null \
   || fail_usage "rulesets.review_gate.drop_status_checks must be a list of check names other than the review status and ci-gate, got ${drop}"
 
+# The check that holds a strict rule open once the dropped ones are gone. It must
+# already be required everywhere by an organisation ruleset, so it gates nothing new.
+keep=$(printf '%s' "${policy_json}" | jq -c '.rulesets.review_gate.keep_strict_check // null')
+printf '%s' "${keep}" | jq -e --argjson drop "${drop}" '. == null or (type == "object" and (keys == ["context","integration_id"]) and (.context | type == "string" and . != "") and (.integration_id | type == "number") and (.context as $c | $drop | index($c) | not))' > /dev/null \
+  || fail_usage "rulesets.review_gate.keep_strict_check must be {context, integration_id} and not a dropped check, got ${keep}"
+
 summary="${GITHUB_STEP_SUMMARY:-/dev/stdout}"
 echo "reconcile-rulesets: org ${org}, ruleset '${name}', approvals -> ${want}, stale-review dismissal -> ${want_stale:-unmanaged}, mode ${mode}"
 echo
@@ -116,13 +125,18 @@ read_stale() {
 
 # The required checks that the policy drops and this ruleset still has.
 read_dropped() {
-  jq -r --argjson drop "${drop}" '[.rules[] | select(.type == "required_status_checks") | .parameters.required_status_checks[].context | select(. as $c | $drop | index($c))] | join(",")' "$1"
+  jq -r --argjson drop "${drop}" '[.rules[] | select(.type == "required_status_checks") | (.parameters.required_status_checks // [])[].context | select(. as $c | $drop | index($c))] | join(",")' "$1"
 }
 # The rules with the dropped checks gone (and a rule left empty removed).
-strip='def strip($drop): [.[] | if .type == "required_status_checks"
-        then (.parameters.required_status_checks |= map(select(.context as $c | $drop | index($c) | not)))
-        else . end
-      | select(.type != "required_status_checks" or (.parameters.required_status_checks | length) > 0)];'
+strip='def strip($drop; $keep): [.[]
+      | if .type == "required_status_checks" and any((.parameters.required_status_checks // [])[]; .context as $c | $drop | index($c))
+        then . as $rule
+          | (.parameters.required_status_checks |= map(select(.context as $c | $drop | index($c) | not)))
+          | if (.parameters.required_status_checks | length) > 0 then .
+            elif .parameters.strict_required_status_checks_policy != true then empty
+            elif $keep != null then .parameters.required_status_checks = [$keep]
+            else $rule end
+        else . end];'
 
 if [ -n "${one}" ]; then
   # The owner is checked: GitHub follows a renamed or transferred repository's
@@ -211,14 +225,14 @@ while IFS= read -r repo <&3; do
 
   # The PUT body is the ruleset as read, with the managed values changed. Only
   # the writable fields are sent; everything else GitHub returns is read-only.
-  jq --argjson want "${want}" --arg stale "${want_stale}" --argjson drop "${drop}" "${strip}"'{
+  jq --argjson want "${want}" --arg stale "${want_stale}" --argjson drop "${drop}" --argjson keep "${keep}" "${strip}"'{
       name, target, enforcement,
       bypass_actors: (.bypass_actors // []),
       conditions: (.conditions // {}),
       rules: [.rules[] | if .type == "pull_request"
                          then (.parameters.required_approving_review_count = $want
                                | if $stale != "" then .parameters.dismiss_stale_reviews_on_push = ($stale == "true") else . end)
-                         else . end] | strip($drop)
+                         else . end] | strip($drop; $keep)
     }' "${work}/rs.json" > "${work}/body.json"
 
   if ! gh api -X PUT "repos/${repo}/rulesets/${id}" --input "${work}/body.json" --silent 2> "${work}/err"; then
@@ -236,13 +250,13 @@ while IFS= read -r repo <&3; do
   if [ -n "${want_stale}" ] && [ "${after_stale}" != "${want_stale}" ]; then stale_after_ok=false; fi
   # The stale-dismissal value is left out of the comparison only when the policy
   # manages it (checked above); unmanaged, a change there is a real difference.
-  same_rest=$(jq -n --slurpfile a "${work}/rs.json" --slurpfile b "${work}/after.json" --arg stale "${want_stale}" --argjson drop "${drop}" "${strip}"'
+  same_rest=$(jq -n --slurpfile a "${work}/rs.json" --slurpfile b "${work}/after.json" --arg stale "${want_stale}" --argjson drop "${drop}" --argjson keep "${keep}" "${strip}"'
       def norm: {enforcement, bypass_actors, conditions,
                  rules: [.rules[] | if .type == "pull_request"
                                     then (del(.parameters.required_approving_review_count)
                                           | if $stale != "" then del(.parameters.dismiss_stale_reviews_on_push) else . end)
                                     else . end] | sort_by(.type)};
-      ($a[0] | .rules |= strip($drop) | norm) == ($b[0] | norm)')
+      ($a[0] | .rules |= strip($drop; $keep) | norm) == ($b[0] | norm)')
   after_dropped=$(read_dropped "${work}/after.json")
   if [ "${after}" = "${want}" ] && [ "${stale_after_ok}" = true ] && [ "${same_rest}" = true ] && [ -z "${after_dropped}" ]; then
     echo "applied   ${repo} ruleset ${id}: approvals ${have} -> ${after}$( [ "${stale_ok}" = false ] && echo ", stale dismissal ${have_stale} -> ${after_stale}" )$( [ -n "${dropped}" ] && echo ", dropped ${dropped}" )"

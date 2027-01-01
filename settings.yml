@@ -93,6 +93,13 @@ rulesets:
     # reviewer. Removing only: nothing is ever added from here.
     drop_status_checks:
       - CodeRabbit
+    # Most rulesets require only CodeRabbit AND require the branch to be up to
+    # date. This check takes its place so that rule, and the up-to-date
+    # requirement with it, survives. The organisation ruleset already requires
+    # it on every repository, so it gates nothing new.
+    keep_strict_check:
+      context: Tankster Cerberus Review
+      integration_id: 5751275
 
 # Version updates are deliberately absent, and no dependabot.yml is shipped:
 # that would duplicate Renovate outright and put two changelogs on every bump.
