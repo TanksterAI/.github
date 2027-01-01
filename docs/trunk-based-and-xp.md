@@ -73,7 +73,7 @@ CI minutes are unavailable for now, so every check ships dark.
 | --- | --- |
 | `off` (default) | Nothing runs. The job is skipped before it takes a runner, so it costs no minutes |
 | `advisory` | Reports every finding as a warning and always exits 0 |
-| `enforce` | Exits non-zero on a violation, with a different code if the checks could not run (the script's docstring lists them). Test-first findings never fail, in any lane |
+| `enforce` | Exits non-zero on a violation of a rule switched on in `enforced_rules` (`limits.json`) or on a broken repository file (other rules are reported as notes), with a different code if the checks could not run (the script's docstring lists them). Test-first findings never fail, in any lane |
 
 The lane is the stricter of the workflow's `lane` input and the org variable
 `CI_QUALITY_LANE`. An empty or unset value means `off`. Any other value that is

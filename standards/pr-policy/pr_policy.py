@@ -38,9 +38,9 @@ loosen the bar it is judged by, and the proposed file is held to the same rules)
                      Only ever a note; it never fails any lane.
 
 Lane (off | advisory | enforce): `off` does nothing at all, not even a git
-call. `advisory` reports everything and exits 0. `enforce` exits 1 on any
-violation. The lane is the stricter of every --lane and --lane-var given and
-the org variable. Empty means off; any other value is an error (exit 2), so a
+call. `advisory` reports everything and exits 0. `enforce` exits 1 on a
+violation of a rule switched on in `enforced_rules` (limits.json) or of `config`; the other rules are reported
+as notes. The lane is the stricter of every --lane and --lane-var given and the org variable. Empty means off; any other value is an error (exit 2), so a
 misspelt lane cannot quietly switch a check off.
 
 Exit codes: 0 clean, advisory or off; 1 violations in the enforce lane; 2 the
@@ -70,6 +70,9 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 DEFAULT_LIMITS = os.path.join(HERE, "limits.json")
 REPO_CONFIG = ".github/pr-policy.json"
 LANES = ("off", "advisory", "enforce")
+# The rules limits.json may switch to blocking in the enforce lane (`enforced_rules`). A broken repository
+# file (`config`) always blocks: every other rule reads it.
+RULES = ("size", "tests-with-change", "branch-age", "coverage")
 MAX_TDD_COMMITS = 200
 
 # Copied from .github/actions/verification/verify.py (not imported: that file is
@@ -763,6 +766,9 @@ def check_org_limits(limits: dict) -> None:
     good["release_routes"] = isinstance(routes, list) and all(
         isinstance(x, dict) and set(x) == {"head", "base"} and all(v and isinstance(v, str) for v in x.values())
         for x in routes)
+    enforced = limits.get("enforced_rules")
+    good["enforced_rules"] = (isinstance(enforced, dict) and enforced.get("size") is True
+                              and all(k in RULES and isinstance(v, bool) for k, v in enforced.items()))
     for key, fine in good.items():
         if not fine:
             raise PolicyError(f"limits file: {key} is missing or malformed")
@@ -1111,6 +1117,12 @@ def run_checks(ctx: dict) -> Findings:
                                        "write the failing test first (red), then the code (green), then refactor")
         except PolicyError as e:
             f.skip("tdd-evidence", str(e))
+    if lane == "enforce":
+        for item in f.items:
+            rule = item["rule"]
+            if item["severity"] == "violation" and rule != "config" and not cfg["enforced_rules"].get(rule):
+                item["severity"] = "note"
+                item["message"] = f"(not blocking yet) {item['message']}"
     return f
 
 
