@@ -352,8 +352,10 @@ off per pull request from an opt-out label (`needs-human-review`). The ruleset
 on the base branch decides when anything merges. Without a required check there,
 `--auto` merges at once, so set one before you call this workflow.
 
-The Claude workflows that reviewed pull requests and answered review comments
-were removed: nothing called them.
+The Claude workflows that reviewed pull requests, answered review comments and
+swept conflicts were removed: with no Anthropic credential they never did any
+work. A caller still pinned to an older commit keeps running its copy of those
+jobs until they are removed there; remove them before moving that pin.
 
 ```yaml
 # .github/workflows/agent-pipeline.yml in a consuming repo
@@ -362,6 +364,10 @@ name: agent-pipeline
 on:
   pull_request:
     types: [opened, ready_for_review, reopened, labeled, unlabeled]
+
+concurrency:
+  group: agent-pipeline-${{ github.workflow }}-${{ github.event.pull_request.number }}
+  cancel-in-progress: false
 
 permissions:
   contents: read
