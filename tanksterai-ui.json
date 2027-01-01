@@ -27,6 +27,7 @@
       "minimumReleaseAge": null,
       "minimumReleaseAgeBehaviour": "timestamp-optional",
       "automerge": false,
+      "rebaseWhen": "conflicted",
       "addLabels": ["tankster-ui"],
       "prPriority": 5
     },
@@ -35,7 +36,8 @@
       "matchPackageNames": ["@tanksterai/**"],
       "matchUpdateTypes": ["major"],
       "dependencyDashboardApproval": true,
-      "automerge": false
+      "automerge": false,
+      "rebaseWhen": "conflicted"
     },
     {
       "description": "@tanksterai/design-tokens was replaced by @tanksterai/tokens. Renovate never updates it, so a repository still on it gets no pull requests for it and has to migrate to @tanksterai/tokens by hand. Renovate cannot stop someone adding it back to a package.json; this only keeps it out of update pull requests.",

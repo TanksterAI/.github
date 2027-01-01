@@ -68,6 +68,7 @@
       "description": "A major bump is a migration, not an update. Always human-reviewed, and no PR (so no CI run) until it is ticked on the Dependency Dashboard.",
       "matchUpdateTypes": ["major"],
       "automerge": false,
+      "rebaseWhen": "conflicted",
       "addLabels": ["major-upgrade"],
       "minimumReleaseAge": "7 days",
       "dependencyDashboardApproval": true

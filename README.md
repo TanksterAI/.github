@@ -632,7 +632,8 @@ Renovate rebases a reviewed branch only when it conflicts (`rebaseWhen:
 conflicted`), so merging other pull requests does not rebuild it and run its CI
 again. Automerge branches keep `auto`: Renovate only automerges a branch that is
 up to date. Where a
-ruleset requires an up-to-date branch, use "Update branch" before merging. Security fixes are
+ruleset requires an up-to-date branch, tick the pull request's rebase/retry box
+before merging ("Update branch" makes Renovate treat the branch as edited). Security fixes are
 unaffected: `vulnerabilityAlerts` ignores the schedule and grouping and opens
 a pull request at once. Every Renovate pull
 request costs a full CI run plus another on merge, so this is the difference

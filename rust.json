@@ -8,6 +8,7 @@
       "matchPackageNames": ["tokio", "axum", "hyper", "sqlx", "reqwest"],
       "matchUpdateTypes": ["major"],
       "automerge": false,
+      "rebaseWhen": "conflicted",
       "minimumReleaseAge": "14 days"
     },
     {

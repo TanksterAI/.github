@@ -7,6 +7,7 @@
       "description": "Lint and type tooling gates the build. A minor bump can introduce a new rule and turn CI red, so take these deliberately.",
       "matchPackageNames": ["ruff", "mypy", "pip-audit"],
       "automerge": false,
+      "rebaseWhen": "conflicted",
       "addLabels": ["tooling-upgrade"]
     },
     {
@@ -29,6 +30,7 @@
       ],
       "groupName": "scientific stack",
       "automerge": false,
+      "rebaseWhen": "conflicted",
       "minimumReleaseAge": "14 days"
     },
     {
@@ -36,6 +38,7 @@
       "matchPackageNames": ["langgraph", "langchain**"],
       "matchUpdateTypes": ["major"],
       "automerge": false,
+      "rebaseWhen": "conflicted",
       "minimumReleaseAge": "14 days",
       "addLabels": ["needs-verify-py"]
     }
