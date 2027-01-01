@@ -1,0 +1,28 @@
+{
+  "description": "Judge each write by the rules CI runs, before it lands",
+  "hooks": {
+    "SessionStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"${CLAUDE_PLUGIN_ROOT}/hooks/write-guard.ts\" claude || echo \"write-guard cannot run here, so every Write and Edit is refused. It needs Node 22.18 or later; tell the user.\""
+          }
+        ]
+      }
+    ],
+    "PreToolUse": [
+      {
+        "matcher": "^(Write|Edit)$",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"${CLAUDE_PLUGIN_ROOT}/hooks/write-guard.ts\" claude || exit 2",
+            "timeout": 60,
+            "onFailure": "block"
+          }
+        ]
+      }
+    ]
+  }
+}

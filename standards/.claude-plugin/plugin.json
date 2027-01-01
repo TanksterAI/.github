@@ -1,0 +1,5 @@
+{
+  "name": "write-guard",
+  "description": "Refuse a write that adds a finding of the shared ast-grep rules or an unexplained suppression.",
+  "author": { "name": "Tankster AI" }
+}
