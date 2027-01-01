@@ -98,7 +98,7 @@ that does not fit a float counts as not finite. `max_changed_files` is null in
 the org (no limit), so a repository may set a positive whole number, but it may
 not set `null`: null is rejected as malformed, and omitting the key keeps the
 org value. A repository's `coverage_floor` can only raise the org's; if the base
-repository file sets a floor, a pull request may not lower or remove it. An org
+repository file sets a floor, lowering or removing it is a violation. An org
 floor applies without any repository file.
 
 A key that could exclude files, switch a check off or exempt an author
@@ -114,8 +114,10 @@ keys of `limits.json`.
 The pull request's own copy of the file is held to the same rules: lowering
 `coverage_floor`, a floor that is not a number from 0 to 100, a floor above the
 measured coverage, an unknown key or a limit that is not finite and positive are
-violations, so a pull request cannot merge a file the checker would reject
-afterwards.
+violations. A malformed file (`config`) always blocks in enforce, so a pull
+request cannot merge a file the checker would reject afterwards. The coverage
+floor violations block only while `coverage` is switched on in `enforced_rules`;
+otherwise they are reported as notes.
 
 `.github/pr-policy.json` belongs under CODEOWNERS, so a change to the bar needs
 the owner. That is an owner step in each repository, not something this script
@@ -130,7 +132,7 @@ can do.
 | **Small pull requests** | Keep pull requests small: hand-written source lines, with a ceiling on the total (both in `limits.json`). One thing per pull request | `size`. Waivable with a label and a reason (see Waivers); some bot authors are exempt (list in `limits.json`), but only while every commit is the bot's own |
 | **Tests with change** | If source changes, a test changes in the same pull request | `tests-with-change`. Rust inline `#[cfg(test)]` or `#[test]` additions count. Waivable with a label and a reason (see Waivers); the body-line waiver counts in the advisory lane only |
 | **Red, green, refactor** | Write the failing test first, make it pass, then clean up | `tdd-evidence`, a note only: it flags a branch whose tests all arrive after the source. The real practice is a reviewer's judgement |
-| **Coverage ratchet** | Coverage never goes down. Raise the floor whenever you are above it | `coverage`: measured against the floor and the base. A figure that is given but unusable fails in enforce. `pr_policy.py ratchet --coverage N` raises the floor and refuses to lower it |
+| **Coverage ratchet** | Coverage never goes down. Raise the floor whenever you are above it | `coverage`: measured against the floor and the base. A figure that is given but unusable is a violation. `pr_policy.py ratchet --coverage N` raises the floor and refuses to lower it |
 | **Continuous integration** | `main` is always releasable. A pull request merges only on a green gate | The required `ci-gate` status (already in use) |
 | **Integrate to the repo's trunk** | Pull requests target `main`, or `develop` where the repo's convention says so. A release is a `develop` to `main` pull request | A ruleset on the default branch (below). Not a script |
 | **Pair with the reviewer agent** | Every pull request is read by Tankster Cerberus Review and an independent Claude review, and its findings are fixed before merge | The required Cerberus status check, which is how the org enforces review today. Fixing findings is a reviewer's judgement |
@@ -183,7 +185,8 @@ placeholder words it rejects are all in `standards/pr-policy/limits.json`. In
 the enforce lane a waiver label counts only if the pull request body also has a
 usable reason line in that format. The reason is printed in the run output and
 the step summary in full, stripped of control characters. A label without a usable
-reason does not waive: the check fails as if the label were absent. The older
+reason does not waive: the violation stands as if the label were absent, and
+fails the run if that rule is switched on in `enforced_rules`. The older
 body-line waiver (its prefix is `waive_body_prefix` in the same file) is ignored
 in enforce; in the advisory lane it still waives, with its reason printed, and a
 label without a reason waives with a note saying enforce would not.
