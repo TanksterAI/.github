@@ -243,3 +243,30 @@ test('mypy: an indented table header is a header', () => {
   assert.deepEqual(typecheck('  [tool.mypy]\n  files = ["a.py"]\n'), ['mypy']);
   assert.deepEqual(typecheck('[tool.mypy]\nstrict = true\n  [tool.other]\n  files = ["a.py"]\n'), ['mypy .']);
 });
+
+/** The mypy commands a typecheck run makes for a repository with this pyproject.toml. */
+function mypyCalls(toml) {
+  const t = makeTools(['mypy']);
+  const r = run(makeRepo({ ...PY, 'pyproject.toml': toml }), ['--only', 'typecheck'], { bin: t.bin });
+  assert.equal(r.code, 0, r.all);
+  return t.calls().map((c) => c.trim());
+}
+
+for (const q of ["'''", '\"\"\"']) {
+  test(`mypy: a bracketed line inside a ${q} string is not a table header`, () => {
+    assert.deepEqual(mypyCalls(`[tool.mypy]\nexclude = ${q}(?x)\n    [.] # literal dot\n    venv/\n${q}\nfiles = ["a.py"]\n`), ['mypy']);
+    // `files` and a header written inside the string are its text too.
+    assert.deepEqual(mypyCalls(`[tool.mypy]\nnote = ${q}\nfiles = ["a.py"]\n${q}\n`), ['mypy .']);
+    assert.deepEqual(mypyCalls(`[tool.other]\nnote = ${q}\n[tool.mypy]\n${q}\nfiles = ["a.py"]\n`), ['mypy .']);
+  });
+
+  test(`mypy: a ${q} string that closes on its own line hides nothing after it`, () => {
+    assert.deepEqual(mypyCalls(`[tool.mypy]\nexclude = ${q}[.]${q}\n[tool.other]\nfiles = ["a.py"]\n`), ['mypy .']);
+    assert.deepEqual(mypyCalls(`[tool.other]\nnote = ${q}x${q}\n[tool.mypy]\nfiles = ["a.py"]\n`), ['mypy']);
+  });
+}
+
+test('mypy: triple quotes in a comment or a one-line string open nothing', () => {
+  for (const line of [`# ''' and \"\"\"`, `a = "'''"`, `a = '\"\"\"'`, `a = "\\"\"\""`])
+    assert.deepEqual(mypyCalls(`[tool.other]\n${line}\n[tool.mypy]\nfiles = ["a.py"]\n`), ['mypy'], line);
+});

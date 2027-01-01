@@ -790,8 +790,8 @@ class MutationDiff(unittest.TestCase):
         (d / "clamp" / "floor_test.go").write_text('package clamp\n\nimport "testing"\n\nfunc TestBelow(t *testing.T) {\n\tif !Below(1, 2) {\n\t\tt.Fatal("1 is below 2")\n\t}\n}\n', encoding="utf-8")
         result = self.diff(d)
         output = result.stdout + result.stderr
-        self.assertNotIn("No mutant was tested", output, output)
-        self.assertIn("floor.go", output)
+        self.assertEqual(result.returncode, 0, output)
+        self.assertRegex(output, r"KILLED \S+ at clamp/floor\.go:")
 
 class LayerBoundaries(unittest.TestCase):
     """depguard bans packages; go-arch-lint bans one of your components using another."""
