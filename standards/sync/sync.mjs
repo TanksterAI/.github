@@ -83,6 +83,8 @@ export const ALLOWED_PATHS = Object.freeze([
   "Cargo.toml",
   "standards/python/commands.toml",
   "standards/python/versions.toml",
+  "standards/python/pyproject.fragment.toml",
+  "standards/python/ruff-ratchet.pyproject.toml",
   "ruff-ratchet.toml",
   "scripts/ratchet.py",
   ".ast-grep/python/sgconfig.yml",

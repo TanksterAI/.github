@@ -38,7 +38,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { basename, dirname, isAbsolute, join, relative, sep } from "node:path";
+import { basename, dirname, isAbsolute, join, posix, relative, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 
 export const STEPS = [
@@ -592,8 +592,11 @@ const absentToolchain = (cwd, pinned) =>
 /** The command that starts a Python tool. A uv repository's tools live in the environment uv manages, so that is asked first. */
 function pyTool(cwd, tool) {
   const uv = existsSync(join(cwd, "uv.lock")) ? [["uv", "run", "--frozen", tool]] : [];
-  for (const c of [...uv, [tool], ["python3", "-m", tool], ["python", "-m", tool]])
-    if (probe(cwd, c)) return c;
+  // -I: a module of the repository's own named after the tool must not stand in for it. pytest and mutmut run the
+  // repository's code anyway, and need it importable.
+  const isolated = tool === "pytest" || tool === "mutmut" ? [] : ["-I"];
+  const modules = ["python3", "python"].map((py) => [py, ...isolated, "-m", tool]);
+  for (const c of [...uv, [tool], ...modules]) if (probe(cwd, c)) return c;
   return null;
 }
 
@@ -2687,6 +2690,755 @@ function committedQuality(cwd) {
   return { fail: ".github/quality.json is invalid" };
 }
 
+// -------------------------------------------------------------- tool settings
+
+// The files that hold settings of Ruff, mypy and coverage, or can take over from one that does. A file that one of
+// Ruff's `extend` keys names is read too.
+const SETTINGS_FILES = [
+  "pyproject.toml",
+  ".ruff.toml",
+  "ruff.toml",
+  "ruff-ratchet.toml",
+  "mypy.ini",
+  ".mypy.ini",
+  ".coveragerc",
+  ".coveragerc.toml",
+  "setup.cfg",
+  "tox.ini",
+];
+// Parsed by Python's own readers. -I and the filtered path keep any file of the repository from being imported.
+// TOML's `nan` and `inf` are passed on as strings, which JSON can carry.
+const PARSE_SETTINGS = `import sys
+sys.path = [p for p in sys.path if p]
+import configparser, json, tomllib
+out = {}
+for key, (name, text) in json.load(sys.stdin).items():
+    try:
+        if name.endswith((".ini", ".cfg", ".coveragerc")):
+            ini = configparser.ConfigParser(interpolation=None)
+            ini.read_string(text)
+            out[key] = {section: dict(ini[section]) for section in ini.sections()}
+        else:
+            out[key] = tomllib.loads(text)
+    except Exception:
+        out[key] = None
+json.dump(json.loads(json.dumps(out, default=str), parse_constant=str), sys.stdout)
+`;
+
+/** `docs` is { key: [file name, text] }; the answer holds null for a file that does not parse, and is null with no Python. */
+export function parseSettings(docs) {
+  for (const python of ["python3", "python"]) {
+    const r = spawnSync(python, ["-I", "-c", PARSE_SETTINGS], {
+      cwd: tmpdir(),
+      input: JSON.stringify(docs),
+      encoding: "utf8",
+      env: gitEnv(),
+      timeout: probeLimit,
+      killSignal: "SIGKILL",
+    });
+    if (!r.error && r.status === 0) return JSON.parse(r.stdout);
+  }
+  return null;
+}
+
+// How a key may differ from the base and still be no looser. A key that no rule names has to match the base. Keys and
+// entries are compared as they are written: no rule works out what one selector, path or table makes of another.
+const MAY = {
+  // May gain entries, not lose them. Only an `extend-` key or an error code list may be new: the others replace a default.
+  more: /^((extend-)?(select|include)|enable_error_code|files)$/,
+  // May lose entries, not gain them.
+  less: /^((extend-)?(ignore|exclude|per-file-ignores)|disable_error_code|(run|report)\.omit|report\.exclude_(also|lines))$/,
+  lower: /^(mccabe\.max-complexity|pylint\.max-[a-z-]+)$/,
+  higher: /^report\.fail_under$/,
+  // May be turned on.
+  on: /^(strict|check_untyped_defs|(warn|disallow)_\w+|run\.branch)$/,
+  // Changes what is printed or how code is laid out, never what is found.
+  free: /^(format\.(?!exclude$).*|src|isort\.known-first-party|output-format|pretty|show_(error_codes|column_numbers|error_context)|color_output|report\.(show_missing|skip_covered|skip_empty)|(html|xml|json|lcov)\..*)$/,
+};
+// What a tool uses where a number is left out. Ruff's positional limit then follows its argument limit.
+const DEFAULTS = {
+  "mccabe.max-complexity": 10,
+  "pylint.max-args": 5,
+  "pylint.max-bool-expr": 5,
+  "pylint.max-branches": 12,
+  "pylint.max-locals": 15,
+  "pylint.max-nested-blocks": 5,
+  "pylint.max-public-methods": 20,
+  "pylint.max-returns": 6,
+  "pylint.max-statements": 50,
+  "pylint.max-statements-in-try": 5,
+  "report.fail_under": 0,
+};
+const isTable = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
+const asList = (v) => (Array.isArray(v) ? v : v === undefined ? [] : [v]);
+const splitAt = (v, at) =>
+  typeof v === "string"
+    ? v
+        .split(at)
+        .map((s) => s.trim())
+        .filter(Boolean)
+    : asList(v);
+const tidyPath = (p) => p.replace(/^(\.\/)+/, "").replace(/\/+$/, "") || ".";
+
+/** One Ruff table as flat keys. `lint.x` and `x`, and `extend-x` and `x`, stay apart. */
+function ruffFlat(table) {
+  const out = {};
+  const walk = (t, at) => {
+    for (const [name, v] of Object.entries(t)) {
+      const key = `${at}${name}`;
+      const value = /^(lint\.)?(extend-)?per-file-ignores$/.test(key)
+        ? Object.entries(v).flatMap(([pattern, codes]) => asList(codes).map((c) => [pattern, c]))
+        : v;
+      // An empty table is kept: under `lint.` it still replaces the top-level one.
+      if (isTable(value) && Object.keys(value).length) walk(value, `${key}.`);
+      else out[key] = value;
+    }
+  };
+  const { lint = {}, ...top } = table;
+  // A plugin's table under `lint.` replaces the top-level one as a whole, so what only that one set is gone. The
+  // per-file-ignores tables are not plugins' and are left as written.
+  const replaced = (name) => isTable(lint[name]) && !name.endsWith("per-file-ignores");
+  walk(Object.fromEntries(Object.entries(top).filter(([name]) => !replaced(name))), "");
+  walk(lint, "lint.");
+  return out;
+}
+
+/** A Ruff table, then each one it extends. `extend` stays as a key only where it cannot be followed. */
+function ruffChain(read, table, dir = ".", seen = new Set()) {
+  const { extend, ...own } = table;
+  const flat = ruffFlat(own);
+  if (extend === undefined) return [flat];
+  const at = posix.normalize(posix.join(dir, String(extend)));
+  const outside = isAbsolute(String(extend)) || at.startsWith("..") || seen.has(at);
+  const doc = outside ? undefined : read(at);
+  const below = doc && (posix.basename(at) === "pyproject.toml" ? doc.tool?.ruff : doc);
+  if (!below) return [{ ...flat, extend }];
+  return [flat, ...ruffChain(read, below, posix.dirname(at), seen.add(at))];
+}
+
+/** mypy's or coverage's settings with their lists as lists. */
+function settingLists(flat) {
+  for (const [k, v] of Object.entries(flat)) {
+    if (/^(files|(enable|disable)_error_code|run\.source|(run|report)\.omit)$/.test(k))
+      flat[k] = splitAt(v, /[,\n]/);
+    else if (/^report\.exclude_(also|lines)$/.test(k)) flat[k] = splitAt(v, /\n/);
+    else if (k === "exclude") flat[k] = asList(v);
+  }
+  return flat;
+}
+/** [mypy] and [mypy-*] of an INI file, or null when it has neither. */
+function mypyIni(doc) {
+  const found = Object.entries(doc).filter(([s]) => s === "mypy" || s.startsWith("mypy-"));
+  if (!found.length) return null;
+  return Object.fromEntries(
+    found.flatMap(([s, t]) =>
+      Object.entries(t).map(([k, v]) => [s === "mypy" ? k : `${s}.${k}`, v]),
+    ),
+  );
+}
+/** coverage's sections of an INI file, or null. A `coverage:` section hides the plain one, which only .coveragerc has. */
+function coverageIni(doc, own) {
+  const sections = {};
+  for (const prefix of own ? ["", "coverage:"] : ["coverage:"])
+    for (const [name, t] of Object.entries(doc))
+      if (name.startsWith(prefix)) sections[name.slice(prefix.length)] = t;
+  return Object.keys(sections).length ? coverageFlat(sections) : null;
+}
+const coverageFlat = (sections) =>
+  Object.fromEntries(
+    Object.entries(sections).flatMap(([s, t]) =>
+      Object.entries(t).map(([k, v]) => [`${s}.${k}`, v]),
+    ),
+  );
+
+/** What each tool reads on one side, from the file that wins for it; null where it has no settings. */
+export function toolSettings(read) {
+  const own = read("pyproject.toml")?.tool ?? {};
+  const main = read(".ruff.toml") ?? read("ruff.toml") ?? own.ruff;
+  const ratchetFile = read("ruff-ratchet.toml");
+  const shared = ["setup.cfg", "tox.ini"].map((f) => read(f) ?? {});
+  const ini = read("mypy.ini") ?? read(".mypy.ini");
+  const rc = read(".coveragerc");
+  const mypy = ini ? (mypyIni(ini) ?? {}) : (own.mypy ?? mypyIni(shared[0]));
+  const coverage = rc
+    ? (coverageIni(rc, true) ?? {})
+    : (coverageIni(shared[0]) ??
+      coverageIni(shared[1]) ??
+      (own.coverage && coverageFlat(own.coverage)));
+  return {
+    ruff: main ? ruffChain(read, main) : null,
+    ratchet: ratchetFile ? ruffChain(read, ratchetFile) : null,
+    mypy: mypy ? settingLists({ ...mypy }) : null,
+    coverage: coverage ? settingLists({ ...coverage }) : null,
+  };
+}
+
+/**
+ * How one table looks at less than it did. With `inherits` the table extends another, so a key that comes or goes
+ * changes what is taken from there, and is refused whatever it holds.
+ */
+function loosenedTable(tool, config, was, now, inherits) {
+  const found = [];
+  const say = (text) => found.push(`${tool} ${text}`);
+  const plain = (key) => (tool === "ruff" ? key.replace(/^lint\./, "") : key);
+  // The number a tool would use: Ruff's `lint.` spelling wins over the old top-level one.
+  const number = (t, k) =>
+    t[`lint.${k}`] ??
+    t[k] ??
+    (k === "pylint.max-positional-args" ? number(t, "pylint.max-args") : DEFAULTS[k]);
+  // A `lint.` key replaces the top-level spelling of it, so one that newly takes over must hold all that added.
+  if (tool === "ruff")
+    for (const [key, a] of Object.entries(was)) {
+      const b = now[`lint.${key}`];
+      if (b === undefined || was[`lint.${key}`] !== undefined || !MAY.more.test(key)) continue;
+      const there = new Set(asList(b));
+      for (const x of asList(a)) if (!there.has(x)) say(`no longer selects ${x}`);
+    }
+  for (const key of new Set([...Object.keys(was), ...Object.keys(now)])) {
+    const [a, b] = [was[key], now[key]];
+    const rule = plain(key);
+    // A limit is judged by the number in use, which another key can change while this one stays as it is.
+    const same = JSON.stringify(a) === JSON.stringify(b) && !MAY.lower.test(rule);
+    if (same || MAY.free.test(rule)) continue;
+    const name = rule.replace(/^(mccabe|pylint|run|report)\./, "");
+    const before = found.length;
+    const missing = (from, to) => {
+      const tidy = rule === "files" ? (x) => tidyPath(x) : (x) => JSON.stringify(x);
+      const there = new Set(asList(to).map(tidy));
+      return asList(from).filter((x) => !there.has(tidy(x)));
+    };
+    if (MAY.more.test(rule)) {
+      if (a === undefined && !/^(extend-|enable_)/.test(rule)) say(`${name} added`);
+      for (const x of missing(a, b))
+        if (rule.endsWith("select")) found.push(`${config} no longer selects ${x}`);
+        else if (rule === "files") say(`files no longer covers "${x}"`);
+        else say(`${name} lost "${x}"`);
+    } else if (MAY.less.test(rule)) {
+      const leaf = name.replace(/^extend-/, "");
+      // Ruff's `exclude` and coverage's `exclude_lines` replace a default, which comes back when they go. Ruff's
+      // `lint.exclude` replaces nothing: it only adds to the other.
+      if (
+        b === undefined &&
+        (rule === "report.exclude_lines" || (tool === "ruff" && key === "exclude"))
+      )
+        say(`${leaf} removed, which brings back the default`);
+      for (const x of missing(b, a))
+        if (leaf === "ignore") say(`now ignores ${x}`);
+        else if (leaf === "per-file-ignores") say(`${leaf} gained ${x[1]} for "${x[0]}"`);
+        else say(`${leaf} gained "${x}"`);
+      // With the `lint.` spelling gone, Ruff reads the old top-level one again.
+      const replaced = key.startsWith("lint.") && leaf !== "exclude" && b === undefined;
+      if (replaced && missing(now[rule], a).length)
+        say(`${leaf} override removed, which brings back the top-level one`);
+    } else if (MAY.lower.test(rule)) {
+      const [x, y] = [number(was, rule), number(now, rule)];
+      if (!(Number(y) <= Number(x))) say(`${name} rose from ${x} to ${y}`);
+    } else if (MAY.higher.test(rule)) {
+      const [x, y] = [number(was, rule), number(now, rule)];
+      if (!(Number(y) >= Number(x))) say(`${name} fell from ${x} to ${y}`);
+    } else if (!(MAY.on.test(rule) && String(b).toLowerCase() === "true")) say(`${rule} changed`);
+    if (inherits && found.length === before && (a === undefined || b === undefined))
+      say(`${rule} ${a === undefined ? "added" : "removed"} where the file extends another`);
+  }
+  return found;
+}
+
+/** How `now` looks at less than `was` did. A tool with no settings before has nothing to loosen. */
+export function loosened(was, now) {
+  const found = [];
+  for (const [k, config] of [
+    ["ruff", "ruff"],
+    ["ratchet", "ruff-ratchet.toml"],
+  ]) {
+    if (!was[k]) continue;
+    const to = now[k] ?? [];
+    if (to.length && to.length !== was[k].length) found.push("ruff extend changed");
+    was[k].forEach((level, i) => {
+      // `extend` is still a key where it could not be followed, so there is a parent that nobody read.
+      const unread = level.extend !== undefined || to[i]?.extend !== undefined;
+      const inherits = to.length > 0 && (i < was[k].length - 1 || unread);
+      found.push(...loosenedTable("ruff", config, level, to[i] ?? {}, inherits));
+    });
+  }
+  for (const tool of ["mypy", "coverage"])
+    if (was[tool]) found.push(...loosenedTable(tool, tool, was[tool], now[tool] ?? {}, false));
+  return found;
+}
+
+// -------------------------------------------------------- the files Ruff checks
+
+// A Ruff config below the run's directory.
+const NESTED_RUFF = /\/(\.?ruff|pyproject)\.toml$/;
+// The files Ruff's walker takes ignore rules from. It does not match them as git does (braces, a linked file), so
+// git cannot say what Ruff leaves out: Ruff is asked.
+const IGNORE_FILE = /(^|\/)\.(git)?ignore$/;
+/** An ignore file that can matter to a run in `dir`: one in it, below it or above it. One beside it cannot. */
+const bearsOn = (path, dir) =>
+  IGNORE_FILE.test(path) &&
+  (path.startsWith(dir) || dir.startsWith(path.slice(0, path.lastIndexOf("/") + 1)));
+
+/** The entries of a commit's tree, from the repository root: { mode, blob, path }; null when git cannot list them. */
+function treeEntries(top, ref) {
+  const list = names(git(top, "ls-tree", "-r", "-z", "--full-tree", ref));
+  if (!list) return null;
+  return list.map((line) => {
+    const [, mode, blob, path] = /^(\d+) \S+ (\S+)\t([\s\S]*)$/.exec(line);
+    return { mode, blob, path };
+  });
+}
+
+/** What is read through `path` in a commit, a link followed within it; null when that leads anywhere else. */
+function readInTree(top, entries, path) {
+  const blob = (entry) => {
+    const r = git(top, "cat-file", "blob", entry.blob);
+    return r.status === 0 ? r.stdout : null;
+  };
+  // One part of the path at a time, as a directory on the way can be a link too.
+  const parts = path.split("/");
+  const at = [];
+  let hops = 0;
+  while (parts.length) {
+    const part = parts.shift();
+    if (part === "..") {
+      // As the filesystem does: `..` leaves only a directory that is there.
+      const dir = `${at.join("/")}/`;
+      if (at.pop() === undefined || ![...entries.keys()].some((k) => k.startsWith(dir)))
+        return null;
+    } else if (part && part !== ".") {
+      at.push(part);
+      const entry = entries.get(at.join("/"));
+      if (entry?.mode !== "120000") continue;
+      let to = blob(entry);
+      if (to === null || ++hops > 40) return null;
+      at.pop();
+      if (isAbsolute(to)) {
+        // An absolute link into the checkout leads to a file the commit holds. Cut as text: a `..` in it must
+        // still be applied after the link before it.
+        const inside = `${realpathSync(top)}/`;
+        if (!to.startsWith(inside)) return null;
+        to = to.slice(inside.length);
+        at.length = 0;
+      }
+      parts.unshift(...to.split("/"));
+    }
+  }
+  const entry = entries.get(at.join("/"));
+  return entry ? blob(entry) : null;
+}
+
+/** The text of a working-tree file, a link followed within the repository; null when there is no such file. */
+function readInWork(top, path) {
+  try {
+    const real = realpathSync.native(join(top, path));
+    const inside = !relative(realpathSync.native(top), real).startsWith("..");
+    return inside && statSync(real).isFile() ? readFileSync(real, "utf8") : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * One side as Ruff's walker needs it: { path: text }. Ignore files and TOML files carry what is read through them
+ * (null: it could not be read); any other file is there by name only. `ref` null is the working tree.
+ */
+function sideFiles(top, ref, dir) {
+  // An ignore file beside the run's directory is left out, readable or not.
+  const counts = (path) => !IGNORE_FILE.test(path) || bearsOn(path, dir);
+  const wanted = (path) => IGNORE_FILE.test(path) || path.endsWith(".toml");
+  if (ref === null) {
+    const list = (...more) => names(git(top, "ls-files", "-z", ...more));
+    const listed = list("--cached", "--others", "--exclude-standard");
+    // An ignore file that ignores itself still hides what is beside it.
+    const unseen = list(
+      "--others",
+      "--ignored",
+      "--exclude-standard",
+      "--",
+      ":(glob)**/.gitignore",
+      ":(glob)**/.ignore",
+    );
+    if (!listed || !unseen) return null;
+    const files = {};
+    for (const path of new Set([...listed, ...unseen].filter(counts))) {
+      const stat = lstatSync(join(top, path), { throwIfNoEntry: false });
+      if (!stat || stat.isDirectory()) continue;
+      files[path] = wanted(path) ? readInWork(top, path) : "";
+    }
+    return files;
+  }
+  const entries = treeEntries(top, ref);
+  if (!entries) return null;
+  const byPath = new Map(entries.map((e) => [e.path, e]));
+  return Object.fromEntries(
+    entries
+      .filter((e) => e.mode !== "160000" && counts(e.path))
+      .map((e) => [e.path, wanted(e.path) ? readInTree(top, byPath, e.path) : ""]),
+  );
+}
+
+/** The files `ruff check` would read in a copy holding `files`, under `prefix`; null when Ruff does not say. */
+function shownByRuff(cwd, ruff, files, prefix, config) {
+  const copy = realpathSync(mkdtempSync(join(tmpdir(), "check-ruff-")));
+  try {
+    for (const [path, text] of Object.entries(files)) {
+      if (text === null) {
+        if (IGNORE_FILE.test(path)) return null;
+        continue;
+      }
+      mkdirSync(dirname(join(copy, path)), { recursive: true });
+      writeFileSync(join(copy, path), text);
+    }
+    // Ruff reads .gitignore only inside a git repository.
+    if (git(copy, "init", "-q").status !== 0) return null;
+    const at = join(copy, prefix);
+    const r = spawnSync(
+      ruff[0],
+      [
+        ...ruff.slice(1),
+        "check",
+        "--no-cache",
+        "--show-files",
+        ...(config ? ["--config", join(at, config)] : []),
+        at,
+      ],
+      {
+        cwd,
+        encoding: "utf8",
+        env: childEnv(process.env),
+        maxBuffer: GIT_MAX_BYTES,
+        timeout: probeLimit,
+        killSignal: "SIGKILL",
+      },
+    );
+    if (r.error || r.status !== 0) return null;
+    return new Set(
+      r.stdout
+        .split("\n")
+        .filter((line) => line.startsWith(`${copy}${sep}`))
+        .map((line) => relative(at, line)),
+    );
+  } catch {
+    return null;
+  } finally {
+    rmSync(copy, { recursive: true, force: true });
+  }
+}
+
+/**
+ * The files of each side that Ruff leaves out only because of that side's ignore files: those it would check if the
+ * base's were there instead. { hidden } or { unverified }.
+ */
+function hiddenFromRuff(cwd, ref, moved, committed) {
+  const top = repoTop(cwd);
+  const prefix = git(cwd, "rev-parse", "--show-prefix").stdout.trim();
+  const ruff = pyTool(cwd, "ruff");
+  const unverified =
+    "Ruff could not say which files it checks, so what the ignore files hide is unknown";
+  // Where this directory was at the base, if it has moved since.
+  const from = moved === null ? prefix : moved && `${moved}/`;
+  const base = sideFiles(top, ref, from);
+  if (!ruff || !base) return { unverified };
+  // The base's ignore files, at the places they have now.
+  const rules = Object.entries(base)
+    .filter(([path]) => IGNORE_FILE.test(path))
+    .map(([path, text]) => [path.startsWith(from) ? prefix + path.slice(from.length) : path, text]);
+  const hidden = new Set();
+  for (const side of committed ? [null, "HEAD"] : [null]) {
+    const files = sideFiles(top, side, prefix);
+    if (!files) return { unverified };
+    const before = Object.fromEntries([
+      ...Object.entries(files).filter(([path]) => !IGNORE_FILE.test(path)),
+      ...rules,
+    ]);
+    const ratchet = `${prefix}ruff-ratchet.toml` in files ? ["ruff-ratchet.toml"] : [];
+    for (const config of [null, ...ratchet]) {
+      const was = shownByRuff(cwd, ruff, before, prefix, config);
+      const now = shownByRuff(cwd, ruff, files, prefix, config);
+      if (!was || !now) return { unverified };
+      for (const f of was) if (!now.has(f) && !IGNORE_FILE.test(f)) hidden.add(f);
+    }
+  }
+  return { hidden: [...hidden].sort() };
+}
+
+/** Whether anything is at a path, a link that leads nowhere included. */
+function isThere(path) {
+  try {
+    lstatSync(path);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * The nested Ruff configs that are links on the base and now read differently: what one says can change while it does
+ * not. Each as { path, side, before, after, gone }, the path from the run's directory and the texts it led to; `gone`
+ * when nothing is at the path any more, which a link that leads nowhere is not.
+ */
+function relinkedConfigs(cwd, ref, moved, committed) {
+  const top = repoTop(cwd);
+  const prefix = git(cwd, "rev-parse", "--show-prefix").stdout.trim();
+  const from = moved === null ? prefix : moved && `${moved}/`;
+  const byPath = (entries) => new Map((entries ?? []).map((e) => [e.path, e]));
+  const base = byPath(treeEntries(top, ref));
+  const head = committed ? byPath(treeEntries(top, "HEAD")) : null;
+  const found = [];
+  for (const { mode, path } of base.values()) {
+    const rel = path.slice(from.length);
+    if (mode !== "120000" || !path.startsWith(from) || !NESTED_RUFF.test(`/${rel}`)) continue;
+    if (!rel.includes("/")) continue;
+    const before = readInTree(top, base, path);
+    const here = prefix + rel;
+    const sides = [["tree", readInWork(top, here), () => !isThere(join(top, here))]];
+    if (head) sides.push(["head", readInTree(top, head, here), () => !head.has(here)]);
+    for (const [side, after, gone] of sides)
+      if (after !== before) found.push({ path: rel, side, before, after, gone: gone() });
+  }
+  return found;
+}
+
+/** Whether an ignore file is a link, on either side: what it says can then change while it does not. */
+function linkedIgnoreFile(cwd, ref, moved) {
+  const top = repoTop(cwd);
+  const prefix = git(cwd, "rev-parse", "--show-prefix").stdout.trim();
+  const from = moved === null ? prefix : moved && `${moved}/`;
+  const linked = (list, dir) =>
+    !list || list.some((e) => e.mode === "120000" && bearsOn(e.path, dir));
+  const staged = names(git(top, "ls-files", "-s", "-z"));
+  return (
+    linked(treeEntries(top, ref), from) ||
+    !staged ||
+    staged.some((line) => line.startsWith("120000 ") && bearsOn(line.split("\t")[1], prefix))
+  );
+}
+
+// The kit's own Ruff settings, read from next to this script and never from the repository being checked.
+const KIT_BLOCK =
+  /^# tankster-standards: python tools(?: v[0-9a-f]{12})?[ \t]*\n([\s\S]*?)^# end tankster-standards: python tools[ \t]*$/gm;
+const lf = (text) => text.replaceAll("\r\n", "\n");
+function kitFile(name) {
+  try {
+    return lf(
+      readFileSync(join(dirname(fileURLToPath(import.meta.url)), "..", "python", name), "utf8"),
+    );
+  } catch {
+    return null;
+  }
+}
+
+// The tables the sync gives a repository as its own when a new block drops them (MOVED_TO_REPO in sync.mjs, which is
+// not synced): they carry a gate, so one the branch has nowhere was removed, not moved.
+const SYNC_CARRIES = new Set(["[tool.coverage.report]"]);
+const TABLE = /^\[\[?[\w."' -]+\]\]?[ \t]*(?:#.*)?$/gm;
+
+/**
+ * The tables of the old kit block that the new one no longer carries and that the branch has outside it or the sync
+ * carries over, as the base had them: a table moved out is then judged against what it held, not as new or as never there.
+ */
+function movedOut(old, block, outside) {
+  const header = (line) => line.split("#")[0].trim();
+  const named = (text) => new Set((text.match(TABLE) ?? []).map(header));
+  const [kept, moved] = [named(block), named(outside)];
+  const starts = [...old.matchAll(TABLE)];
+  return starts
+    .map((m, i) =>
+      kept.has(header(m[0])) || !(moved.has(header(m[0])) || SYNC_CARRIES.has(header(m[0])))
+        ? ""
+        : old.slice(m.index, starts[i + 1]?.index),
+    )
+    .join("");
+}
+
+/**
+ * The base's files with what the kit ships put in where the branch carries exactly that: the marked block of
+ * pyproject.toml, and ruff-ratchet.toml as a whole. A standards update is then no change of the repository's own.
+ */
+function withKit(base, side) {
+  const out = { ...base };
+  const block = kitFile("pyproject.fragment.toml");
+  const file = "pyproject.toml";
+  if (block && base[file] !== undefined && side[file] !== undefined) {
+    const [was, now] = [base[file], side[file]].map((t) => [...lf(t).matchAll(KIT_BLOCK)]);
+    if (was.length === 1 && now.length === 1 && now[0][1].trimEnd() === block.trimEnd()) {
+      const moved = movedOut(was[0][1], block, lf(side[file]).replace(KIT_BLOCK, ""));
+      out[file] = `${lf(base[file]).replace(KIT_BLOCK, () => now[0][0])}\n${moved}`;
+    }
+  }
+  const ratchet = kitFile("ruff-ratchet.pyproject.toml");
+  const own = "ruff-ratchet.toml";
+  // Only where the base's already extends pyproject.toml: otherwise the kit's file leaves what the base's extends.
+  const top = lf(base[own] ?? "").split(/^[ \t]*\[/m, 1)[0];
+  if (
+    ratchet &&
+    /^extend[ \t]*=[ \t]*(["'])pyproject\.toml\1/m.test(top) &&
+    side[own] !== undefined &&
+    lf(side[own]) === ratchet
+  )
+    out[own] = side[own];
+  return out;
+}
+
+/**
+ * The Python tools' settings in the working tree and, with `committed`, at HEAD, against those at `ref`:
+ * { violations, unverified }. `moved` is the directory this one was at the base. Python is asked only when a file that
+ * can matter differs.
+ */
+function judgeSettings(cwd, ref, moved, committed) {
+  const violations = [];
+  const sides = ["base", "tree", ...(committed ? ["head"] : [])];
+  // { text }, {} for a file that is not there, or { error }.
+  const load = (side, file) => {
+    if (side === "base") {
+      const was =
+        moved === null ? baseFile(cwd, ref, file) : baseFile(repoTop(cwd), ref, join(moved, file));
+      return was.error ? { error: "at the base commit" } : was;
+    }
+    if (side === "tree") {
+      const tree = workingCopy(cwd, file, false);
+      if (tree.there && tree.text === null) violations.push(`ratchet: ${file} cannot be read`);
+      return tree.text === null ? {} : { text: tree.text };
+    }
+    const head = committedCopy(cwd, "HEAD", file);
+    if (head.error || (head.there && head.text === null)) return { error: "at HEAD" };
+    return head.there ? { text: head.text } : {};
+  };
+  const texts = Object.fromEntries(sides.map((s) => [s, {}]));
+  for (const side of sides)
+    for (const file of SETTINGS_FILES) {
+      const got = load(side, file);
+      if (got.error) return { violations, unverified: `${file} could not be read ${got.error}` };
+      if (got.text !== undefined) texts[side][file] = got.text;
+    }
+  if (!Object.keys(texts.base).length) return { violations };
+  const changed = withUntracked(cwd, ref);
+  // What HEAD changed counts although the working tree has put it back.
+  const atHead = committed
+    ? names(git(cwd, "diff", "--relative", "--no-renames", "--name-only", "-z", ref, "HEAD", "--"))
+    : [];
+  // Deleted files too, which `changed` leaves out: removing an ignore file can hide as much as editing one.
+  const gone = names(
+    git(
+      cwd,
+      "diff",
+      "--relative",
+      "--no-renames",
+      "--name-only",
+      "--diff-filter=D",
+      "-z",
+      ref,
+      "--",
+    ),
+  );
+  if (!changed || !atHead || !gone)
+    return { violations, unverified: "git could not say which files changed" };
+  const touched = [...new Set([...changed, ...gone, ...atHead])];
+  // Ruff leaves out what .gitignore and .ignore name, a tracked file included.
+  const ignores = touched.filter((f) => posix.basename(f) === ".ignore");
+  const gitignored = touched.some((f) => posix.basename(f) === ".gitignore");
+  const linked = linkedIgnoreFile(cwd, ref, moved);
+  if (gitignored) {
+    // git reads the working tree's .gitignore, so HEAD's can be judged only when the two are the same.
+    for (const f of atHead.filter((n) => posix.basename(n) === ".gitignore"))
+      if (git(cwd, "diff", "--quiet", "HEAD", "--", f).status !== 0)
+        violations.push(
+          `ratchet: ${f} differs from HEAD, so what HEAD leaves out cannot be judged`,
+        );
+  }
+  // A file that `extend` names can have any name, so any TOML file that changed may be one.
+  const differs = sides.some((s) => SETTINGS_FILES.some((f) => texts[s][f] !== texts.base[f]));
+  const toml = touched.some((f) => f.endsWith(".toml"));
+  const relinked = relinkedConfigs(cwd, ref, moved, committed);
+  const quiet = !differs && !toml && !ignores.length && !gitignored && !linked && !relinked.length;
+  if (quiet && !violations.length) return { violations };
+  const noPython = "the Python tool settings changed and no Python 3.11+ answered to compare them";
+  const docs = {};
+  // The base as each other side is judged against it: with the kit's settings where that side carries them.
+  for (const side of sides.slice(1)) texts[`base+${side}`] = withKit(texts.base, texts[side]);
+  for (const [side, files] of Object.entries(texts))
+    for (const [file, text] of Object.entries(files)) docs[`${side}/${file}`] = [file, text];
+  const parsed = parseSettings(docs);
+  if (!parsed) return { violations, unverified: noPython };
+  let unverified = null;
+  const broken = (side, file) => {
+    if (side.startsWith("base")) unverified ??= `${file} at the base commit cannot be parsed`;
+    else violations.push(`ratchet: ${file} cannot be parsed`);
+  };
+  const reader = (side) => (file) => {
+    const key = `${side}/${file}`;
+    if (!(key in parsed)) {
+      const got = load(side.split("+")[0], file);
+      if (got.error) unverified ??= `${file} could not be read ${got.error}`;
+      if (got.text === undefined) return undefined;
+      const one = parseSettings({ [key]: [file, got.text] });
+      if (!one) unverified ??= noPython;
+      parsed[key] = one ? one[key] : undefined;
+    }
+    if (parsed[key] === null) broken(side, file);
+    return parsed[key] ?? undefined;
+  };
+  for (const side of Object.keys(texts))
+    for (const file of Object.keys(texts[side]))
+      if (parsed[`${side}/${file}`] === null) broken(side, file);
+  if (unverified) return { violations: [...new Set(violations)], unverified };
+  const was = toolSettings(reader("base"));
+  if (was.ruff || was.ratchet) {
+    for (const f of ignores)
+      violations.push(`ratchet: ${f} changed, and Ruff leaves out what it names`);
+    const ruff =
+      gitignored || linked || ignores.length
+        ? hiddenFromRuff(cwd, ref, moved, committed)
+        : { hidden: [] };
+    // Not a reason to stop: what the settings themselves lost is still to be said.
+    if (ruff.unverified) unverified ??= ruff.unverified;
+    const why = gitignored
+      ? ".gitignore changed and names a tracked file, which Ruff then skips"
+      : "an ignore file now hides a file from Ruff that the base's ignore files would not";
+    for (const f of ruff.hidden ?? []) violations.push(`ratchet: ${why}: ${f}`);
+    // Ruff takes a file's settings from the nearest config above it, so one further down can switch off anything.
+    const ruffOf = (f, doc) => (posix.basename(f) === "pyproject.toml" ? doc?.tool?.ruff : doc);
+    for (const { path, side, before, after, gone } of relinked) {
+      // Judged by what it says, as a config that changed is. A text that cannot be read or parsed is refused, and so
+      // is a removed link, unless it led to no Ruff table: only a pyproject.toml can say nothing to Ruff.
+      const texts = { was: before, ...(gone ? {} : { now: after }) };
+      const docs =
+        !Object.values(texts).includes(null) &&
+        Object.fromEntries(Object.entries(texts).map(([k, text]) => [k, [path, text]]));
+      const got = docs ? parseSettings(docs) : {};
+      if (!got) unverified ??= noPython;
+      else if (
+        !got.was ||
+        (!gone && !got.now) ||
+        JSON.stringify(ruffOf(path, got.was)) !== JSON.stringify(ruffOf(path, got.now))
+      )
+        violations.push(
+          `ratchet: ${path} adds or changes Ruff settings below this directory${side === "head" ? " (as committed at HEAD)" : ""}`,
+        );
+    }
+    for (const f of touched.filter((n) => NESTED_RUFF.test(n))) {
+      const settings = (side) => ruffOf(f, reader(side)(f));
+      for (const side of sides.slice(1)) {
+        if (load(side, f).text === undefined) continue;
+        if (JSON.stringify(settings(side)) !== JSON.stringify(settings("base")))
+          violations.push(`ratchet: ${f} adds or changes Ruff settings below this directory`);
+      }
+    }
+  }
+  const alone = ".coveragerc.toml";
+  for (const side of sides.slice(1)) {
+    // coverage reads it ahead of setup.cfg, tox.ini and pyproject.toml, so any change to it is refused.
+    const held = was.coverage || texts.base[alone] !== undefined;
+    const found = held && texts[side][alone] !== texts.base[alone] ? [`${alone} changed`] : [];
+    found.push(...loosened(toolSettings(reader(`base+${side}`)), toolSettings(reader(side))));
+    for (const v of found) {
+      const said = `ratchet: ${v}`;
+      if (side === "head" && violations.includes(said)) continue;
+      violations.push(side === "head" ? `${said} (as committed at HEAD)` : said);
+    }
+  }
+  return { violations: [...new Set(violations)], unverified };
+}
+
 // -------------------------------------------------------------------- preflight
 
 /** What an agent needs at the start of a session: problems, plus one line each of what is fine. Never throws. */
@@ -3227,6 +3979,12 @@ function mainRun(o, cwd, env, cleanups) {
         if (!ratcheted.violations.includes(v))
           ratcheted.violations.push(`${v} (as committed at HEAD)`);
     }
+  }
+  // What Ruff, mypy and coverage look at is part of the bar too. Judged before any command has run.
+  if (mb) {
+    const settings = judgeSettings(cwd, mb, was, mode !== "fast" && hasRef(cwd, "HEAD"));
+    ratcheted.violations.push(...settings.violations);
+    unverified ??= settings.unverified ?? null;
   }
   // Where the check is enforced, no quality.json may let a step that could not run pass.
   const cfg = {

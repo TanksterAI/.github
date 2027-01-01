@@ -78,6 +78,68 @@ repaired by a pull request: the row is `MISSING`, which `--enforce` fails.
 committed at `HEAD` too: a loosened, linked or invalid committed copy fails however the working tree reads, and so does
 a deleted one when its absence loosens what the base set.
 
+What Ruff, mypy and coverage look at is held to where the branch left the base, in the same two copies. For each tool
+the file it would actually read is compared (`ruff.toml` or `pyproject.toml`, `mypy.ini`, `.coveragerc`, `setup.cfg`,
+`tox.ini`, with what Ruff's `extend` names, and `ruff-ratchet.toml`). Keys and entries are compared as written: nothing
+works out what one selector or path makes of another. **A setting that differs from the base fails, unless it is one of
+these:**
+
+- an entry added to `select`, `include`, an `extend-select`, `extend-include`, mypy `files` or `enable_error_code` (every
+  base entry stays; a new `select`, `include` or `files` fails, as it replaces a default);
+- an entry removed from an ignore, exclude, omit or disable list (Ruff `exclude` and coverage `exclude_lines` stay, as
+  removing them brings back a default);
+- a `max-*` limit lowered, `fail_under` raised, a mypy `strict`, `warn_*` or `disallow_*` flag or coverage `branch`
+  turned on;
+- settings that only shape the output (`[format]`, Ruff `src` and `isort.known-first-party`, report display).
+
+In a file that `extend`s another, followed or not, no key may come or go. Removing a `[lint]` key fails where the
+top-level spelling that takes over allows something the removed one did not. A `[lint]` key replaces the top-level one
+in the same file, so a new `lint.extend-select` must hold every entry the top-level one added. A table under `[lint.*]`
+replaces the old top-level one as a whole, so limits are compared by the number in use. The same holds for every Ruff plugin table: a setting
+that only the top-level one had is reported as changed. Any change to
+`.coveragerc.toml`, or a new or changed `.ignore`, fails too, and so does a Ruff config (`ruff.toml`, `.ruff.toml`,
+`[tool.ruff]` in `pyproject.toml`) added or changed below the run's directory, where this one had Ruff settings (one
+that is a link is judged by what it leads to, and deleting the link is refused, unless it is a `pyproject.toml` link
+that led to no Ruff table). A
+tool's first settings pass.
+
+git and Ruff read ignore files differently (braces, a linked `.gitignore`), so where a `.gitignore` or `.ignore` changed,
+or one is a link, Ruff itself is asked (`ruff check --show-files`, with `ruff-ratchet.toml` too) which files it would
+check with this side's ignore files and with the base's in their place. A file left out only by this side's fails.
+
+A standards update is not the repository's own change: where the marked block in `pyproject.toml`, or the whole of
+`ruff-ratchet.toml`, is exactly what the kit next to `check.mjs` ships, it replaces the base's before comparing (the
+ratchet file only where the base's already extends `pyproject.toml`, so it cannot switch what is extended). In CI
+that kit is the action's own, so **the pull request that syncs a newer kit must also move the `actions/quality@` pin to
+the commit the kit came from** (the sync writes no workflow). A table that the sync moved out of the block is judged
+against what the old block held.
+
+**A looser kit is refused where it is written, not where it is synced.** Because every other repository takes the kit as
+it comes, this repository's CI runs `../python/kit-ratchet.mjs` on a pull request: when a kit file that holds Python tool
+settings differs from the base, it is judged as a repository's settings are. A loosening fails unless the same change
+adds an entry for it to `standards/python/loosenings.json`: `{"loosening": ..., "sha256": ..., "reason": ...}`. The
+failing run prints the entries, ready for their reasons. An entry covers that one loosening of that exact kit content:
+one already at the base covers nothing, and a further edit of the kit needs it written again.
+
+Both what a new repository starts from and what a sync brings to one that has the kit are judged. A sync replaces the
+block and never brings the seed again, so a table moved from `pyproject.fragment.toml` to `pyproject.repo.toml` is lost
+unless the sync carries it over (`synced:` entries). CI judges with the base's copy of the script and of `check.mjs`;
+the workflow file is the change's own.
+
+**Not judged:** `[tool.pytest]`, `[tool.mutmut]`, `[tool.vulture]` and `[tool.importlinter]` in the same files (only
+Ruff, mypy and coverage are compared), the command lines, the pins and the lint rule files. The check is **advisory**
+until a ruleset requires it: a failure shows red and does not block a merge.
+
+There is no switch: any other change that is wanted (a new `target-version` or `line-length`, coverage `source`, a
+renamed file with a per-file ignore, a moved source directory, a mypy override) needs someone to merge past the red
+check. Comparing needs a `python3` or `python` of 3.11 or later, only when a settings or TOML file changed, and judging
+ignore files needs the repository's Ruff; without them the ratchet is not verified.
+
+Not compared: `# noqa`, `# type: ignore` and `# pragma: no cover` comments; command-line flags (pytest `addopts`
+included); configuration and ignore files above the run's directory, and git's own exclude files; an `extend` target
+outside that directory, or one that changes and does not end in `.toml`; a Ruff config below the run's directory that is
+deleted (unless it is a link), or whose own `extend` target changes.
+
 Every baseline is taken before the first command runs, in two copies: the working tree's and the one committed at
 `HEAD`. A repository's scripts (an install script included) can rewrite the file in the working tree, so neither copy
 may be above the base: an uncommitted raise fails, and so does a committed one until its fix is committed. A baseline

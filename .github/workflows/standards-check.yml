@@ -11,6 +11,9 @@ on:
       - "standards/lint/**"
       - "standards/pr-policy/**"
       - "standards/typescript/**"
+      # The settings tests compare against the shipped Python tables, synced by the real sync.
+      - "standards/python/**"
+      - "standards/sync/**"
       - "standards/*/commands.toml"
       - "standards/*/versions.toml"
       - "standards/template/common/quality.json"
@@ -54,6 +57,27 @@ jobs:
           set -euo pipefail
           v=$(python -c "import tomllib; print(tomllib.load(open('standards/python/versions.toml','rb'))['tools']['uv'])")
           python -m pip install --quiet "uv==$v"
+
+      # The settings tests run the real Ruff: only it knows which files its own walker leaves out.
+      - name: Install the pinned Ruff
+        run: |
+          set -euo pipefail
+          v=$(python -c "import tomllib; print(tomllib.load(open('standards/python/versions.toml','rb'))['tools']['ruff'])")
+          python -m pip install --quiet "ruff==$v"
+
+      # Other repositories take a kit sync as it comes, so a looser kit is refused here unless the change says why.
+      - name: Refuse a looser Python kit without a recorded reason
+        if: github.event_name == 'pull_request'
+        run: |
+          set -euo pipefail
+          # The base's copy judges, so a change cannot switch its own judge off. The change's copy runs only
+          # while the base has none.
+          judge=.
+          if git cat-file -e HEAD^1:standards/python/kit-ratchet.mjs; then
+            judge=$(mktemp -d)
+            git archive HEAD^1 standards/check standards/python | tar -x -C "$judge"
+          fi
+          node "$judge/standards/python/kit-ratchet.mjs" HEAD^1
 
       - name: Type-check the TypeScript tests
         run: |
