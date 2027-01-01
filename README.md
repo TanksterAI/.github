@@ -621,13 +621,27 @@ Public repos can and should keep a CodeQL workflow of their own alongside this.
 Presets: `default` (implied by `github>TanksterAI/.github`), `node`, `python`, `rust`,
 and the opt-in `tanksterai-ui` (see [below](#opt-in-the-tanksterai-ui-packages)).
 
-Updates come **once a month**, in a window on the 1st-3rd (London time), and
-normally as two pull requests per repository: `non-major (automerge)`
+Updates come **once a month**, in a three-day window (London time) set by the
+first letter of the repository's name, so the estate's pull requests do not all
+open on the same day:
+
+| Repository name starts with | Window each month |
+| --- | --- |
+| A, B or Q | 8th-10th |
+| C or D | 15th-17th |
+| E to M | 22nd-24th |
+| anything else | 1st-3rd |
+
+The letters apply to `TanksterAI` repositories; any other owner keeps the
+1st-3rd. A repository's own `schedule` in a `packageRules` entry still wins; a
+top-level `schedule` does not, for names in the first three rows. They
+arrive normally as two pull requests per repository: `non-major (automerge)`
 (non-major GitHub Actions bumps, dev and test tooling, cargo patches; merged by
 Renovate on green CI inside the window) and `non-major (review)` (everything
 else non-major, Docker digests included). The scientific stack keeps its own
 group. Majors, GitHub Actions majors included, open no pull request until they
-are ticked on the Dependency Dashboard. Lockfile maintenance is quarterly.
+are ticked on the Dependency Dashboard. Lockfile maintenance is quarterly,
+in the same window.
 Branches are not updated or rebased outside the window, so a reviewed pull
 request merged later needs "Update branch" first. Security fixes are
 unaffected: `vulnerabilityAlerts` ignores the schedule and grouping and opens
