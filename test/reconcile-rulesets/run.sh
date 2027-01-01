@@ -139,18 +139,14 @@ check "ignored stale write exits 1" "[ $rc = 1 ] && grep -q 'stale dismissal=tru
 
 # 10. dropped checks: removed, an emptied rule goes, other checks and rules stay
 drop_policy() { printf 'rulesets:\n  review_gate:\n    name: review-gate\n    required_approving_review_count: 0\n    drop_status_checks: %s\n' "$1" > "$FAKE_DIR/settings.yml"; }
-# The fixtures are strict; loosen one to exercise removing an emptied rule.
-loose() { jq '.rules |= map(if .type=="required_status_checks" then .parameters.strict_required_status_checks_policy=false else . end)' "$FAKE_DIR/$1.rs.json" > "$FAKE_DIR/t" && mv "$FAKE_DIR/t" "$FAKE_DIR/$1.rs.json"; }
-keep_line() { printf '    keep_strict_check: {context: Tankster Cerberus Review, integration_id: 5751275}\n' >> "$FAKE_DIR/settings.yml"; }
 setup
 drop_policy '[CodeRabbit]'
-loose one; loose settled
 jq '.rules |= map(if .type=="required_status_checks" then .parameters.required_status_checks += [{"context":"image","integration_id":15368}] else . end)' "$FAKE_DIR/two.rs.json" > "$FAKE_DIR/t" && mv "$FAKE_DIR/t" "$FAKE_DIR/two.rs.json"
 out=$(bash "$root/scripts/reconcile-rulesets.sh" --org acme --mode dry-run --policy "$FAKE_DIR/settings.yml")
 check "dry run names the dropped check" "echo \"\$out\" | grep -q 'would set acme/settled ruleset 10: approvals 0 -> 0, drop required check CodeRabbit' && [ ! -f \"$FAKE_DIR/puts.log\" ]"
 if bash "$root/scripts/reconcile-rulesets.sh" --org acme --mode apply --policy "$FAKE_DIR/settings.yml" > "$FAKE_DIR/o" 2>&1; then rc=0; else rc=$?; fi
 check "drop applies and exits 0" "[ $rc = 0 ]"
-check "a non-strict rule left with no check is removed" "jq -e '[.rules[].type] == [\"deletion\",\"pull_request\",\"non_fast_forward\"]' \"$FAKE_DIR/one.rs.json\" >/dev/null"
+check "a rule left with no check is removed" "jq -e '[.rules[].type] == [\"deletion\",\"pull_request\",\"non_fast_forward\"]' \"$FAKE_DIR/one.rs.json\" >/dev/null"
 check "other required checks stay" "jq -e '[.rules[] | select(.type==\"required_status_checks\") | .parameters.required_status_checks[].context] == [\"image\"]' \"$FAKE_DIR/two.rs.json\" >/dev/null"
 check "bypass and thread resolution untouched" "jq -e '.bypass_actors[0].actor_id==2740 and ([.rules[] | select(.type==\"pull_request\") | .parameters.required_review_thread_resolution] == [true])' \"$FAKE_DIR/one.rs.json\" >/dev/null"
 rm -f "$FAKE_DIR/puts.log"
@@ -158,23 +154,6 @@ bash "$root/scripts/reconcile-rulesets.sh" --org acme --mode apply --policy "$FA
 check "idempotent: no PUT on rerun" "[ ! -f \"$FAKE_DIR/puts.log\" ]"
 setup
 drop_policy '[CodeRabbit]'
-keep_line
-if bash "$root/scripts/reconcile-rulesets.sh" --org acme --mode apply --policy "$FAKE_DIR/settings.yml" > "$FAKE_DIR/o" 2>&1; then rc=0; else rc=$?; fi
-check "strict: applies" "[ $rc = 0 ]"
-check "strict: the keep check takes the dropped one's place and strict stays" "jq -e '[.rules[] | select(.type==\"required_status_checks\") | [.parameters.strict_required_status_checks_policy, [.parameters.required_status_checks[] | [.context,.integration_id]]]] == [[true,[[\"Tankster Cerberus Review\",5751275]]]]' \"$FAKE_DIR/one.rs.json\" >/dev/null"
-setup
-drop_policy '[CodeRabbit]'
-before=$(jq -S '.rules[] | select(.type=="required_status_checks")' "$FAKE_DIR/one.rs.json")
-if bash "$root/scripts/reconcile-rulesets.sh" --org acme --mode apply --policy "$FAKE_DIR/settings.yml" > "$FAKE_DIR/o" 2>&1; then rc=0; else rc=$?; fi
-check "strict without a keep check: the rule is left as it is and reported" "[ $rc = 1 ] && [ \"\$(jq -S '.rules[] | select(.type==\"required_status_checks\")' \"$FAKE_DIR/one.rs.json\")\" = \"\$before\" ]"
-setup
-drop_policy '[CodeRabbit]'
-printf '    keep_strict_check: {context: CodeRabbit, integration_id: 347564}\n' >> "$FAKE_DIR/settings.yml"
-if bash "$root/scripts/reconcile-rulesets.sh" --org acme --mode apply --policy "$FAKE_DIR/settings.yml" > /dev/null 2>&1; then rc=0; else rc=$?; fi
-check "a dropped check cannot be the keep check" "[ $rc = 2 ] && [ ! -f \"$FAKE_DIR/puts.log\" ]"
-setup
-drop_policy '[CodeRabbit]'
-loose settled
 touch "$FAKE_DIR/settled.ignorewrite"
 if bash "$root/scripts/reconcile-rulesets.sh" --org acme --mode apply --policy "$FAKE_DIR/settings.yml" > "$FAKE_DIR/o" 2>&1; then rc=0; else rc=$?; fi
 check "an ignored drop exits 1" "[ $rc = 1 ] && grep -q 'still required=CodeRabbit' \"$FAKE_DIR/o\""

@@ -93,15 +93,9 @@ rulesets:
     # reviewer. Removing only: nothing is ever added from here.
     drop_status_checks:
       - CodeRabbit
-    # Most rulesets require only CodeRabbit AND require the branch to be up to
-    # date. This check takes its place so that rule, and the up-to-date
-    # requirement with it, survives. The organisation ruleset already requires
-    # it on every repository, so no new check is added. One difference: an
-    # organisation admin can bypass the organisation ruleset but not this copy,
-    # so merging without the reviewer there means editing the ruleset first.
-    keep_strict_check:
-      context: Tankster Cerberus Review
-      integration_id: 5751275
+    # A rule left with no check is removed, and its "branch must be up to date"
+    # requirement with it. Rishi chose this on 2027-01-01 over listing the
+    # reviewer there, which an organisation admin could not bypass.
 
 # Version updates are deliberately absent, and no dependabot.yml is shipped:
 # that would duplicate Renovate outright and put two changelogs on every bump.
