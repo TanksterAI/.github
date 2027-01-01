@@ -191,6 +191,8 @@ A floor that nothing enforces is reported as `floor set but not enforced for
 <language>`, so a passing step is never read as meeting the floor. Python
 mutation runs through the repository's `mutmut-diff.py` wrapper when it has
 one; without it mutmut mutates everything and the row says `unscoped`.
+Go mutation is `gremlins --diff` against the base; the pinned gremlins adds
+untracked files to that diff itself (proven in `standards/go/test/lint_rules.py`).
 
 The repository's scripts are fully trusted code: they run with the caller's
 `HOME`. Commands get a short allow-list of the environment, never anything
