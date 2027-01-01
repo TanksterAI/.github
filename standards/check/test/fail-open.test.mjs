@@ -266,6 +266,15 @@ for (const q of ["'''", '\"\"\"']) {
   });
 }
 
+test('mypy: a line inside an open array is not a table header', () => {
+  // The last element of a nested array, alone on its line with no trailing comma, looks like a header.
+  assert.deepEqual(mypyCalls('[tool.mypy]\nplugins = [\n  ["p"]\n]\nfiles = ["a.py"]\n'), ['mypy']);
+  assert.deepEqual(mypyCalls('[tool.mypy]\nplugins = [ # ]\n  "]",\n  ["p"]\n]\nfiles = ["a.py"]\n'), ['mypy']);
+  // A bracket in a comment or a string opens nothing, so the header after it still ends the table.
+  for (const line of ['# [', 'a = "["', "a = '['", 'a = """["""', 'a = [\n  "x",\n]'])
+    assert.deepEqual(mypyCalls(`[tool.mypy]\n${line}\n[tool.other]\nfiles = ["a.py"]\n`), ['mypy .'], line);
+});
+
 test('mypy: triple quotes in a comment or a one-line string open nothing', () => {
   for (const line of [`# ''' and \"\"\"`, `a = "'''"`, `a = '\"\"\"'`, `a = "\\"\"\""`])
     assert.deepEqual(mypyCalls(`[tool.other]\n${line}\n[tool.mypy]\nfiles = ["a.py"]\n`), ['mypy'], line);

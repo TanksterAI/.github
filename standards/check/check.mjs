@@ -598,11 +598,12 @@ function pyTool(cwd, tool) {
 }
 
 /**
- * The multiline string still open after a TOML line, as its delimiter, or null. `before` is the one open before it. A
- * delimiter in a comment or in a one-line string opens nothing.
+ * What is still open after a TOML line: `string`, the delimiter of a multiline string or null, and `depth`, the number
+ * of unclosed brackets. `before` is the same for the lines above it. A delimiter or bracket in a comment or in a string
+ * counts for nothing.
  */
-function openStringAfter(line, before) {
-  let open = before;
+function openAfter(line, before) {
+  let { string: open, depth } = before;
   let i = 0;
   while (i < line.length) {
     const c = line[i];
@@ -620,20 +621,24 @@ function openStringAfter(line, before) {
     } else if (c === '"' || c === "'") {
       for (i++; i < line.length && line[i] !== c; i++) if (c === '"' && line[i] === "\\") i++;
       i++;
-    } else i++;
+    } else {
+      if (c === "[") depth++;
+      else if (c === "]") depth--;
+      i++;
+    }
   }
-  return open;
+  return { string: open, depth };
 }
 
 /** Whether [tool.mypy] sets `files`: looked for up to the next table header, past any array or multiline string. */
 function setsMypyFiles(toml) {
   let inside = false;
-  let open = null;
+  let open = { string: null, depth: 0 };
   for (const line of toml.split("\n")) {
-    // A line that starts inside a string is text, whatever it looks like.
-    const quoted = open !== null;
-    open = openStringAfter(line, open);
-    if (quoted) continue;
+    // A line that starts inside a string or an array is part of a value, whatever it looks like.
+    const inValue = open.string !== null || open.depth > 0;
+    open = openAfter(line, open);
+    if (inValue) continue;
     const header = /^\[\[?\s*([^\]]*?)\s*\]\]?\s*(#.*)?$/.exec(line.trim());
     if (header) inside = header[1] === "tool.mypy";
     else if (inside && /^\s*files\s*=/.test(line)) return true;
