@@ -167,6 +167,10 @@ jobs:
         if: ${{ !cancelled() }}
         run: python3 -m unittest discover -s tests/refs -v
 
+      - name: Test the preset promises
+        if: ${{ !cancelled() }}
+        run: python3 -m unittest discover -s tests/presets -v
+
       # The verification action's rules (risk tier, test integrity), each
       # shown catching what it is for and passing what it should allow, on
       # real git repositories.
