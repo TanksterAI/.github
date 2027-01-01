@@ -49,8 +49,6 @@ OWN = (
 # Every job these workflows run is Docker-free and on the light lane.
 LIGHT_WORKFLOWS = {
     "auto-merge-gate.yml": ["gate"],
-    "claude-address-feedback.yml": ["credentials", "address"],
-    "conflict-sweep.yml": ["credentials", "detect", "resolve"],
     "lockfile.yml": ["lockfile"],
     "node-ci.yml": ["check"],
     "python-ci.yml": ["verify"],
@@ -59,17 +57,15 @@ LIGHT_WORKFLOWS = {
     "security.yml": ["scan"],
     "workflows-lint.yml": ["actionlint"],
 }
-# Off the lane unless a caller turns it on: the agentic sessions, because a
-# re-run after the light runner's egress stop would repeat the session; and
-# rust-ci, because the light image has no C linker or rustup.
-LIGHT_OFF_BY_DEFAULT = {"claude-address-feedback.yml", "conflict-sweep.yml", "rust-ci.yml"}
+# Off the lane unless a caller turns it on: rust-ci, because the light image has no C linker or rustup.
+LIGHT_OFF_BY_DEFAULT = {"rust-ci.yml"}
 # They run the caller's installs, which may compile native code: their light
 # input says the light image has no compiler (security.yml's python audit
 # installs the caller's package).
 NO_TOOLCHAIN_NOTE = {"node-ci.yml", "python-ci.yml", "lockfile.yml", "security.yml"}
 # These keep their runner expression: Docker (or, for lighthouse-ci, Chrome
 # and its system libraries, not yet tried on Cloud Run).
-NOT_LIGHT = ["lighthouse-ci.yml", "runtime-gate.yml", "claude-review.yml"]
+NOT_LIGHT = ["lighthouse-ci.yml", "runtime-gate.yml"]
 
 
 def _extract_script():
