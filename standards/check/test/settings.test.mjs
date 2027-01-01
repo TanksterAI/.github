@@ -710,3 +710,28 @@ test('a link through a directory that is not there is not read at the base', () 
   commit(dir);
   refused(dir, /ratchet: src\/ruff\.toml adds or changes Ruff settings below this directory/);
 });
+
+test('a sync may not drop a table it should have carried over', () => {
+  const removed = movedTable(() => '');
+  assert.equal(removed.code, 1, removed.all);
+  assert.match(removed.out, /coverage fail_under fell from 80 to 0/, removed.all);
+});
+
+test('the tables check.mjs knows the sync carries over are the sync\'s own list', () => {
+  const list = (path, name) => {
+    const m = new RegExp(`^const ${name} = [^\\[]*\\[(.*)\\]`, 'm').exec(readFileSync(new URL(path, import.meta.url), 'utf8'));
+    assert.ok(m, `no ${name}`);
+    return [...m[1].matchAll(/"([^"]+)"/g)].map((x) => x[1].replace(/^\[|\]$/g, ''));
+  };
+  assert.deepEqual(list('../check.mjs', 'SYNC_CARRIES'), list('../../sync/sync.mjs', 'MOVED_TO_REPO'));
+});
+
+test('a deleted ignore file is judged before it is committed', () => {
+  const base = { ...SOURCES, '.gitignore': 'src/a.py\n', 'src/.gitignore': '!a.py\n' };
+  const dir = makeRepo(base);
+  git(dir, 'add', '-f', 'src/a.py');
+  commit(dir);
+  git(dir, 'checkout', '-q', '-b', 'feature');
+  rmSync(join(dir, 'src/.gitignore'));
+  refused(dir, HIDES);
+});

@@ -3215,11 +3215,14 @@ function kitFile(name) {
   }
 }
 
+// The tables the sync gives a repository as its own when a new block drops them (MOVED_TO_REPO in sync.mjs, which is
+// not synced): they carry a gate, so one the branch has nowhere was removed, not moved.
+const SYNC_CARRIES = new Set(["[tool.coverage.report]"]);
 const TABLE = /^\[\[?[\w."' -]+\]\]?[ \t]*(?:#.*)?$/gm;
 
 /**
- * The tables of the old kit block that the new one no longer carries and the branch now has outside it, as the base had
- * them: a table the sync moved out is then judged against what it held, not as new.
+ * The tables of the old kit block that the new one no longer carries and that the branch has outside it or the sync
+ * carries over, as the base had them: a table moved out is then judged against what it held, not as new or as never there.
  */
 function movedOut(old, block, outside) {
   const header = (line) => line.split("#")[0].trim();
@@ -3228,7 +3231,7 @@ function movedOut(old, block, outside) {
   const starts = [...old.matchAll(TABLE)];
   return starts
     .map((m, i) =>
-      kept.has(header(m[0])) || !moved.has(header(m[0]))
+      kept.has(header(m[0])) || !(moved.has(header(m[0])) || SYNC_CARRIES.has(header(m[0])))
         ? ""
         : old.slice(m.index, starts[i + 1]?.index),
     )
@@ -3301,9 +3304,23 @@ function judgeSettings(cwd, ref, moved, committed) {
   const atHead = committed
     ? names(git(cwd, "diff", "--relative", "--no-renames", "--name-only", "-z", ref, "HEAD", "--"))
     : [];
-  if (!changed || !atHead)
+  // Deleted files too, which `changed` leaves out: removing an ignore file can hide as much as editing one.
+  const gone = names(
+    git(
+      cwd,
+      "diff",
+      "--relative",
+      "--no-renames",
+      "--name-only",
+      "--diff-filter=D",
+      "-z",
+      ref,
+      "--",
+    ),
+  );
+  if (!changed || !atHead || !gone)
     return { violations, unverified: "git could not say which files changed" };
-  const touched = [...new Set([...changed, ...atHead])];
+  const touched = [...new Set([...changed, ...gone, ...atHead])];
   // Ruff leaves out what .gitignore and .ignore name, a tracked file included.
   const ignores = touched.filter((f) => posix.basename(f) === ".ignore");
   const gitignored = touched.some((f) => posix.basename(f) === ".gitignore");

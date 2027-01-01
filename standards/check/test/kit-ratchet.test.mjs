@@ -92,6 +92,20 @@ test('a reason already at the base covers nothing, even for the same loosening o
   assert.equal(r.code, 1, r.out);
 });
 
+test('an entry at the base is not renewed by rewriting it', () => {
+  const dir = repo();
+  raise(dir);
+  const { asked } = ratchet(dir);
+  const old = repo({ [RECORD]: because(asked) });
+  raise(old);
+  const [entry] = asked;
+  write(old, RECORD, `${JSON.stringify([{ reason: 'said again', note: 'x', sha256: entry.sha256, loosening: entry.loosening }])}\n`);
+  assert.equal(ratchet(old).code, 1);
+  // Added beside the old one, it is a new entry.
+  write(old, RECORD, because([entry, entry]));
+  assert.equal(ratchet(old).code, 0);
+});
+
 test('removing a kit file is a loosening, and a kit or record that cannot be read fails', () => {
   const gone = repo();
   rmSync(join(gone, 'standards/python/ruff-ratchet.pyproject.toml'));

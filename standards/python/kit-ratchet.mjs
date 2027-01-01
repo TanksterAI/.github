@@ -73,9 +73,11 @@ function record(text) {
 
 /** The entries this change adds. One that was there before has had its say, so it covers nothing now. */
 function added(before, after) {
-  const old = before.map((e) => JSON.stringify(e));
+  // What the entry covers, not how it is written: new wording or field order does not renew it.
+  const covers = (e) => JSON.stringify([e?.loosening, e?.sha256]);
+  const old = before.map(covers);
   return after.filter((e) => {
-    const at = old.indexOf(JSON.stringify(e));
+    const at = old.indexOf(covers(e));
     if (at === -1) return true;
     old.splice(at, 1);
     return false;
