@@ -654,3 +654,20 @@ test('a deleted linked nested Ruff config is refused', () => {
   commit(dir);
   refused(dir, /ratchet: src\/ruff\.toml adds or changes Ruff settings below this directory/);
 });
+
+test('a `..` after a linked directory in a nested Ruff config link is followed as the filesystem does', () => {
+  for (const absolute of [false, true]) {
+    const select = '[lint]\nselect = ["F"]\n';
+    const dir = makeRepo({ ...SOURCES, 'real/r.cfg': select, 'real/deep/keep': '', 'r.cfg': `${select}ignore = ["F401"]\n` });
+    symlinkSync('real/deep', join(dir, 'l'));
+    symlinkSync(`${absolute ? `${realpathSync(dir)}/` : '../'}l/../r.cfg`, join(dir, 'src/ruff.toml'));
+    commit(dir);
+    git(dir, 'checkout', '-q', '-b', 'feature');
+    write(dir, 'README.md', 'words\n');
+    commit(dir);
+    accepted(dir);
+    write(dir, 'real/r.cfg', `${select}ignore = ["F401"]\n`);
+    commit(dir);
+    refused(dir, /ratchet: src\/ruff\.toml adds or changes Ruff settings below this directory/);
+  }
+});

@@ -3009,9 +3009,11 @@ function readInTree(top, entries, path) {
       if (to === null || ++hops > 40) return null;
       at.pop();
       if (isAbsolute(to)) {
-        // An absolute link into the checkout leads to a file the commit holds.
-        to = relative(realpathSync(top), to);
-        if (to.startsWith("..")) return null;
+        // An absolute link into the checkout leads to a file the commit holds. Cut as text: a `..` in it must
+        // still be applied after the link before it.
+        const inside = `${realpathSync(top)}/`;
+        if (!to.startsWith(inside)) return null;
+        to = to.slice(inside.length);
         at.length = 0;
       }
       parts.unshift(...to.split("/"));
@@ -3024,8 +3026,8 @@ function readInTree(top, entries, path) {
 /** The text of a working-tree file, a link followed within the repository; null when there is no such file. */
 function readInWork(top, path) {
   try {
-    const real = realpathSync(join(top, path));
-    const inside = !relative(realpathSync(top), real).startsWith("..");
+    const real = realpathSync.native(join(top, path));
+    const inside = !relative(realpathSync.native(top), real).startsWith("..");
     return inside && statSync(real).isFile() ? readFileSync(real, "utf8") : null;
   } catch {
     return null;
