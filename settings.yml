@@ -96,7 +96,9 @@ rulesets:
     # Most rulesets require only CodeRabbit AND require the branch to be up to
     # date. This check takes its place so that rule, and the up-to-date
     # requirement with it, survives. The organisation ruleset already requires
-    # it on every repository, so it gates nothing new.
+    # it on every repository, so no new check is added. One difference: an
+    # organisation admin can bypass the organisation ruleset but not this copy,
+    # so merging without the reviewer there means editing the ruleset first.
     keep_strict_check:
       context: Tankster Cerberus Review
       integration_id: 5751275
