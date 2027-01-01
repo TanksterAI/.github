@@ -107,7 +107,16 @@ A standards update is not the repository's own change: where the marked block in
 `ruff-ratchet.toml`, is exactly what the kit next to `check.mjs` ships, it replaces the base's before comparing (the
 ratchet file only where the base's already extends `pyproject.toml`, so it cannot switch what is extended). In CI
 that kit is the action's own, so **the pull request that syncs a newer kit must also move the `actions/quality@` pin to
-the commit the kit came from** (the sync writes no workflow).
+the commit the kit came from** (the sync writes no workflow). A table that the sync moved out of the block is judged
+against what the old block held.
+
+**A looser kit is refused where it is written, not where it is synced.** Because every other repository takes the kit as
+it comes, this repository's CI runs `../python/kit-ratchet.mjs` on a pull request: when a kit file that holds Python tool
+settings differs from the base, it is judged as a repository's settings are. A loosening fails unless the same change
+adds an entry for it to `standards/python/loosenings.json`: `{"loosening": ..., "sha256": ..., "reason": ...}`. The
+failing run prints the entries, ready for their reasons. An entry covers that one loosening of that exact kit content:
+one already at the base covers nothing, and a further edit of the kit needs it written again. Only these TOML files are
+judged, not the command lines, pins or lint rule files beside them.
 
 There is no switch: any other change that is wanted (a new `target-version` or `line-length`, coverage `source`, a
 renamed file with a per-file ignore, a moved source directory, a mypy override) needs someone to merge past the red

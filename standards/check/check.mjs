@@ -2726,7 +2726,7 @@ json.dump(json.loads(json.dumps(out, default=str), parse_constant=str), sys.stdo
 `;
 
 /** `docs` is { key: [file name, text] }; the answer holds null for a file that does not parse, and is null with no Python. */
-function parseSettings(docs) {
+export function parseSettings(docs) {
   for (const python of ["python3", "python"]) {
     const r = spawnSync(python, ["-I", "-c", PARSE_SETTINGS], {
       cwd: tmpdir(),
@@ -2852,7 +2852,7 @@ const coverageFlat = (sections) =>
   );
 
 /** What each tool reads on one side, from the file that wins for it; null where it has no settings. */
-function toolSettings(read) {
+export function toolSettings(read) {
   const own = read("pyproject.toml")?.tool ?? {};
   const main = read(".ruff.toml") ?? read("ruff.toml") ?? own.ruff;
   const ratchetFile = read("ruff-ratchet.toml");
@@ -2944,7 +2944,7 @@ function loosenedTable(tool, config, was, now, inherits) {
 }
 
 /** How `now` looks at less than `was` did. A tool with no settings before has nothing to loosen. */
-function loosened(was, now) {
+export function loosened(was, now) {
   const found = [];
   for (const [k, config] of [
     ["ruff", "ruff"],
@@ -3000,7 +3000,10 @@ function readInTree(top, entries, path) {
   while (parts.length) {
     const part = parts.shift();
     if (part === "..") {
-      if (at.pop() === undefined) return null;
+      // As the filesystem does: `..` leaves only a directory that is there.
+      const dir = `${at.join("/")}/`;
+      if (at.pop() === undefined || ![...entries.keys()].some((k) => k.startsWith(dir)))
+        return null;
     } else if (part && part !== ".") {
       at.push(part);
       const entry = entries.get(at.join("/"));
@@ -3212,6 +3215,26 @@ function kitFile(name) {
   }
 }
 
+const TABLE = /^\[\[?[\w."' -]+\]\]?[ \t]*(?:#.*)?$/gm;
+
+/**
+ * The tables of the old kit block that the new one no longer carries and the branch now has outside it, as the base had
+ * them: a table the sync moved out is then judged against what it held, not as new.
+ */
+function movedOut(old, block, outside) {
+  const header = (line) => line.split("#")[0].trim();
+  const named = (text) => new Set((text.match(TABLE) ?? []).map(header));
+  const [kept, moved] = [named(block), named(outside)];
+  const starts = [...old.matchAll(TABLE)];
+  return starts
+    .map((m, i) =>
+      kept.has(header(m[0])) || !moved.has(header(m[0]))
+        ? ""
+        : old.slice(m.index, starts[i + 1]?.index),
+    )
+    .join("");
+}
+
 /**
  * The base's files with what the kit ships put in where the branch carries exactly that: the marked block of
  * pyproject.toml, and ruff-ratchet.toml as a whole. A standards update is then no change of the repository's own.
@@ -3222,8 +3245,10 @@ function withKit(base, side) {
   const file = "pyproject.toml";
   if (block && base[file] !== undefined && side[file] !== undefined) {
     const [was, now] = [base[file], side[file]].map((t) => [...lf(t).matchAll(KIT_BLOCK)]);
-    if (was.length === 1 && now.length === 1 && now[0][1].trimEnd() === block.trimEnd())
-      out[file] = lf(base[file]).replace(KIT_BLOCK, () => now[0][0]);
+    if (was.length === 1 && now.length === 1 && now[0][1].trimEnd() === block.trimEnd()) {
+      const moved = movedOut(was[0][1], block, lf(side[file]).replace(KIT_BLOCK, ""));
+      out[file] = `${lf(base[file]).replace(KIT_BLOCK, () => now[0][0])}\n${moved}`;
+    }
   }
   const ratchet = kitFile("ruff-ratchet.pyproject.toml");
   const own = "ruff-ratchet.toml";

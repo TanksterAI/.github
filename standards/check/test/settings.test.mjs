@@ -671,3 +671,42 @@ test('a `..` after a linked directory in a nested Ruff config link is followed a
     refused(dir, /ratchet: src\/ruff\.toml adds or changes Ruff settings below this directory/);
   }
 });
+
+// The kit once carried the coverage report table in its block; the sync moved it into the repository's own tables.
+const movedTable = (edit = (t) => t) => {
+  const table = '[tool.coverage.report]\nfail_under = 80\nexclude_also = ["if TYPE_CHECKING:"]\n';
+  const fragment = shipped('pyproject.fragment.toml');
+  const marked = (body) => `# tankster-standards: python tools\n${body}# end tankster-standards: python tools\n`;
+  const own = shipped('pyproject.repo.toml').replace(/^\[tool\.coverage\.report\][\s\S]*?(?=^\[|^# ---|(?![\s\S]))/m, '');
+  assert.ok(!own.includes('[tool.coverage.report]'));
+  const base = { ...BASE, 'pyproject.toml': `[project]\nname = "x"\n\n${own}\n${marked(`${fragment}\n${table}`)}` };
+  const dir = changed('pyproject.toml', `[project]\nname = "x"\n\n${own}\n${marked(fragment)}\n${edit(table)}`, base);
+  return run(dir, ['--only', 'typecheck', '--base', 'main'], { bin: makeTools(['mypy', 'uv', 'python']).bin, script: join(beside(), 'check.mjs') });
+};
+const beside = () => {
+  const kit = tempDir('check-kit-');
+  cpSync(fileURLToPath(new URL('../../', import.meta.url)), kit, { recursive: true });
+  return join(kit, 'check');
+};
+
+test('a sync that moves a table out of the kit block passes, and one that loosens it on the way does not', () => {
+  const same = movedTable();
+  assert.equal(same.code, 0, same.all);
+  assert.doesNotMatch(same.out, /ratchet:|NOT VERIFIED/, same.all);
+  const lowered = movedTable((t) => t.replace('80', '10'));
+  assert.equal(lowered.code, 1, lowered.all);
+  assert.match(lowered.out, /coverage fail_under fell from 80 to 10/, lowered.all);
+});
+
+test('a link through a directory that is not there is not read at the base', () => {
+  const dir = makeRepo({ ...SOURCES, 'shared.cfg': 'exclude = ["a.py"]\n' });
+  symlinkSync('../nothing/../shared.cfg', join(dir, 'src/ruff.toml'));
+  commit(dir);
+  git(dir, 'checkout', '-q', '-b', 'feature');
+  write(dir, 'README.md', 'words\n');
+  commit(dir);
+  accepted(dir);
+  write(dir, 'nothing/keep', '');
+  commit(dir);
+  refused(dir, /ratchet: src\/ruff\.toml adds or changes Ruff settings below this directory/);
+});

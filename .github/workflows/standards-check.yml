@@ -65,6 +65,11 @@ jobs:
           v=$(python -c "import tomllib; print(tomllib.load(open('standards/python/versions.toml','rb'))['tools']['ruff'])")
           python -m pip install --quiet "ruff==$v"
 
+      # Other repositories take a kit sync as it comes, so a looser kit is refused here unless the change says why.
+      - name: Refuse a looser Python kit without a recorded reason
+        if: github.event_name == 'pull_request'
+        run: node standards/python/kit-ratchet.mjs HEAD^1
+
       - name: Type-check the TypeScript tests
         run: |
           pin() { node -p "require('./standards/typescript/versions.json').tools['$1']"; }

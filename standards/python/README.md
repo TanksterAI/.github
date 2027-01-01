@@ -25,6 +25,7 @@ Every pin, with the date it was checked against PyPI, is in `versions.toml`.
 | `pyproject.repo.toml` | the repo-owned tables (paths, package names, the coverage floor, the mutmut block): a seed a repo copies once and then owns |
 | `ruff.toml` | the Ruff tables of both files merged, for a repo with no `pyproject.toml` |
 | `ruff-ratchet.toml` | the complexity rules, counted and never allowed to rise |
+| `loosenings.json` | why a change made these settings looser; without an entry here CI refuses it (see `../check/README.md`) |
 | `commands.toml` | the commands every repo exposes, exactly |
 | `commands.md` | what each command is for, and when it runs |
 | `versions.toml` | every pinned version |
