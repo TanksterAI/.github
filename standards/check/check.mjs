@@ -3161,9 +3161,20 @@ function hiddenFromRuff(cwd, ref, moved, committed) {
   return { hidden: [...hidden].sort() };
 }
 
+/** Whether anything is at a path, a link that leads nowhere included. */
+function isThere(path) {
+  try {
+    lstatSync(path);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 /**
  * The nested Ruff configs that are links on the base and now read differently: what one says can change while it does
- * not. Each as { path, side, before, after }, the path from the run's directory and the texts it led to.
+ * not. Each as { path, side, before, after, gone }, the path from the run's directory and the texts it led to; `gone`
+ * when nothing is at the path any more, which a link that leads nowhere is not.
  */
 function relinkedConfigs(cwd, ref, moved, committed) {
   const top = repoTop(cwd);
@@ -3178,10 +3189,11 @@ function relinkedConfigs(cwd, ref, moved, committed) {
     if (mode !== "120000" || !path.startsWith(from) || !NESTED_RUFF.test(`/${rel}`)) continue;
     if (!rel.includes("/")) continue;
     const before = readInTree(top, base, path);
-    const sides = [["tree", readInWork(top, prefix + rel)]];
-    if (head) sides.push(["head", readInTree(top, head, prefix + rel)]);
-    for (const [side, after] of sides)
-      if (after !== before) found.push({ path: rel, side, before, after });
+    const here = prefix + rel;
+    const sides = [["tree", readInWork(top, here), () => !isThere(join(top, here))]];
+    if (head) sides.push(["head", readInTree(top, head, here), () => !head.has(here)]);
+    for (const [side, after, gone] of sides)
+      if (after !== before) found.push({ path: rel, side, before, after, gone: gone() });
   }
   return found;
 }
@@ -3385,14 +3397,18 @@ function judgeSettings(cwd, ref, moved, committed) {
     for (const f of ruff.hidden ?? []) violations.push(`ratchet: ${why}: ${f}`);
     // Ruff takes a file's settings from the nearest config above it, so one further down can switch off anything.
     const ruffOf = (f, doc) => (posix.basename(f) === "pyproject.toml" ? doc?.tool?.ruff : doc);
-    for (const { path, side, before, after } of relinked) {
-      // Judged by what it says, as a config that changed is. A text that is not there or will not parse is refused.
-      const docs = before !== null && after !== null && { was: [path, before], now: [path, after] };
+    for (const { path, side, before, after, gone } of relinked) {
+      // Judged by what it says, as a config that changed is. A text that cannot be read or parsed is refused, and so
+      // is a removed link, unless it led to no Ruff table: only a pyproject.toml can say nothing to Ruff.
+      const texts = { was: before, ...(gone ? {} : { now: after }) };
+      const docs =
+        !Object.values(texts).includes(null) &&
+        Object.fromEntries(Object.entries(texts).map(([k, text]) => [k, [path, text]]));
       const got = docs ? parseSettings(docs) : {};
       if (!got) unverified ??= noPython;
       else if (
         !got.was ||
-        !got.now ||
+        (!gone && !got.now) ||
         JSON.stringify(ruffOf(path, got.was)) !== JSON.stringify(ruffOf(path, got.now))
       )
         violations.push(

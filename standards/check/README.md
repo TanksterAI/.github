@@ -96,7 +96,8 @@ replaces the old top-level one as a whole, so limits are compared by the number 
 that only the top-level one had is reported as changed. Any change to
 `.coveragerc.toml`, or a new or changed `.ignore`, fails too, and so does a Ruff config (`ruff.toml`, `.ruff.toml`,
 `[tool.ruff]` in `pyproject.toml`) added or changed below the run's directory, where this one had Ruff settings (one
-that is a link is judged by what it leads to, and deleting the link is refused). A
+that is a link is judged by what it leads to, and deleting the link is refused, unless it is a `pyproject.toml` link
+that led to no Ruff table). A
 tool's first settings pass.
 
 git and Ruff read ignore files differently (braces, a linked `.gitignore`), so where a `.gitignore` or `.ignore` changed,

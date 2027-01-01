@@ -735,3 +735,30 @@ test('a deleted ignore file is judged before it is committed', () => {
   rmSync(join(dir, 'src/.gitignore'));
   refused(dir, HIDES);
 });
+
+test('a linked nested pyproject.toml may be removed only when it led to no Ruff table', () => {
+  const project = '[project]\nname = "y"\n';
+  for (const [text, allowed] of [[project, true], [`${project}[tool.ruff]\n`, false], [`${project}[tool.ruff.lint]\nignore = ["F401"]\n`, false]]) {
+    const dir = makeRepo({ ...SOURCES, 'shared.cfg': text });
+    symlinkSync('../shared.cfg', join(dir, 'src/pyproject.toml'));
+    commit(dir);
+    git(dir, 'checkout', '-q', '-b', 'feature');
+    rmSync(join(dir, 'src/pyproject.toml'));
+    commit(dir);
+    if (allowed) accepted(dir);
+    else refused(dir, /ratchet: src\/pyproject\.toml adds or changes Ruff settings below this directory/);
+  }
+});
+
+test('a linked nested pyproject.toml that now leads out of the checkout is not a removed one', () => {
+  const dir = makeRepo({ ...SOURCES, 'shared.cfg': '[project]\nname = "y"\n' });
+  symlinkSync('../shared.cfg', join(dir, 'src/pyproject.toml'));
+  commit(dir);
+  git(dir, 'checkout', '-q', '-b', 'feature');
+  const outside = tempDir('check-outside-');
+  write(outside, 'pyproject.toml', '[tool.ruff]\nexclude = ["a.py"]\n');
+  rmSync(join(dir, 'src/pyproject.toml'));
+  symlinkSync(join(outside, 'pyproject.toml'), join(dir, 'src/pyproject.toml'));
+  commit(dir);
+  refused(dir, /ratchet: src\/pyproject\.toml adds or changes Ruff settings below this directory/);
+});
