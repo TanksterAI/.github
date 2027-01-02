@@ -43,6 +43,21 @@ def load_json(path):
         return json.load(fh)
 
 
+ALL_RULES = {"size": True, "tests-with-change": True, "branch-age": True, "coverage": True}
+_ALL_ENFORCED = []
+
+
+def all_enforced():
+    """The org limits with every rule blocking, so each rule's own tests see it fail. What ships is in Shipped*."""
+    if not _ALL_ENFORCED:
+        tmp = tempfile.TemporaryDirectory()
+        path = os.path.join(tmp.name, "limits.json")
+        with open(path, "w") as fh:
+            json.dump({**load_json(os.path.join(ROOT, "limits.json")), "enforced_rules": ALL_RULES}, fh)
+        _ALL_ENFORCED.extend([tmp, path])
+    return _ALL_ENFORCED[1]
+
+
 def lines(n, tag="line"):
     return "".join(f"{tag} {i}\n" for i in range(n))
 
@@ -97,7 +112,9 @@ class Repo:
                            text=True, env=e)
         return p
 
-    def check(self, base, head, *extra, lane="enforce", now=T0, env=None, raw=False):
+    def check(self, base, head, *extra, lane="enforce", now=T0, env=None, raw=False, shipped=False):
+        if "--limits" not in extra and not shipped:
+            extra = ("--limits", all_enforced(), *extra)
         args = ["check", "--base", base, "--head", head, "--lane", lane, "--now", str(now), "--json", *extra]
         p = self.run(*args, env=env)
         if raw:
@@ -132,13 +149,13 @@ class Base(unittest.TestCase):
         self.r.branch(f"cfg-{next(_BRANCHES)}")
         return b2
 
-    def limits_file(self, limits):
+    def limits_file(self, limits, shipped=False):
         """A copy of the org limits, edited, kept outside the repository under test."""
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         path = os.path.join(tmp.name, "limits.json")
         with open(path, "w") as fh:
-            json.dump(limits, fh)
+            json.dump(limits if shipped else {**limits, "enforced_rules": ALL_RULES}, fh)
         return path
 
     def setUp(self):
@@ -267,6 +284,44 @@ class SizeRule(Base):
         rc, d, _ = self.r.check(b2, h)
         self.assertIn("size", rules(d))
         self.assertIn("config", notes(d))
+
+
+class ShippedEnforcement(Base):
+    """The limits file as shipped: in the enforce lane only size (and a broken repository file) blocks."""
+
+    def big(self):
+        return self.r.commit({"src/app.ts": lines(650), "src/app.test.ts": lines(30)})
+
+    def test_size_blocks(self):
+        rc, d, _ = self.r.check(self.base, self.big(), shipped=True)
+        self.assertEqual(rc, 1, d)
+        self.assertEqual(rules(d), ["size"])
+
+    def test_size_override_with_a_reason_passes(self):
+        rc, d, _ = self.r.check(self.base, self.big(), "--labels", "size/override", env=REASON, shipped=True)
+        self.assertEqual(rc, 0, d)
+
+    def test_other_rules_report_without_blocking(self):
+        h = self.r.commit({"src/app.ts": lines(10)}, when=T0 - 30 * DAY)
+        rc, d, p = self.r.check(self.base, h, shipped=True)
+        self.assertEqual(rc, 0, d)
+        self.assertEqual(rules(d), [])
+        self.assertIn("tests-with-change", notes(d))
+        self.assertIn("branch-age", notes(d))
+        self.assertIn("not blocking yet", p.stdout)
+
+    def test_a_repository_file_cannot_change_what_is_enforced(self):
+        b2 = self.repo_with({"enforced_rules": {"size": False}})
+        rc, d, _ = self.r.check(b2, self.big(), shipped=True)
+        self.assertNotEqual(rc, 0, d)
+
+    def test_a_limits_file_that_stops_enforcing_size_is_an_error(self):
+        org = load_json(os.path.join(ROOT, "limits.json"))
+        h = self.big()
+        for bad in (None, {}, "size", {"size": False}, {"size": True, "nonsense": True}, {"size": True, "coverage": "no"}):
+            with self.subTest(bad=bad):
+                p = self.r.check(self.base, h, "--limits", self.limits_file({**org, "enforced_rules": bad}, shipped=True), raw=True)
+                self.assertEqual(p.returncode, 2, p.stdout + p.stderr)
 
 
 class SourceSizeRule(Base):

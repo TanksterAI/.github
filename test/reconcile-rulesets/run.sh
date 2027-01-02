@@ -137,6 +137,33 @@ touch "$FAKE_DIR/settled.ignorewrite"
 if bash "$root/scripts/reconcile-rulesets.sh" --org acme --mode apply --policy "$FAKE_DIR/settings.yml" > "$FAKE_DIR/o" 2>&1; then rc=0; else rc=$?; fi
 check "ignored stale write exits 1" "[ $rc = 1 ] && grep -q 'stale dismissal=true' \"$FAKE_DIR/o\""
 
+# 10. dropped checks: removed, an emptied rule goes, other checks and rules stay
+drop_policy() { printf 'rulesets:\n  review_gate:\n    name: review-gate\n    required_approving_review_count: 0\n    drop_status_checks: %s\n' "$1" > "$FAKE_DIR/settings.yml"; }
+setup
+drop_policy '[CodeRabbit]'
+jq '.rules |= map(if .type=="required_status_checks" then .parameters.required_status_checks += [{"context":"image","integration_id":15368}] else . end)' "$FAKE_DIR/two.rs.json" > "$FAKE_DIR/t" && mv "$FAKE_DIR/t" "$FAKE_DIR/two.rs.json"
+out=$(bash "$root/scripts/reconcile-rulesets.sh" --org acme --mode dry-run --policy "$FAKE_DIR/settings.yml")
+check "dry run names the dropped check" "echo \"\$out\" | grep -q 'would set acme/settled ruleset 10: approvals 0 -> 0, drop required check CodeRabbit' && [ ! -f \"$FAKE_DIR/puts.log\" ]"
+if bash "$root/scripts/reconcile-rulesets.sh" --org acme --mode apply --policy "$FAKE_DIR/settings.yml" > "$FAKE_DIR/o" 2>&1; then rc=0; else rc=$?; fi
+check "drop applies and exits 0" "[ $rc = 0 ]"
+check "a rule left with no check is removed" "jq -e '[.rules[].type] == [\"deletion\",\"pull_request\",\"non_fast_forward\"]' \"$FAKE_DIR/one.rs.json\" >/dev/null"
+check "other required checks stay" "jq -e '[.rules[] | select(.type==\"required_status_checks\") | .parameters.required_status_checks[].context] == [\"image\"]' \"$FAKE_DIR/two.rs.json\" >/dev/null"
+check "bypass and thread resolution untouched" "jq -e '.bypass_actors[0].actor_id==2740 and ([.rules[] | select(.type==\"pull_request\") | .parameters.required_review_thread_resolution] == [true])' \"$FAKE_DIR/one.rs.json\" >/dev/null"
+rm -f "$FAKE_DIR/puts.log"
+bash "$root/scripts/reconcile-rulesets.sh" --org acme --mode apply --policy "$FAKE_DIR/settings.yml" > /dev/null
+check "idempotent: no PUT on rerun" "[ ! -f \"$FAKE_DIR/puts.log\" ]"
+setup
+drop_policy '[CodeRabbit]'
+touch "$FAKE_DIR/settled.ignorewrite"
+if bash "$root/scripts/reconcile-rulesets.sh" --org acme --mode apply --policy "$FAKE_DIR/settings.yml" > "$FAKE_DIR/o" 2>&1; then rc=0; else rc=$?; fi
+check "an ignored drop exits 1" "[ $rc = 1 ] && grep -q 'still required=CodeRabbit' \"$FAKE_DIR/o\""
+for bad in 'CodeRabbit' '["Tankster Cerberus Review"]' '[ci-gate]' '[""]'; do
+  setup
+  drop_policy "$bad"
+  if bash "$root/scripts/reconcile-rulesets.sh" --org acme --mode apply --policy "$FAKE_DIR/settings.yml" > /dev/null 2>&1; then rc=0; else rc=$?; fi
+  check "drop_status_checks $bad is refused and writes nothing" "[ $rc = 2 ] && [ ! -f \"$FAKE_DIR/puts.log\" ]"
+done
+
 # 9. the value must be true or false
 setup
 printf 'rulesets:\n  review_gate:\n    required_approving_review_count: 0\n    dismiss_stale_reviews_on_push: maybe\n' > "$FAKE_DIR/settings.yml"

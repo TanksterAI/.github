@@ -23,8 +23,8 @@ default branch are reserved for automation.
   PR; the required review checks make that unnecessary.
 - The organisation's rulesets require the `Tankster Cerberus Review` check.
   Many repositories also require `ci-gate`, and a repository may require more
-  (this one requires CodeRabbit and every review thread resolved, and does not
-  require `ci-gate`). Address each comment, reply on its thread with the
+  (this one requires every review thread resolved, and does not require
+  `ci-gate`). Address each comment, reply on its thread with the
   fix or the reason it doesn't apply, push, and repeat until the checks pass.
 - Never use `@coderabbitai approve` or `@coderabbitai resolve`. Both skip the
   review: the first approves whether or not anything was fixed, the second

@@ -43,7 +43,7 @@ test('the built-in defaults are the ones refresh.mjs copies from limits.json', (
 
 // Every top-level key of limits.json is either read by check.mjs or listed here as the policy's alone.
 const READ = ['max_source_lines', 'max_changed_lines', 'max_changed_files', 'max_branch_age_days', 'exclude', 'non_source', 'non_source_code_groups', 'generated_by_marker', 'source_extensions', 'max_classify_bytes', 'comment_syntax'];
-const POLICY_ONLY = ['_comment', 'target_source_lines', 'target_merge', 'require_test_change', 'tdd_evidence', 'trunk', 'coverage_floor', 'waive_labels', 'release_routes', 'waive_body_prefix', 'waiver_reason_prefix', 'min_waiver_reason_chars', 'min_waiver_reason_distinct_chars', 'placeholder_reasons', 'exempt_authors', 'tests_exempt'];
+const POLICY_ONLY = ['_comment', 'target_source_lines', 'target_merge', 'require_test_change', 'tdd_evidence', 'trunk', 'coverage_floor', 'waive_labels', 'release_routes', 'waive_body_prefix', 'waiver_reason_prefix', 'min_waiver_reason_chars', 'min_waiver_reason_distinct_chars', 'placeholder_reasons', 'exempt_authors', 'tests_exempt', 'enforced_rules'];
 
 test('limits.json has no key that nobody decided about', (t) => {
   if (!policyDir()) return unreachable(t, 'limits.json');
