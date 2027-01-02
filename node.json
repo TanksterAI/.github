@@ -7,6 +7,7 @@
       "description": "Node itself is pinned by .nvmrc and mirrored into Docker and CI. A bump here is a coordinated change, never automerged. Kept exactly as before the Node runtime rules below, so a dependency named node that they do not cover (an npm package called node, a custom manager on another datasource) behaves as it always did.",
       "matchDepNames": ["node"],
       "automerge": false,
+      "rebaseWhen": "conflicted",
       "addLabels": ["runtime-upgrade"]
     },
     {
@@ -28,6 +29,7 @@
       "groupName": "Node runtime",
       "groupSlug": "node-runtime",
       "automerge": false,
+      "rebaseWhen": "conflicted",
       "addLabels": ["runtime-upgrade"]
     },
     {
@@ -42,6 +44,7 @@
       "groupName": "Node runtime",
       "groupSlug": "node-runtime",
       "automerge": false,
+      "rebaseWhen": "conflicted",
       "addLabels": ["runtime-upgrade"]
     },
     {
@@ -70,6 +73,7 @@
       "description": "The package manager version lives in packageManager and is mirrored into the Dockerfile. A bump is a coordinated change, never automerged.",
       "matchDepNames": ["pnpm", "npm"],
       "automerge": false,
+      "rebaseWhen": "conflicted",
       "addLabels": ["runtime-upgrade"]
     },
     {
@@ -77,6 +81,7 @@
       "matchPackageNames": ["next", "react", "react-dom", "typescript", "tailwindcss"],
       "matchUpdateTypes": ["major"],
       "automerge": false,
+      "rebaseWhen": "conflicted",
       "minimumReleaseAge": "14 days"
     },
     {
@@ -85,7 +90,8 @@
       "matchUpdateTypes": ["minor", "patch"],
       "groupName": "non-major (automerge)",
       "groupSlug": "non-major-automerge",
-      "automerge": true
+      "automerge": true,
+      "rebaseWhen": "auto"
     }
   ],
   "customManagers": [

@@ -3,10 +3,12 @@
   "description": "This repository takes the shared policy it publishes, with one difference: nothing automerges. Every other repository runs these workflows, so each update is reviewed.",
   "extends": ["local>TanksterAI/.github"],
   "lockFileMaintenance": {
-    "automerge": false
+    "automerge": false,
+    "rebaseWhen": "conflicted"
   },
   "vulnerabilityAlerts": {
-    "automerge": false
+    "automerge": false,
+    "rebaseWhen": "conflicted"
   },
   "packageRules": [
     {
@@ -24,12 +26,14 @@
     {
       "description": "Nothing automerges, whatever the shared preset turns on later. Keep this rule and the next one last.",
       "matchPackageNames": ["*"],
-      "automerge": false
+      "automerge": false,
+      "rebaseWhen": "conflicted"
     },
     {
       "description": "Lock file maintenance has no package name, so the rule above cannot match it.",
       "matchUpdateTypes": ["lockFileMaintenance"],
-      "automerge": false
+      "automerge": false,
+      "rebaseWhen": "conflicted"
     }
   ]
 }
