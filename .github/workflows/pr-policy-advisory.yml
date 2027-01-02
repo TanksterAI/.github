@@ -27,7 +27,8 @@ jobs:
     name: ci-gate
     if: always()
     needs: [pr-policy]
-    runs-on: ubuntu-latest
+    # Public repository: always a GitHub-hosted runner, never CI_RUNNER.
+    runs-on: ubuntu-latest # hosted-only
     timeout-minutes: 2
     steps:
       - name: A required job failed or was cancelled
