@@ -55,8 +55,6 @@ needs to be insulated from that.
 | `runtime-gate.yml` | web apps (any stack) | boots the app (Dockerfile, command or static), crawls it in a real browser and **fails on runtime errors**: exceptions, console errors, hydration errors, failed requests, 4xx/5xx, blank pages; plus advisory screenshot diffs, advisory Lighthouse scores for the pages it reached, and an advisory Gemini explorer that uses the app like a person. See `docs/runtime-gate.md` |
 | `lockfile.yml` | Node / TypeScript | `workflow_dispatch` lockfile regeneration that proves the result before committing |
 | `workflows-lint.yml` | any | actionlint over `.github/workflows/`, self-updating and cached |
-| `claude-review.yml` | any | Claude posts inline line-level PR review comments -- **retired 30 Aug 2026**, no active callers; CodeRabbit Pro is now the org's sole PR reviewer (see "The agent pipeline" below). Kept in the repo, unused, in case that changes |
-| `claude-address-feedback.yml` | any | Claude reads unresolved review threads (CodeRabbit + its own), fixes, resolves, pushes |
 | `auto-merge-gate.yml` | any | Enables/disables `gh pr merge --auto` per PR based on an opt-out label; merge timing itself comes from the org ruleset |
 
 Every job sets `timeout-minutes` and a least-privilege `permissions` block.
@@ -145,8 +143,7 @@ The artifact is as visible as the repository: in a public repository any
 signed-in GitHub user can download it, so don't audit pages that must stay
 unpublished, such as a staging build, from one.
 
-The agent pipeline below (`claude-address-feedback`, `auto-merge-gate`, and
-CodeRabbit Pro as the reviewer leg) deliberately does **not** follow this
+The auto-merge switch below deliberately does **not** follow this
 advisory-first pattern -- it went live org-wide from day one, at the account
 owner's explicit instruction, rather than proving itself on one repo first.
 Said here so the inconsistency with every other workflow in this file reads as
@@ -198,11 +195,9 @@ default `true` except where the table says otherwise:
 | `node-ci.yml`, `python-ci.yml`, `lockfile.yml` | yes | Docker-free, but they run your commands (`test`, `verify`, ...): see opting out, toolchains and egress |
 | `rust-ci.yml` | off by default (`light: true` opts in) | every Rust build needs a C linker, and the light image has no C toolchain and no rustup: the job would fail with `rustup: command not found`. The dispatcher learns that and re-runs it on Cloud Build (see toolchains), but only after one failed light execution for each caller's workflow, which every Rust caller would waste. Turn it on only once the image has them |
 | `workflows-lint.yml`, `runtime-gate-flows.yml`, `auto-merge-gate.yml` | yes | nothing in them needs Docker, and they send little |
-| `claude-address-feedback.yml`, `conflict-sweep.yml` | off by default (`light: true` opts in) | no Docker, but every model request resends the conversation, so a long session can pass the egress limit, and the re-run on Cloud Build would repeat the session: its model usage, and any pushes or comments the first attempt made. Turn it on only once their egress has been measured |
 | `security.yml` | yes | osv-scanner and gitleaks are release binaries checked against a pinned SHA-256, and Go (for osv-scanner's call analysis) comes from setup-go with no cache; the scan uploads nothing. The python audit installs your package, so see toolchains |
 | `runtime-gate.yml` | no | runs Postgres, and in `mode: docker` the app, with `docker` |
 | `lighthouse-ci.yml` | not yet | no Docker, but Chrome, its system libraries and Lighthouse's CPU-sensitive scores have not been tried on a 1-vCPU Cloud Run runner |
-| `claude-review.yml` | no | retired |
 
 **Opting out.** A caller whose own commands need Docker, or upload a lot (see
 egress below), passes `light: false`. Setting `runs-on` also takes a job off
@@ -350,49 +345,17 @@ until the dispatcher returns or are re-run.
 
 ## The agent pipeline
 
-`claude-address-feedback.yml` and `auto-merge-gate.yml`, together with
-CodeRabbit Pro as the org's PR reviewer (installed and licensed separately
-at the organisation level -- not a workflow in this repo), let a PR go from
-opened to merged with no human review, by default, org-wide:
+Pull requests are reviewed by the Tankster Cerberus Review GitHub App, which is
+installed on the organisation: a repository adds no review workflow. The one
+shared leg left is `auto-merge-gate.yml`, which turns `gh pr merge --auto` on or
+off per pull request from an opt-out label (`needs-human-review`). The ruleset
+on the base branch decides when anything merges. Without a required check there,
+`--auto` merges at once, so set one before you call this workflow.
 
-1. **Open a PR.** CodeRabbit Pro posts its line-by-line review and
-   merge-risk summary. `claude-review.yml` used to also post inline
-   comments here; it was retired 30 Aug 2026 once CodeRabbit Pro closed a
-   confirmed gap in Claude's then-current review configuration (no
-   linter/SAST signal reached it, among other things) more cheaply than
-   building that wiring in-house would have. Full comparison in
-   `claude/coderabbit-pro-verdict.md`, Tankster AI project.
-2. **Feedback arrives.** `claude-address-feedback.yml` fires on CodeRabbit's
-   comments, fixes what's real, resolves the thread, replies to what it
-   disputes, and pushes -- which re-triggers CI and a fresh CodeRabbit pass,
-   and the cycle repeats until nothing is left to flag.
-3. **`auto-merge-gate.yml`** enables `gh pr merge --auto` on the PR the
-   moment it's opened (unless it carries `needs-human-review`).
-4. **The org ruleset** -- required status checks green, and every review
-   conversation resolved -- is what actually lets GitHub complete the merge.
-   Neither workflow above ever calls merge itself.
-
-Requires, at the organisation level (not reproducible by a workflow file,
-so done once by hand): the Claude GitHub App installed org-wide; **either**
-a `CLAUDE_CODE_OAUTH_TOKEN` organisation Actions secret (a Claude
-subscription token -- Pro/Max/Team/Enterprise -- minted locally with
-`claude setup-token`; one year, does not auto-renew) **or** an
-`ANTHROPIC_API_KEY` one (metered Console billing), for
-`claude-address-feedback.yml`; and a CodeRabbit Pro seat for the reviewer
-leg. `claude-address-feedback.yml` accepts either Claude credential as an
-optional secret and passes both through, and Anthropic's documented auth
-precedence has the API key always win when both are set -- so starting on
-the OAuth token and adding the API key later, without removing the token,
-is enough to switch the whole org over with no workflow edit. See the
-header comment in that file for the full reasoning, including the
-trade-off of an OAuth secret shared across every repo pooling its rate
-limit with the token owner's own interactive usage. Also required
-regardless of which credential is used: the ruleset itself, and each
-repo's own "Allow auto-merge" setting turned on. See
-`claude/infrastructure-conventions.md` in the Tankster AI project for the
-full checklist and current status.
-
-A caller repo opts in with:
+The Claude workflows that reviewed pull requests, answered review comments and
+swept conflicts were removed: with no Anthropic credential they never did any
+work. A caller still pinned to an older commit keeps running its copy of those
+jobs until they are removed there; remove them before moving that pin.
 
 ```yaml
 # .github/workflows/agent-pipeline.yml in a consuming repo
@@ -401,28 +364,19 @@ name: agent-pipeline
 on:
   pull_request:
     types: [opened, ready_for_review, reopened, labeled, unlabeled]
-  pull_request_review:
-    types: [submitted]
-  issue_comment:
-    types: [created]
 
 concurrency:
-  group: agent-pipeline-${{ github.workflow }}-${{ github.event.pull_request.number || github.event.issue.number }}
+  group: agent-pipeline-${{ github.workflow }}-${{ github.event.pull_request.number }}
   cancel-in-progress: false
 
 permissions:
   contents: read
 
 jobs:
-  address-feedback:
-    if: github.event_name == 'pull_request_review' || github.event_name == 'issue_comment'
-    uses: TanksterAI/.github/.github/workflows/claude-address-feedback.yml@v1
-    secrets:
-      anthropic-api-key: ${{ secrets.ANTHROPIC_API_KEY }}
-      claude-code-oauth-token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
-
   auto-merge-gate:
-    if: github.event_name == 'pull_request' && contains(fromJSON('["opened","reopened","ready_for_review","labeled","unlabeled"]'), github.event.action)
+    permissions:
+      contents: read
+      pull-requests: write
     uses: TanksterAI/.github/.github/workflows/auto-merge-gate.yml@v1
 ```
 
