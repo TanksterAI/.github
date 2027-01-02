@@ -189,7 +189,7 @@ jobs:
       - name: Go, for osv-scanner's call analysis
         if: inputs.osv && steps.osv-install.outcome == 'success' && hashFiles('**/go.mod') != ''
         continue-on-error: true
-        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version: stable
           cache: false
@@ -257,7 +257,7 @@ jobs:
           HISTORY: ${{ inputs.gitleaks-history }}
 
       # Advisory audit: weekly and on demand, or every run when strict.
-      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         # Advisory unless strict: a failed install must not turn the run red.
         continue-on-error: ${{ !inputs.audit-strict }}
         if: >-
@@ -269,7 +269,7 @@ jobs:
           # package store can be more than the 64 MiB a light job may send.
           package-manager-cache: ${{ !startsWith(runner.name, 'crj-') }}
 
-      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         # Advisory unless strict: a failed install must not turn the run red.
         continue-on-error: ${{ !inputs.audit-strict }}
         if: >-
@@ -289,7 +289,7 @@ jobs:
         if: >-
           inputs.ecosystem == 'rust' &&
           (inputs.audit-strict || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
-        uses: taiki-e/install-action@4cef1412cce204788f482e778a0b9187f9626a29 # v2.87.21
+        uses: taiki-e/install-action@fe39cc19c8f6b1bc171c48a13a5da942d7cdecbd # v2.91.13
         with:
           tool: cargo-audit
 
