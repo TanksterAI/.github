@@ -48,7 +48,43 @@
   ],
   "packageRules": [
     {
-      "description": "CI-MINUTE BUDGET (Oct 2026). Every Renovate PR runs full CI, and so does its merge, so one PR per package was about 450 PRs a month across the estate. All non-major updates now arrive together, in a window on the 1st-3rd of the month (wide enough that automerge PRs pass CI and merge inside it, because updateNotScheduled is false), in two PRs per repository split by merge policy: this one (reviewed) and 'non-major (automerge)'. Docker digest updates ride here too. Security fixes are not affected: vulnerabilityAlerts ignores schedule and grouping and opens at once.",
+      "description": "STAGGERED WINDOWS: with one window for every repository, all the monthly pull requests opened on the 1st and used up the AI reviewer's daily limit. Repositories are split into four windows by the first letter of their name, so a new repository is placed without being listed. This rule moves names starting A, B and Q to the 8th-10th. Every other name keeps the 1st-3rd. Grouping and frequency are unchanged: one three-day window a month each.",
+      "matchRepositories": ["/^tanksterai\\/[abq]/i"],
+      "matchUpdateTypes": ["major", "minor", "patch", "pin", "pinDigest", "digest", "rollback", "replacement", "bump"],
+      "schedule": ["* * 8-10 * *"]
+    },
+    {
+      "description": "Quarterly lock file maintenance for the same names (A, B and Q), in the same window. It needs a rule of its own to keep its every-third-month schedule.",
+      "matchRepositories": ["/^tanksterai\\/[abq]/i"],
+      "matchUpdateTypes": ["lockFileMaintenance"],
+      "schedule": ["* * 8-10 */3 *"]
+    },
+    {
+      "description": "Names starting C and D to the 15th-17th.",
+      "matchRepositories": ["/^tanksterai\\/[cd]/i"],
+      "matchUpdateTypes": ["major", "minor", "patch", "pin", "pinDigest", "digest", "rollback", "replacement", "bump"],
+      "schedule": ["* * 15-17 * *"]
+    },
+    {
+      "description": "Quarterly lock file maintenance for the same names (C and D), in the same window. It needs a rule of its own to keep its every-third-month schedule.",
+      "matchRepositories": ["/^tanksterai\\/[cd]/i"],
+      "matchUpdateTypes": ["lockFileMaintenance"],
+      "schedule": ["* * 15-17 */3 *"]
+    },
+    {
+      "description": "Names starting E to M to the 22nd-24th.",
+      "matchRepositories": ["/^tanksterai\\/[e-m]/i"],
+      "matchUpdateTypes": ["major", "minor", "patch", "pin", "pinDigest", "digest", "rollback", "replacement", "bump"],
+      "schedule": ["* * 22-24 * *"]
+    },
+    {
+      "description": "Quarterly lock file maintenance for the same names (E to M), in the same window. It needs a rule of its own to keep its every-third-month schedule.",
+      "matchRepositories": ["/^tanksterai\\/[e-m]/i"],
+      "matchUpdateTypes": ["lockFileMaintenance"],
+      "schedule": ["* * 22-24 */3 *"]
+    },
+    {
+      "description": "CI-MINUTE BUDGET (Oct 2026). Every Renovate PR runs full CI, and so does its merge, so one PR per package was about 450 PRs a month across the estate. All non-major updates now arrive together, in a three-day window once a month (staggered by repository name, above; wide enough that automerge PRs pass CI and merge inside it, because updateNotScheduled is false), in two PRs per repository split by merge policy: this one (reviewed) and 'non-major (automerge)'. Docker digest updates ride here too. Security fixes are not affected: vulnerabilityAlerts ignores schedule and grouping and opens at once.",
       "matchUpdateTypes": ["minor", "patch", "digest"],
       "groupName": "non-major (review)",
       "groupSlug": "non-major-review"
