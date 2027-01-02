@@ -2,7 +2,7 @@
   "version": 1,
   "standards_version": "1",
   "detect": {"node": ["package.json"], "python": ["pyproject.toml", "requirements.txt", "setup.py", "setup.cfg"], "rust": ["Cargo.toml"]},
-  "profiles": {"node": {"default": "node", "profile_priority": ["astro", "workers"], "comment": "When more than one detect rule matches, the first name in profile_priority wins. An Astro site deployed to Workers is an Astro site: it gets the Astro stubs, and the bundler config that both profiles share.", "detect": [{"name": "astro", "dependency": "astro"}, {"name": "workers", "files": ["wrangler.jsonc", "wrangler.json", "wrangler.toml"]}]}},
+  "profiles": {"node": {"default": "node", "profile_priority": ["astro", "workers"], "comment": "When more than one detect rule matches, the first name in profile_priority wins. An Astro site deployed to Workers is an Astro site: it gets the Astro stubs, and the bundler config that both profiles share.", "detect": [{"name": "astro", "dependency": "astro"}, {"name": "workers", "files": ["wrangler.jsonc", "wrangler.json", "wrangler.toml"]}]}, "python": {"default": "plain", "profile_priority": ["exec"], "comment": "A repository that starts other programs opts in to the process runner, once with --profile exec; the lock then remembers it, and the file keeps it detected.", "detect": [{"name": "exec", "files": ["tankster_exec/__init__.py"]}]}},
   "files": [
     {"path": ".editorconfig", "source": "common/.editorconfig", "mode": "managed", "languages": "all"},
     {"path": ".claude/settings.json", "source": "common/.claude/settings.json", "mode": "managed", "languages": "all"},
@@ -74,6 +74,7 @@
     {"path": ".ast-grep/python/rules/test-wall-clock.yml", "source": "lint/ast-grep/python/rules/test-wall-clock.yml", "root": "standards", "mode": "managed", "languages": ["python"]},
     {"path": ".ast-grep/python/rules/test-without-assert.yml", "source": "lint/ast-grep/python/rules/test-without-assert.yml", "root": "standards", "mode": "managed", "languages": ["python"]},
     {"path": "pyproject.toml", "source": "python/pyproject.fragment.toml", "seed_source": "python/pyproject.repo.toml", "root": "standards", "mode": "append-if-absent", "languages": ["python"], "marker": "tankster-standards: python tools", "create": true, "conflict_tables": ["tool.ruff", "tool.mypy", "tool.pytest", "tool.coverage", "tool.mutmut"], "conflict_files": ["ruff.toml", ".ruff.toml", "mypy.ini", ".mypy.ini", "pytest.ini", ".coveragerc"], "conflict_sections": {"setup.cfg": ["tool:pytest", "mypy", "coverage:*", "mutmut"], "tox.ini": ["pytest", "mypy", "coverage:*"]}},
+    {"path": "tankster_exec/__init__.py", "source": "python/tankster_exec.py", "root": "standards", "mode": "managed", "languages": ["python"], "profiles": ["exec"]},
     {"path": "deny.toml", "source": "rust/deny.toml", "root": "standards", "mode": "managed", "languages": ["rust"], "equivalents": [".deny.toml", ".cargo/deny.toml"]},
     {"path": "rustfmt.toml", "source": "rust/rustfmt.toml", "root": "standards", "mode": "managed", "languages": ["rust"], "equivalents": [".rustfmt.toml"]},
     {"path": "clippy.toml", "source": "rust/clippy.toml", "root": "standards", "mode": "managed", "languages": ["rust"], "equivalents": [".clippy.toml"]},

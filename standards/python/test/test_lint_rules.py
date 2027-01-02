@@ -187,6 +187,29 @@ class RuffRules(unittest.TestCase):
         )
         self.assertIn("PLR2004", {item["code"] for item in found})
 
+    def test_each_way_round_the_runner_is_reported(self) -> None:
+        ways = [
+            *(f"from anyio import {n}" for n in ("run_process", "open_process")),
+            *(f"from posix import {n}" for n in ("system", "execv", "execve", "posix_spawn")),
+            "from posix import posix_spawnp",
+            *(f"from nt import {n}" for n in ("system", "execv", "execve", "spawnv", "spawnve")),
+            "from nt import startfile",
+            *(f"from tankster_exec import {n}" for n in ("subprocess", "os", "shutil", "_wait")),
+            "import tankster_exec; tankster_exec.subprocess.run([])",
+            "import tankster_exec; tankster_exec.os.system('x')",
+            "import tankster_exec; tankster_exec.shutil.os.system('x')",
+        ]
+        d = TMP / "ruff-ways"
+        d.mkdir(exist_ok=True)
+        shutil.copy(STD / "ruff.toml", d / "ruff.toml")
+        for i, way in enumerate(ways):
+            (d / f"way{i}.py").write_text(way + "\n", encoding="utf-8")
+        r = sh([tool("ruff"), "check", "--no-cache", "--output-format", "json", "."], d)
+        found = {Path(i["filename"]).name for i in json.loads(r.stdout) if i["code"] == "TID251"}
+        for i, way in enumerate(ways):
+            with self.subTest(way=way):
+                self.assertIn(f"way{i}.py", found)
+
     def test_preview_rules_run_only_when_named(self) -> None:
         d = TMP / "ruff-preview"
         d.mkdir(exist_ok=True)
@@ -194,6 +217,32 @@ class RuffRules(unittest.TestCase):
         (d / "m.py").write_text("def f(a: int) -> int:\n    return a  # fine\n", encoding="utf-8")
         shown = sh([tool("ruff"), "check", "--no-cache", "--show-settings", "m.py"], d).stdout
         self.assertIn("explicit_preview_rules = true", shown)
+
+
+class RunnerInARepository(unittest.TestCase):
+    def test_dead_code_is_quiet_where_only_one_tool_is_used(self) -> None:
+        d = TMP / "exec-vulture"
+        shutil.rmtree(d, ignore_errors=True)
+        (d / "tankster_exec").mkdir(parents=True)
+        shutil.copy(STD / "tankster_exec.py", d / "tankster_exec" / "__init__.py")
+        (d / "app.py").write_text(
+            "from tankster_exec import Tool, run\n\n"
+            'print(run(Tool.FFPROBE, ["-version"], timeout=60).stdout)\n',
+            encoding="utf-8",
+        )
+        r = sh([tool("vulture"), "tankster_exec", "app.py", "--min-confidence", "60"], d)
+        self.assertEqual((r.returncode, r.stdout), (0, ""))
+
+    def test_the_runner_passes_the_type_check_a_repository_holds_it_to(self) -> None:
+        d = TMP / "exec-mypy"
+        shutil.rmtree(d, ignore_errors=True)
+        (d / "tankster_exec").mkdir(parents=True)
+        shutil.copy(STD / "tankster_exec.py", d / "tankster_exec" / "__init__.py")
+        seed = (STD / "pyproject.repo.toml").read_text(encoding="utf-8")
+        fragment = (STD / "pyproject.fragment.toml").read_text(encoding="utf-8")
+        (d / "pyproject.toml").write_text(f'[project]\nname = "x"\n\n{seed}\n{fragment}', encoding="utf-8")
+        r = sh([tool("mypy"), "--cache-dir=/dev/null", "tankster_exec"], d)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
 
 
 class RatchetRules(unittest.TestCase):

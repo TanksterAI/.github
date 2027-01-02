@@ -25,6 +25,7 @@ Every pin, with the date it was checked against PyPI, is in `versions.toml`.
 | `pyproject.repo.toml` | the repo-owned tables (paths, package names, the coverage floor, the mutmut block): a seed a repo copies once and then owns |
 | `ruff.toml` | the Ruff tables of both files merged, for a repo with no `pyproject.toml` |
 | `ruff-ratchet.toml` | the complexity rules, counted and never allowed to rise |
+| `tankster_exec.py` | the one place a repository starts another program (see "Starting programs") |
 | `commands.toml` | the commands every repo exposes, exactly |
 | `commands.md` | what each command is for, and when it runs |
 | `versions.toml` | every pinned version |
@@ -100,6 +101,21 @@ shows. Moving to uv later changes only the runner. If a repo wants only Ruff, us
 Under `--enforce` the check first asks uv whether the lock is current, then runs `uv run --locked`; both fail
 when the lock file is out of date; `--frozen`, used otherwise, runs an outdated lock as it is. To upgrade
 a tool, change its pin, run `uv lock`, and commit both.
+
+## Starting programs
+
+Ruff's check on `subprocess` calls reports every one whose arguments are not written out as literals, however carefully
+they were built, and says nothing about asyncio's process calls, `os.posix_spawn` or `pty.spawn`. So the lint tables ban
+all of them outside one module, `tankster_exec`, the only place that needs the exception. It runs a program from a fixed
+list with an argument list, no shell, closed stdin, captured output and a required timeout.
+
+A repository that starts a program opts in once, by running the sync with the `exec` profile, which puts
+`tankster_exec/__init__.py` at its root. Then add `tankster_exec` to the packages it builds and ships, and to the mypy
+and vulture paths, not to coverage: the standards test it. A new program is a new member of `Tool`, changed in the standards.
+
+Limits: this is a lint rule, so where a repository lints only what changed, an unchanged file keeps its old calls; it
+does not follow `importlib.import_module`, `loop.subprocess_exec` or `loop.subprocess_shell` (which runs a shell),
+nor anything deliberately roundabout; and what the module does not check is listed at its top.
 
 ## Mutation testing on the diff
 

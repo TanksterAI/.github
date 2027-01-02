@@ -80,6 +80,7 @@ export const ALLOWED_PATHS = Object.freeze([
   ".dependency-cruiser.mjs",
   "pyproject.toml",
   "scripts/mutmut-diff.py",
+  "tankster_exec/__init__.py",
   "Cargo.toml",
   "standards/python/commands.toml",
   "standards/python/versions.toml",

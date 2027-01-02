@@ -282,9 +282,9 @@ test("a hand-edited lock cannot name a profile the manifest does not have", () =
   assert.match(r.stderr, /profile/);
 });
 
-test("rust and python repos have no profiles, and the manifest rejects a profile it cannot place", () => {
+test("rust repos have no profiles, and the manifest rejects a profile it cannot place", () => {
   assert.deepEqual(planFor(makeTarget("rust")).profiles, {});
-  assert.deepEqual(planFor(makeTarget("python")).profiles, {});
+  assert.deepEqual(planFor(makeTarget("python")).profiles, { python: "plain" });
   for (const bad of [
     { profiles: ["nope"] },
     { profiles: ["workers"], languages: ["node", "python"] },
@@ -298,6 +298,18 @@ test("rust and python repos have no profiles, and the manifest rejects a profile
     assert.equal(r.code, 2, JSON.stringify(bad));
     assert.match(r.stderr, /profile|escapes|source/i, JSON.stringify(bad));
   }
+});
+
+test("the process runner goes only to a python repository that opts in, and stays managed once it has it", () => {
+  const runner = "tankster_exec/__init__.py";
+  const plain = makeTarget("python");
+  assert.equal(run(["--standards", STD, "--target", plain, "--write"]).code, 0);
+  assert.equal(existsSync(join(plain, runner)), false);
+
+  const chosen = makeTarget("python");
+  assert.equal(run(["--standards", STD, "--target", chosen, "--profile", "exec", "--write"]).code, 0);
+  assert.equal(readFileSync(join(chosen, runner), "utf8"), readFileSync(join(STD, "python/tankster_exec.py"), "utf8"));
+  assert.deepEqual(planFor(chosen).profiles, { python: "exec" });
 });
 
 /** Python 3.11+ reads TOML. Without it the check cannot run: a loud skip here, a failure under REQUIRE_HEADS. */

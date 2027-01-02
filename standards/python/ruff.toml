@@ -22,6 +22,7 @@ explicit-preview-rules = true
 #   FBT   no boolean flag arguments
 #   BLE   no blind except; E722 S110 S112 SIM105 (in E, S, SIM) no swallowed errors
 #   PGH ANN401 RUF100   type and lint escapes need a code, no Any in signatures, no stale ignores
+#   TID251   no starting a program except through tankster_exec (banned-api below)
 #   TID252   no relative imports from a parent package
 #   DTZ   no naive datetimes (tests that need a clock inject it)
 #   ARG   no unused arguments
@@ -34,7 +35,7 @@ explicit-preview-rules = true
 select = [
   "E", "F", "W", "I", "UP", "B", "SIM", "RUF", "S", "PT", "C4",
   "ERA", "T20", "T10", "FIX",
-  "PLR2004", "PLR0913", "PLR0917", "PLW0603",
+  "PLR2004", "PLR0913", "PLR0917", "PLW0603", "TID251",
   "FBT", "BLE", "PGH", "ANN401", "TID252", "DTZ", "ARG", "SLF",
 ]
 
@@ -42,11 +43,11 @@ select = [
 # assert is how pytest tests are written; tests compare against literals, read
 # private members on purpose, and take fixtures they do not touch.
 # S311 is off because it bans seeded generators too: lint/ast-grep bans the unseeded ones.
-"**/tests/**" = ["S101", "S311", "PLR2004", "SLF001", "ARG001", "ARG002"]
-"**/test/**" = ["S101", "S311", "PLR2004", "SLF001", "ARG001", "ARG002"]
-"**/test_*.py" = ["S101", "S311", "PLR2004", "SLF001", "ARG001", "ARG002"]
-"**/*_test.py" = ["S101", "S311", "PLR2004", "SLF001", "ARG001", "ARG002"]
-"**/conftest.py" = ["S311", "ARG001"]
+"**/tests/**" = ["S101", "S311", "PLR2004", "SLF001", "ARG001", "ARG002", "TID251"]
+"**/test/**" = ["S101", "S311", "PLR2004", "SLF001", "ARG001", "ARG002", "TID251"]
+"**/test_*.py" = ["S101", "S311", "PLR2004", "SLF001", "ARG001", "ARG002", "TID251"]
+"**/*_test.py" = ["S101", "S311", "PLR2004", "SLF001", "ARG001", "ARG002", "TID251"]
+"**/conftest.py" = ["S311", "ARG001", "TID251"]
 
 [lint.pylint]
 max-args = 5
@@ -63,6 +64,52 @@ check-typed-exception = true            # except ValueError: pass is swallowed t
 
 [lint.flake8-tidy-imports]
 ban-relative-imports = "parents"
+
+# Ruff's S603 reads only some ways of starting a program. These close the rest: one module starts them.
+[lint.flake8-tidy-imports.banned-api]
+"asyncio.create_subprocess_exec".msg = "Start programs through tankster_exec (standards/python/tankster_exec.py): no shell, closed stdin, a timeout."
+"asyncio.create_subprocess_shell".msg = "Start programs through tankster_exec (standards/python/tankster_exec.py): no shell, closed stdin, a timeout."
+"asyncio.subprocess".msg = "Start programs through tankster_exec (standards/python/tankster_exec.py): no shell, closed stdin, a timeout."
+"os.system".msg = "Start programs through tankster_exec (standards/python/tankster_exec.py): no shell, closed stdin, a timeout."
+"os.popen".msg = "Start programs through tankster_exec (standards/python/tankster_exec.py): no shell, closed stdin, a timeout."
+"os.startfile".msg = "Start programs through tankster_exec (standards/python/tankster_exec.py): no shell, closed stdin, a timeout."
+"os.posix_spawn".msg = "Start programs through tankster_exec (standards/python/tankster_exec.py): no shell, closed stdin, a timeout."
+"os.posix_spawnp".msg = "Start programs through tankster_exec (standards/python/tankster_exec.py): no shell, closed stdin, a timeout."
+"os.execl".msg = "Start programs through tankster_exec (standards/python/tankster_exec.py): no shell, closed stdin, a timeout."
+"os.execle".msg = "Start programs through tankster_exec (standards/python/tankster_exec.py): no shell, closed stdin, a timeout."
+"os.execlp".msg = "Start programs through tankster_exec (standards/python/tankster_exec.py): no shell, closed stdin, a timeout."
+"os.execlpe".msg = "Start programs through tankster_exec (standards/python/tankster_exec.py): no shell, closed stdin, a timeout."
+"os.execv".msg = "Start programs through tankster_exec (standards/python/tankster_exec.py): no shell, closed stdin, a timeout."
+"os.execve".msg = "Start programs through tankster_exec (standards/python/tankster_exec.py): no shell, closed stdin, a timeout."
+"os.execvp".msg = "Start programs through tankster_exec (standards/python/tankster_exec.py): no shell, closed stdin, a timeout."
+"os.execvpe".msg = "Start programs through tankster_exec (standards/python/tankster_exec.py): no shell, closed stdin, a timeout."
+"os.spawnl".msg = "Start programs through tankster_exec (standards/python/tankster_exec.py): no shell, closed stdin, a timeout."
+"os.spawnle".msg = "Start programs through tankster_exec (standards/python/tankster_exec.py): no shell, closed stdin, a timeout."
+"os.spawnlp".msg = "Start programs through tankster_exec (standards/python/tankster_exec.py): no shell, closed stdin, a timeout."
+"os.spawnlpe".msg = "Start programs through tankster_exec (standards/python/tankster_exec.py): no shell, closed stdin, a timeout."
+"os.spawnv".msg = "Start programs through tankster_exec (standards/python/tankster_exec.py): no shell, closed stdin, a timeout."
+"os.spawnve".msg = "Start programs through tankster_exec (standards/python/tankster_exec.py): no shell, closed stdin, a timeout."
+"os.spawnvp".msg = "Start programs through tankster_exec (standards/python/tankster_exec.py): no shell, closed stdin, a timeout."
+"os.spawnvpe".msg = "Start programs through tankster_exec (standards/python/tankster_exec.py): no shell, closed stdin, a timeout."
+"pty.spawn".msg = "Start programs through tankster_exec (standards/python/tankster_exec.py): no shell, closed stdin, a timeout."
+"subprocess".msg = "Start programs through tankster_exec (standards/python/tankster_exec.py): no shell, closed stdin, a timeout."
+"anyio.run_process".msg = "Start programs through tankster_exec (standards/python/tankster_exec.py): no shell, closed stdin, a timeout."
+"anyio.open_process".msg = "Start programs through tankster_exec (standards/python/tankster_exec.py): no shell, closed stdin, a timeout."
+"posix.system".msg = "Start programs through tankster_exec (standards/python/tankster_exec.py): no shell, closed stdin, a timeout."
+"posix.execv".msg = "Start programs through tankster_exec (standards/python/tankster_exec.py): no shell, closed stdin, a timeout."
+"posix.execve".msg = "Start programs through tankster_exec (standards/python/tankster_exec.py): no shell, closed stdin, a timeout."
+"posix.posix_spawn".msg = "Start programs through tankster_exec (standards/python/tankster_exec.py): no shell, closed stdin, a timeout."
+"posix.posix_spawnp".msg = "Start programs through tankster_exec (standards/python/tankster_exec.py): no shell, closed stdin, a timeout."
+"nt.system".msg = "Start programs through tankster_exec (standards/python/tankster_exec.py): no shell, closed stdin, a timeout."
+"nt.execv".msg = "Start programs through tankster_exec (standards/python/tankster_exec.py): no shell, closed stdin, a timeout."
+"nt.execve".msg = "Start programs through tankster_exec (standards/python/tankster_exec.py): no shell, closed stdin, a timeout."
+"nt.spawnv".msg = "Start programs through tankster_exec (standards/python/tankster_exec.py): no shell, closed stdin, a timeout."
+"nt.spawnve".msg = "Start programs through tankster_exec (standards/python/tankster_exec.py): no shell, closed stdin, a timeout."
+"nt.startfile".msg = "Start programs through tankster_exec (standards/python/tankster_exec.py): no shell, closed stdin, a timeout."
+"tankster_exec.subprocess".msg = "Start programs through tankster_exec (standards/python/tankster_exec.py): no shell, closed stdin, a timeout."
+"tankster_exec.os".msg = "Start programs through tankster_exec (standards/python/tankster_exec.py): no shell, closed stdin, a timeout."
+"tankster_exec.shutil".msg = "Start programs through tankster_exec (standards/python/tankster_exec.py): no shell, closed stdin, a timeout."
+"tankster_exec._wait".msg = "Start programs through tankster_exec (standards/python/tankster_exec.py): no shell, closed stdin, a timeout."
 
 [lint.isort]
 known-first-party = []
