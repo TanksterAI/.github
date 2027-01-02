@@ -1,7 +1,5 @@
-# The organisation's trunk-based and XP checks on a pull request (size, branch age,
-# tests with change), defined in TanksterAI/.github. Advisory: it reports and never
-# fails, and it is not a required check. The organisation variable CI_QUALITY_LANE
-# can raise the lane to enforce.
+# The organisation's size limit on a pull request, defined in TanksterAI/.github. It blocks:
+# ci-gate fails when the check does. Other findings are reported as notes.
 name: pr-policy
 
 on:
@@ -17,8 +15,26 @@ permissions:
 
 jobs:
   pr-policy:
-    uses: TanksterAI/.github/.github/workflows/pr-policy.yml@v1
+    permissions:
+      contents: read
+    uses: TanksterAI/.github/.github/workflows/pr-policy.yml@5172652203392d289449f577b9eff22d9a136d3d # TanksterAI/.github#156
     with:
-      lane: advisory
-      # Public repository: always a GitHub-hosted runner, never CI_RUNNER.
+      lane: enforce
+      standards-ref: 5172652203392d289449f577b9eff22d9a136d3d
       runs-on: ubuntu-latest
+
+  ci-gate:
+    name: ci-gate
+    if: always()
+    needs: [pr-policy]
+    # Public repository: always a GitHub-hosted runner, never CI_RUNNER.
+    runs-on: ubuntu-latest # hosted-only
+    timeout-minutes: 2
+    steps:
+      - name: A required job failed or was cancelled
+        if: contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled')
+        run: |
+          echo "::error::A job this gate needs failed or was cancelled."
+          exit 1
+      - name: All required jobs passed
+        run: echo "Every job this gate needs succeeded or was skipped."
