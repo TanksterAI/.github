@@ -16,7 +16,7 @@ SCRIPT = Path(__file__).resolve().parent.parent / "ratchet.py"
 
 # The shared file is byte-identical in every language PR. Changing ratchet.py means
 # changing this hash in all of them in the same change.
-SHARED_SHA256 = "fa7ab3cd4b29338c03a80c8b5bb4adf110da0003d7d5e45939c12c6cb84462fb"
+SHARED_SHA256 = "e30c3a59fa13870c42511b074671e83ee6fee0b20ec416d74787be09634ff70b"
 
 
 def run(args: list[str], stdin: str) -> subprocess.CompletedProcess[str]:
@@ -81,6 +81,13 @@ class Ratchet(unittest.TestCase):
         r = run(self.args("--update", "--init"), ruff_report(["C901", "C901"]))
         self.assertEqual(r.returncode, 0)
         self.assertEqual(json.loads(self.base.read_text()), {"C901": 2})
+
+    def test_an_unreadable_baseline_is_a_usage_error_not_a_rise(self) -> None:
+        self.base.unlink()
+        self.base.mkdir()  # an OSError on reading, which permissions would not give root
+        r = run(self.args(), ruff_report([]))
+        self.assertEqual(r.returncode, 2, r.stderr)
+        self.assertIn("cannot read input", r.stderr)
 
     def test_bad_input_is_a_usage_error_not_a_pass(self) -> None:
         self.assertEqual(run(self.args(), "not json").returncode, 2)

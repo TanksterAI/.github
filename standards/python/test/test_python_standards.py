@@ -2035,6 +2035,30 @@ class MutmutDiffCli(NeedsUv):
         r = self.script(d, "--files", "src/pkg/b.py", "tests/x.py")
         self.assertEqual(tomllib.loads(r.stdout)["only_mutate"], ["src/pkg/b.py"])
 
+    def test_worktree_flag_lists_a_file_never_added(self) -> None:
+        d = self.make_repo("app")
+        (d / "src/pkg/fresh.py").write_text("def f() -> int:\n    return 1\n")
+        (self.git_root / ".gitignore").write_text("ignored.py\n")
+        (d / "src/pkg/ignored.py").write_text("X = 1\n")
+        self.assertEqual(self.script(d, "--base", "main").returncode, 3)
+        r = self.script(d, "--base", "main", "--worktree")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(tomllib.loads(r.stdout)["only_mutate"], ["src/pkg/fresh.py"])
+
+    def test_a_link_that_became_a_module_is_a_change(self) -> None:
+        d = self.make_repo()
+        git(d, "checkout", "-q", "main")
+        (d / "src/pkg/b.py").unlink()
+        (d / "src/pkg/b.py").symlink_to("a.py")
+        git(d, "commit", "-q", "-am", "link")
+        git(d, "checkout", "-q", "-B", "feature")
+        (d / "src/pkg/b.py").unlink()
+        (d / "src/pkg/b.py").write_text("def f() -> int:\n    return 1\n")
+        git(d, "commit", "-q", "-am", "module")
+        r = self.script(d, "--base", "main")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(tomllib.loads(r.stdout)["only_mutate"], ["src/pkg/b.py"])
+
     def test_quoted_names_are_kept_and_not_reported_as_nothing(self) -> None:
         """Git quotes non-ASCII and quote characters unless -z is used."""
         d = self.make_repo()

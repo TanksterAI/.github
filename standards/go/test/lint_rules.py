@@ -783,6 +783,16 @@ class MutationDiff(unittest.TestCase):
         self.assertNotIn("No mutant was tested", output, output)
         self.assertIn("Test efficacy", output)
 
+    def test_a_file_never_added_is_tested(self) -> None:
+        # The check script runs this step for an untracked-only change, which a plain diff against the base leaves out.
+        d = self.repo("mutation-diff-none")
+        (d / "clamp" / "floor.go").write_text("package clamp\n\n// Below says whether value is under limit.\nfunc Below(value, limit int) bool { return value < limit }\n", encoding="utf-8")
+        (d / "clamp" / "floor_test.go").write_text('package clamp\n\nimport "testing"\n\nfunc TestBelow(t *testing.T) {\n\tif !Below(1, 2) {\n\t\tt.Fatal("1 is below 2")\n\t}\n}\n', encoding="utf-8")
+        result = self.diff(d)
+        output = result.stdout + result.stderr
+        self.assertEqual(result.returncode, 0, output)
+        self.assertRegex(output, r"KILLED \S+ at clamp/floor\.go:")
+
 class LayerBoundaries(unittest.TestCase):
     """depguard bans packages; go-arch-lint bans one of your components using another."""
 

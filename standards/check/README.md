@@ -20,7 +20,13 @@ text from a pull request or an agent interpolated into them: the base ref
 reaches them as `BASE_REF`, after a safe-name check. The Rust toolchain channel
 and the pinned ast-grep version come from `versions.toml` there. ast-grep is
 checked against that pin and reported MISSING on a mismatch; this script makes
-no network call, so it never installs it. Go's `arch` step runs only for a
+no network call, so it never installs it. Its tool probes set `RUSTUP_AUTO_INSTALL=0`, so asking downloads no
+toolchain: `--preflight` reports the pinned one as MISSING, and in a check run `cargo` in the first Rust step
+installs it through rustup, provided the toolchain rustup picks for the repository without that pin is installed
+to answer the probes: a directory override, else the one its `rust-toolchain`(`.toml`) names, else the default
+(a caller's `RUSTUP_TOOLCHAIN` is taken away for this). So while the pinned one is not installed, a repository file
+naming a channel that is not installed either makes the step MISSING, even where a default is installed. With
+nothing to answer, the step is MISSING and nothing is installed. Go's `arch` step runs only for a
 repository that has a `.go-arch-lint.yml`. In a repository with a `uv.lock`,
 Python's own commands are looked for through `uv run --frozen` first, and run through it (`--locked` under `--enforce`). Under `--enforce`, every Python step there first needs `uv lock --check` to pass, so an outdated, unreadable or unmanaged (`[tool.uv] managed = false`) project fails (a step refused that way never passes: if the check succeeds when run again, the step still fails); deleting `uv.lock` is not caught; only the `UV_` variables that say where to fetch, cache and find Python, or what not to build, are passed on (one that `CHECK_PASS_ENV` names and is dropped gets a note); and it runs the Rust lint with `CARGO_BUILD_WARNINGS=deny`, as CI does: from Cargo 1.100, a workspace member that inherits no `[workspace.lints]` then fails. Older Cargo passes it. `CARGO_BUILD_WARNINGS=deny` fails on every warning, rustc and Clippy ones included: a caller of `rust-ci.yml` whose `clippy-args` lack `-D warnings` now fails on those too.
 
@@ -67,6 +73,10 @@ Two limits follow from comparing with the base. The change that first records
 either TypeScript file is accepted with whatever counts it holds, so review
 them. And a file that is already unreadable on the base branch cannot be
 repaired by a pull request: the row is `MISSING`, which `--enforce` fails.
+
+`.github/quality.json` is held to the base in the working tree and, except at commit time (`--fast` and the hooks), as
+committed at `HEAD` too: a loosened, linked or invalid committed copy fails however the working tree reads, and so does
+a deleted one when its absence loosens what the base set.
 
 Every baseline is taken before the first command runs, in two copies: the working tree's and the one committed at
 `HEAD`. A repository's scripts (an install script included) can rewrite the file in the working tree, so neither copy
@@ -181,6 +191,8 @@ A floor that nothing enforces is reported as `floor set but not enforced for
 <language>`, so a passing step is never read as meeting the floor. Python
 mutation runs through the repository's `mutmut-diff.py` wrapper when it has
 one; without it mutmut mutates everything and the row says `unscoped`.
+Go mutation is `gremlins --diff` against the base; the pinned gremlins adds
+untracked files to that diff itself (proven in `standards/go/test/lint_rules.py`).
 
 The repository's scripts are fully trusted code: they run with the caller's
 `HOME`. Commands get a short allow-list of the environment, never anything
