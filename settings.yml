@@ -87,6 +87,15 @@ rulesets:
     # the reviewer's approval seconds after it is posted ("The merge-base
     # changed after approval") even when the base branch has not moved.
     dismiss_stale_reviews_on_push: false
+    # Required status checks to remove from every repository's ruleset. Rishi
+    # decided on 2027-01-01: the CodeRabbit subscription is cancelled and
+    # Tankster Cerberus Review, required by an organisation ruleset, is the
+    # reviewer. Removing only: nothing is ever added from here.
+    drop_status_checks:
+      - CodeRabbit
+    # A rule left with no check is removed, and its "branch must be up to date"
+    # requirement with it. Rishi chose this on 2027-01-01 over listing the
+    # reviewer there, which an organisation admin could not bypass.
 
 # Version updates are deliberately absent, and no dependabot.yml is shipped:
 # that would duplicate Renovate outright and put two changelogs on every bump.

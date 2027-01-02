@@ -1,20 +1,32 @@
 # This repository's own CI. A broken workflow here breaks every consuming repo
 # at once, so it lints itself before anything can merge.
 #
-# Two jobs, pull requests only, since Oct 2026. It used to be four jobs on
-# every pull request and again on the push to main after the merge:
+# Two jobs since Oct 2026. It used to be four jobs on every pull request and
+# again on the push to main after the merge:
 #   - a standalone actionlint job, which the workflows-lint call below already
 #     runs (same tool, same files), so actionlint ran twice;
-#   - the push to main re-checked a tree the pull request had just checked
-#     (squash merges only, and the ruleset requires the branch be up to date);
+#   - the push to main re-checked a tree the pull request had just checked;
 #   - presets and the runner-guard fixtures were separate VMs for a few
 #     seconds of work each, billed a whole minute apiece.
-# Only CodeRabbit is a required check here, so the path filter cannot leave a
+# The push to main is checked again since 1 Jan 2027: the ruleset no longer
+# requires a branch be up to date, so the merged tree can differ from the one
+# the pull request checked.
+# No check from this workflow is required, so the path filter cannot leave a
 # docs-only pull request waiting on a check that never runs.
 name: self-check
 
 on:
   pull_request:
+    paths:
+      - ".github/**"
+      - "*.json"
+      - "tests/**"
+      - "plugins/**"
+      - ".claude-plugin/**"
+      - "test/**"
+      - "scripts/**"
+  push:
+    branches: [main]
     paths:
       - ".github/**"
       - "*.json"

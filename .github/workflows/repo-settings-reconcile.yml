@@ -34,8 +34,8 @@
 #
 # THIRD JOB, `rulesets`: rulesets.review_gate in settings.yml. Each repository
 # carries its own review-gate ruleset, so the policy lives here rather than in
-# forty settings pages. Only the required-approvals number is managed; every
-# other rule is read and written back unchanged, and every write is read back.
+# forty settings pages. Only the keys under review_gate are managed; every other
+# rule is read and written back unchanged, and every write is read back.
 # Logic and tests: scripts/reconcile-rulesets.sh, test/reconcile-rulesets/.
 #
 # ONE REPOSITORY (input `repo`). A hand-run naming a repository, or a call from
